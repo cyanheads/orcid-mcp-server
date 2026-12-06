@@ -727,6 +727,46 @@ describe('orcidResolveResearcher — query_failed contract (#31)', () => {
     expect(err).toBe(upstream);
     expect(mockExpandedSearch).toHaveBeenCalledTimes(2);
   });
+
+  it('rethrows caller cancellation (AbortError) untouched instead of wrapping as query_failed', async () => {
+    const controller = new AbortController();
+    mockExpandedSearch.mockImplementationOnce(async () => {
+      controller.abort();
+      throw controller.signal.reason;
+    });
+
+    const ctx = createMockContext({
+      errors: orcidResolveResearcher.errors,
+      signal: controller.signal,
+    });
+    const input = orcidResolveResearcher.input.parse({ name: 'Jennifer Doudna' });
+    const err = await Promise.resolve(orcidResolveResearcher.handler(input, ctx)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBe(controller.signal.reason);
+    expect((err as Error).name).toBe('AbortError');
+    expect(err).not.toBeInstanceOf(McpError);
+  });
+
+  it('rethrows AbortError from a fallback stage without running later stages', async () => {
+    const abortError = new DOMException('The operation was aborted.', 'AbortError');
+    mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockRejectedValueOnce(abortError);
+
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    const input = orcidResolveResearcher.input.parse({
+      name: 'J. Doudna',
+      doi: '10.1126/science.1225829',
+    });
+    const err = await Promise.resolve(orcidResolveResearcher.handler(input, ctx)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBe(abortError);
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('orcidResolveResearcher — a dash in a name both joins and separates words', () => {

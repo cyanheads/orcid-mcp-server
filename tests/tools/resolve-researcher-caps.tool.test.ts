@@ -30,7 +30,7 @@ beforeEach(() => {
 describe('resolver candidate bounds', () => {
   it('bounds every fallback, preserving query order and PMID recovery', async () => {
     expandedSearch.mockResolvedValue({ numFound: 0, results: [] });
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 8; i++) {
       expandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
     }
     expandedSearch.mockResolvedValueOnce({ numFound: 42, results: [candidate] });
@@ -46,12 +46,16 @@ describe('resolver candidate bounds', () => {
     const anchors = `${doiClause} AND pmid-self:"22745249"`;
     const phrase = 'given-and-family-names:"J. Doudna"';
     const byline = 'given-and-family-names:("Doudna" AND J*)';
+    const otherNames = 'other-names:"J. Doudna"';
+    const nameUnion = `(${phrase} OR ${byline} OR ${otherNames})`;
     expect(expandedSearch.mock.calls.map(([request]) => request)).toEqual([
       { q: `${phrase} AND ${anchors} AND affiliation-org-name:"Berkeley"`, rows: 20 },
       { q: `${byline} AND ${anchors} AND affiliation-org-name:"Berkeley"`, rows: 20 },
       { q: `${phrase} AND ${anchors}`, rows: 20 },
       { q: `${byline} AND ${anchors}`, rows: 20 },
-      { q: `other-names:"J. Doudna" AND ${anchors}`, rows: 20 },
+      { q: `${otherNames} AND ${anchors}`, rows: 20 },
+      { q: `${nameUnion} AND ${doiClause}`, rows: 20 },
+      { q: `${nameUnion} AND pmid-self:"22745249"`, rows: 20 },
       { q: doiClause, rows: 20 },
       { q: 'pmid-self:"22745249"', rows: 20 },
     ]);
@@ -67,33 +71,39 @@ describe('resolver candidate bounds', () => {
     expect(JSON.stringify(result.content)).toContain('42');
   });
 
-  it.each([{}, { doi: '10.0000/wrong' }, { pmid: '22745249' }])(
-    'composes cap disclosure with empty and anchor guidance %j',
-    async (anchor) => {
-      expandedSearch.mockResolvedValue({ numFound: 0, results: [] });
-      const result = await runToolContract(orcidResolveResearcher, {
-        name: 'Jennifer Doudna',
-        rows: 21,
-        ...anchor,
-      });
-      expect(result.isError).not.toBe(true);
-      expect(result.structuredContent).toMatchObject({ candidates: [], totalFound: 0 });
-      const notice = (result.structuredContent as { notice: string }).notice;
-      expect(notice).toContain('Requested rows 21');
-      expect(notice).toContain('maximum of 20');
-      expect(notice).toContain('No ORCID records found');
-      expect(notice).toContain('orcid_search_researchers');
+  it.each([
+    {},
+    { doi: '10.0000/wrong' },
+    { pmid: '22745249' },
+    { doi: '10.0000/wrong', pmid: '22745249' },
+  ])('composes cap disclosure with empty and anchor guidance %j', async (anchor) => {
+    expandedSearch.mockResolvedValue({ numFound: 0, results: [] });
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      rows: 21,
+      ...anchor,
+    });
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toMatchObject({ candidates: [], totalFound: 0 });
+    const notice = (result.structuredContent as { notice: string }).notice;
+    expect(notice).toContain('Requested rows 21');
+    expect(notice).toContain('maximum of 20');
+    expect(notice).toContain('No ORCID records found');
+    expect(notice).toContain('orcid_search_researchers');
+    if ('doi' in anchor && 'pmid' in anchor) {
+      expect(notice).toContain('Verify the DOI and PMID');
+    } else {
       if ('doi' in anchor) expect(notice).toContain('Verify the DOI');
       if ('pmid' in anchor) expect(notice).toContain('Verify the PMID');
-      const text = result.content
-        .filter((block) => block.type === 'text')
-        .map((block) => block.text)
-        .join('\n');
-      expect(text).toContain(notice);
-      expect(expandedSearch).toHaveBeenCalled();
-      expect(expandedSearch.mock.calls.every(([request]) => request.rows === 20)).toBe(true);
-    },
-  );
+    }
+    const text = result.content
+      .filter((block) => block.type === 'text')
+      .map((block) => block.text)
+      .join('\n');
+    expect(text).toContain(notice);
+    expect(expandedSearch).toHaveBeenCalled();
+    expect(expandedSearch.mock.calls.every(([request]) => request.rows === 20)).toBe(true);
+  });
 
   it.each([10001, 0, -1, 1.5])('rejects rows %s before upstream I/O', async (rows) => {
     const result = await runToolContract(orcidResolveResearcher, { name: 'Jennifer Doudna', rows });

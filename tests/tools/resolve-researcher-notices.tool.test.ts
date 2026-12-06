@@ -14,13 +14,16 @@ import type { ExpandedSearchResult } from '@/services/orcid/types.js';
 import { expectLinearCpu } from '../helpers/cpu-growth.js';
 
 const expandedSearch = vi.fn();
+const csvSearch = vi.fn(async () => new Map());
 vi.mock('@/services/orcid/orcid-service.js', () => ({
-  getOrcidService: () => ({ expandedSearch }),
+  getOrcidService: () => ({ expandedSearch, csvSearch }),
 }));
 
 beforeEach(() => {
   expandedSearch.mockReset();
   expandedSearch.mockRejectedValue(new Error('unmocked fetch'));
+  csvSearch.mockReset();
+  csvSearch.mockResolvedValue(new Map());
 });
 
 const PHRASE = 'given-and-family-names:"Jennifer Doudna"';
@@ -256,9 +259,12 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
     [records(1, 'Martin', 'Jinek'), 'DOI'],
   ])('names both supplied anchors and the one that answered', async (doiOnly, answered) => {
     const anchors = `${WRONG_DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    const nameUnion = `(${PHRASE} OR ${OTHER_NAMES})`;
     serve({
       [`${PHRASE} AND ${anchors}`]: [],
       [`${OTHER_NAMES} AND ${anchors}`]: [],
+      [`${nameUnion} AND ${WRONG_DOI_CLAUSE}`]: [],
+      [`${nameUnion} AND ${PMID_CLAUSE}`]: [],
       [WRONG_DOI_CLAUSE]: doiOnly,
       [PMID_CLAUSE]: records(1, 'Martin', 'Jinek'),
     });
@@ -332,6 +338,175 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
   });
 });
 
+describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#88)', () => {
+  const NAME_UNION = `(${PHRASE} OR ${OTHER_NAMES})`;
+
+  it('recovers the named researcher via name + PMID before falling back to DOI-only co-authors', async () => {
+    const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    const doudna: ExpandedSearchResult = {
+      orcidId: '0000-0001-9161-999X',
+      givenNames: 'Jennifer',
+      familyNames: 'Doudna',
+      otherNames: [],
+      emails: [],
+      institutionNames: ['University of California, Berkeley'],
+    };
+    serve({
+      [`${PHRASE} AND ${anchors}`]: [],
+      [`${OTHER_NAMES} AND ${anchors}`]: [],
+      [`${NAME_UNION} AND ${DOI_CLAUSE}`]: [],
+      [`${NAME_UNION} AND ${PMID_CLAUSE}`]: [doudna],
+      [DOI_CLAUSE]: records(6, 'James', 'Beilsten-Edmands'),
+    });
+
+    const { structured, text } = await resolve({
+      name: 'Jennifer Doudna',
+      doi: '10.1088/1361-648x/aab193',
+      pmid: '22745249',
+    });
+
+    expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+      `${PHRASE} AND ${anchors}`,
+      `${OTHER_NAMES} AND ${anchors}`,
+      `${NAME_UNION} AND ${DOI_CLAUSE}`,
+      `${NAME_UNION} AND ${PMID_CLAUSE}`,
+    ]);
+    expect(structured.candidates).toEqual([
+      expect.objectContaining({
+        orcidId: '0000-0001-9161-999X',
+        nameMatchType: 'exact',
+        anchorType: 'pmid',
+      }),
+    ]);
+    expect(structured.queryUsed).toBe(`${NAME_UNION} AND ${PMID_CLAUSE}`);
+    expect(structured.notice).toBe(
+      'No record matched "Jennifer Doudna" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the PMID anchor.',
+    );
+    expect(text.split('\n').filter((line) => line.startsWith('> '))).toEqual([
+      `> ${structured.notice}`,
+    ]);
+  });
+
+  it('matches the name with DOI first when DOI matches and PMID is mismatched, skipping PMID and anchor-only', async () => {
+    const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    const james: ExpandedSearchResult = {
+      orcidId: '0000-0003-1565-5328',
+      givenNames: 'James',
+      familyNames: 'Beilsten-Edmands',
+      otherNames: [],
+      emails: [],
+      institutionNames: [],
+    };
+    const jamesPhrase = 'given-and-family-names:"James Beilsten\\-Edmands"';
+    const jamesOther = 'other-names:"James Beilsten\\-Edmands"';
+    const jamesUnion = `(${jamesPhrase} OR ${jamesOther})`;
+    serve({
+      [`${jamesPhrase} AND ${anchors}`]: [],
+      [`${jamesOther} AND ${anchors}`]: [],
+      [`${jamesUnion} AND ${DOI_CLAUSE}`]: [james],
+    });
+
+    const { structured, text } = await resolve({
+      name: 'James Beilsten-Edmands',
+      doi: '10.1088/1361-648x/aab193',
+      pmid: '22745249',
+    });
+
+    expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+      `${jamesPhrase} AND ${anchors}`,
+      `${jamesOther} AND ${anchors}`,
+      `${jamesUnion} AND ${DOI_CLAUSE}`,
+    ]);
+    expect(structured.candidates).toEqual([
+      expect.objectContaining({
+        orcidId: '0000-0003-1565-5328',
+        nameMatchType: 'exact',
+        anchorType: 'doi',
+      }),
+    ]);
+    expect(structured.notice).toBe(
+      'No record matched "James Beilsten-Edmands" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the DOI anchor.',
+    );
+    expect(text).toContain(`\n> ${structured.notice}`);
+  });
+
+  it('includes the byline clause in the single-anchor name union for byline inputs', async () => {
+    const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    const bylinePhrase = 'given-and-family-names:"J. Doudna"';
+    const byline = 'given-and-family-names:("Doudna" AND J*)';
+    const bylineOther = 'other-names:"J. Doudna"';
+    const bylineUnion = `(${bylinePhrase} OR ${byline} OR ${bylineOther})`;
+    serve({
+      [`${bylinePhrase} AND ${anchors}`]: [],
+      [`${byline} AND ${anchors}`]: [],
+      [`${bylineOther} AND ${anchors}`]: [],
+      [`${bylineUnion} AND ${DOI_CLAUSE}`]: [],
+      [`${bylineUnion} AND ${PMID_CLAUSE}`]: records(1, 'Jennifer', 'Doudna'),
+    });
+
+    const { structured } = await resolve({
+      name: 'J. Doudna',
+      doi: '10.1088/1361-648x/aab193',
+      pmid: '22745249',
+    });
+
+    expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+      `${bylinePhrase} AND ${anchors}`,
+      `${byline} AND ${anchors}`,
+      `${bylineOther} AND ${anchors}`,
+      `${bylineUnion} AND ${DOI_CLAUSE}`,
+      `${bylineUnion} AND ${PMID_CLAUSE}`,
+    ]);
+    expect(structured.candidates[0]).toMatchObject({
+      nameMatchType: 'partial',
+      anchorType: 'pmid',
+    });
+    expect(structured.queryUsed).toBe(`${bylineUnion} AND ${PMID_CLAUSE}`);
+  });
+
+  it('joins cap, single-anchor name match, and ranking parts in that order', async () => {
+    const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    serve({
+      [`${PHRASE} AND ${anchors}`]: [],
+      [`${OTHER_NAMES} AND ${anchors}`]: [],
+      [`${NAME_UNION} AND ${DOI_CLAUSE}`]: [],
+      [`${NAME_UNION} AND ${PMID_CLAUSE}`]: records(40, 'Jennifer', 'Doudna'),
+    });
+
+    const { structured, text } = await resolve({
+      name: 'Jennifer Doudna',
+      doi: '10.1088/1361-648x/aab193',
+      pmid: '22745249',
+      rows: 25,
+    });
+
+    expect(structured.notice).toBe(
+      'Requested rows 25; using the maximum of 20 candidates per search stage. No record matched "Jennifer Doudna" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the PMID anchor. The ranking covers 20 of 40 records matching queryUsed. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
+    );
+    expect(text).toContain(`\n> ${structured.notice}`);
+  });
+
+  it('names both DOI and PMID in the zero-candidates notice when neither anchor matches', async () => {
+    expandedSearch.mockResolvedValue({ numFound: 0, results: [] });
+
+    const { structured, text } = await resolve({
+      name: 'Jennifer Doudna',
+      doi: '10.9999/nonexistent-test-xyz-1',
+      pmid: '999999999999',
+      rows: 25,
+    });
+
+    expect(expandedSearch).toHaveBeenCalledTimes(6);
+    expect(structured.candidates).toEqual([]);
+    expect(structured.notice).toBe(
+      'Requested rows 25; using the maximum of 20 candidates per search stage. No ORCID records found matching "Jennifer Doudna" with the provided DOI and PMID anchors. Verify the DOI and PMID are correct or try without the anchors using orcid_search_researchers.',
+    );
+    expect(text.split('\n').filter((line) => line.startsWith('> '))).toEqual([
+      `> ${structured.notice}`,
+    ]);
+  });
+});
+
 describe('orcidResolveResearcher — the notice is escaped only where it renders', () => {
   /** The last `content[]` block — the enrichment trailer — from the notice to its end. */
   function renderedNotice(result: Awaited<ReturnType<typeof runToolContract>>): string {
@@ -370,6 +545,27 @@ describe('orcidResolveResearcher — the notice is escaped only where it renders
     );
     expect(renderedNotice(result)).toBe(
       '> No record matched "Jennifer \\*Doudna\\*" with DOI 10.1/\\<b>\\_x\\_; these candidates were found by the DOI alone.',
+    );
+  });
+
+  it('carries the name and both anchors raw in the single-anchor name notice and inert in content[] (#88)', async () => {
+    expandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 1, results: records(1, 'Jennifer', 'Doudna') });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer *Doudna*',
+      doi: '10.1/<b>_x_',
+      pmid: '22745249',
+    });
+
+    expect((result.structuredContent as { notice: string }).notice).toBe(
+      'No record matched "Jennifer *Doudna*" with both DOI 10.1/<b>_x_ and PMID 22745249; these candidates matched the name with the PMID anchor.',
+    );
+    expect(renderedNotice(result)).toBe(
+      '> No record matched "Jennifer \\*Doudna\\*" with both DOI 10.1/\\<b>\\_x\\_ and PMID 22745249; these candidates matched the name with the PMID anchor.',
     );
   });
 

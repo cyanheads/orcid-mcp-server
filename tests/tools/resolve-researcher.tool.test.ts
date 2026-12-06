@@ -338,7 +338,7 @@ describe('orcidResolveResearcher — count/query pairing (#15)', () => {
   });
 });
 
-describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19)', () => {
+describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -346,9 +346,13 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19)', () =>
   it('recovers via the PMID anchor when a wrong DOI zeroes the combined query', async () => {
     // Stage 0 combined (name AND doi AND pmid) → 0 because the DOI is wrong.
     // Stage 1 other names (other-names AND doi AND pmid) → 0.
-    // Stage 2 anchor-only DOI → 0 (still the wrong DOI).
-    // Stage 3 anchor-only PMID → 1 (the valid PMID) — must NOT be discarded.
+    // Stage 2 single-anchor name union + DOI → 0.
+    // Stage 3 single-anchor name union + PMID → 0 (falls through to anchor-only).
+    // Stage 4 anchor-only DOI → 0 (still the wrong DOI).
+    // Stage 5 anchor-only PMID → 1 (the valid PMID) — must NOT be discarded.
     mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
@@ -364,8 +368,8 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19)', () =>
     const result = await orcidResolveResearcher.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
 
-    // Four upstream calls: combined primary, other names, DOI-only, PMID-only.
-    expect(mockExpandedSearch).toHaveBeenCalledTimes(4);
+    // Six upstream calls: combined primary, other names, name+DOI, name+PMID, DOI-only, PMID-only.
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(6);
     // The valid PMID anchor produced the candidate and is reported as the anchor used.
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]!.anchorType).toBe('pmid');
@@ -373,11 +377,15 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19)', () =>
     expect(enrichment.relaxedQuery).toBe('pmid-self:"41961593"');
   });
 
-  it('prefers the DOI anchor and never tries PMID when the DOI matches', async () => {
+  it('prefers the DOI anchor and never tries PMID-only when DOI-only matches', async () => {
     // Stage 0 combined (name AND doi AND pmid) → 0 because the PMID is wrong.
     // Stage 1 other names (other-names AND doi AND pmid) → 0.
-    // Stage 2 anchor-only DOI → matches, so the PMID clause is never queried.
+    // Stage 2 single-anchor name union + DOI → 0.
+    // Stage 3 single-anchor name union + PMID → 0.
+    // Stage 4 anchor-only DOI → matches, so the PMID-only clause is never queried.
     mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 2, results: [doudnaResult] });
@@ -391,17 +399,17 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19)', () =>
     const result = await orcidResolveResearcher.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
 
-    expect(mockExpandedSearch).toHaveBeenCalledTimes(3); // combined, other names, DOI-only (PMID skipped)
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(5); // combined, other names, name+DOI, name+PMID, DOI-only (PMID-only skipped)
     expect(result.candidates[0]!.anchorType).toBe('doi');
     expect(enrichment.relaxedQuery).toBe(SCIENCE_DOI);
   });
 
-  it('names the DOI in the empty-result notice when neither anchor finds anything', async () => {
-    // Every stage is empty, the PMID-only one last: no anchor answered, so the notice keeps
-    // the highest-precedence anchor rather than the last one tried.
+  it('names both DOI and PMID in the empty-result notice when neither anchor finds anything (#88)', async () => {
+    // Every stage is empty, the PMID-only one last: no anchor answered, so the notice names
+    // both supplied anchors rather than only DOI.
     mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
     const notice =
-      'No ORCID records found matching "Jennifer Doudna" with the provided DOI anchor. Verify the DOI is correct or try without the anchor using orcid_search_researchers.';
+      'No ORCID records found matching "Jennifer Doudna" with the provided DOI and PMID anchors. Verify the DOI and PMID are correct or try without the anchors using orcid_search_researchers.';
 
     const result = await runToolContract(orcidResolveResearcher, {
       name: 'Jennifer Doudna',
@@ -410,8 +418,8 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19)', () =>
     });
     const text = result.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n');
 
-    // Combined primary, other names, DOI-only, PMID-only.
-    expect(mockExpandedSearch).toHaveBeenCalledTimes(4);
+    // Combined primary, other names, name+DOI, name+PMID, DOI-only, PMID-only.
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(6);
     expect(result.structuredContent).toMatchObject({
       candidates: [],
       relaxedQuery: 'pmid-self:"00000000"',

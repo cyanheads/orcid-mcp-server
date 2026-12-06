@@ -420,16 +420,20 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
   });
 });
 
-describe('orcidResolveResearcher — the full stage chain (#53)', () => {
+describe('orcidResolveResearcher — the full stage chain (#53, #88)', () => {
   it('runs every stage in order, each only after the earlier ones found nothing', async () => {
     const anchors = `${DOI_CLAUSE} AND pmid-self:"123"`;
     const affiliation = 'affiliation-org-name:"MIT"';
+    const nameUnion =
+      '(given-and-family-names:"J. Smith" OR given-and-family-names:("Smith" AND J*) OR other-names:"J. Smith")';
     const stages = [
       `given-and-family-names:"J. Smith" AND ${anchors} AND ${affiliation}`,
       `given-and-family-names:("Smith" AND J*) AND ${anchors} AND ${affiliation}`,
       `given-and-family-names:"J. Smith" AND ${anchors}`,
       `given-and-family-names:("Smith" AND J*) AND ${anchors}`,
       `other-names:"J. Smith" AND ${anchors}`,
+      `${nameUnion} AND ${DOI_CLAUSE}`,
+      `${nameUnion} AND pmid-self:"123"`,
       DOI_CLAUSE,
       'pmid-self:"123"',
     ];
@@ -547,6 +551,57 @@ describe('orcidResolveResearcher — an initial in nameMatchType (#53)', () => {
     ['Doudna, Jennifer', researcher('0000-0001-0000-0011', 'Jennifer', 'Doudna'), 'exact'],
     // A one-character CJK given name is a whole word, so it needs an exact token.
     ['山中 伸', researcher('0000-0001-0000-0012', '伸弥', '山中'), 'none'],
+    ['J. 山中', researcher('0000-0001-0000-0015', 'Jun', '山中'), 'partial'],
+    // Middle and secondary initials never match a first given name or satisfy token overlap (#96).
+    ['Alice M. Steinegger', researcher('0000-0001-8781-9753', 'Martin', 'Steinegger'), 'none'],
+    ['Alice M. Steinegger', researcher('0000-0001-0000-0016', 'Martin M.', 'Steinegger'), 'none'],
+    [
+      'Alice M. Steinegger',
+      researcher('0000-0001-0000-0017', 'Mary', 'Steinegger', {
+        otherNames: ['Alice M. Steinegger'],
+      }),
+      'other-name',
+    ],
+    [
+      'Alice M. Steinegger',
+      researcher('0000-0001-0000-0018', 'Mary', 'Steinegger', {
+        otherNames: ['Martin Steinegger'],
+      }),
+      'none',
+    ],
+    [
+      'Alice M. Steinegger',
+      researcher('0000-0001-0000-0019', 'Mary', 'Steinegger', {
+        otherNames: ['Martin M. Steinegger'],
+      }),
+      'none',
+    ],
+    [
+      'Mary A. Steinegger',
+      researcher('0000-0001-0000-0020', 'Alice', 'Steinegger', {
+        otherNames: ['Mary Steinegger'],
+      }),
+      'other-name',
+    ],
+    ['Jennifer A. Doudna', researcher('0000-0001-0000-0021', 'Alice', 'Doudna'), 'none'],
+    ['Jennifer A. Doudna', researcher('0000-0001-0000-0022', 'Alice A.', 'Doudna'), 'none'],
+    ['Jennifer A. Doudna', researcher('0000-0001-0000-0023', 'Jennifer Anne', 'Doudna'), 'partial'],
+    ['Jennifer A. Doudna', researcher('0000-0001-0000-0024', 'Jennifer', 'Doudna'), 'partial'],
+    // Leading, comma-reordered, reversed single-surname, multi-initial, and hyphenated-initial forms (#96).
+    ['Doudna, J. A.', researcher('0000-0001-0000-0025', 'Jennifer', 'Doudna'), 'partial'],
+    ['Doudna, J. A.', researcher('0000-0001-0000-0026', 'Alice A.', 'Doudna'), 'none'],
+    ['Doudna J.', researcher('0000-0001-0000-0027', 'Jennifer', 'Doudna'), 'partial'],
+    ['Steinegger M.', researcher('0000-0001-0000-0028', 'Martin', 'Steinegger'), 'partial'],
+    ['Steinegger M.', researcher('0000-0001-0000-0029', 'Alice M.', 'Steinegger'), 'none'],
+    ['M. A. B. Smith', researcher('0000-0001-0000-0030', 'Martin', 'Smith'), 'partial'],
+    ['M. A. B. Smith', researcher('0000-0001-0000-0031', 'Alice B.', 'Smith'), 'none'],
+    ['J.-L. Picard', researcher('0000-0001-0000-0032', 'Jean-Luc', 'Picard'), 'partial'],
+    ['J.-L. Picard', researcher('0000-0001-0000-0033', 'Paul L.', 'Picard'), 'none'],
+    // Particles, all-initial names, and a bare single initial (#96).
+    ['J. van der Berg', researcher('0000-0001-0000-0034', 'Jan', 'Berg'), 'partial'],
+    ['Mary A. van der Berg', researcher('0000-0001-0000-0035', 'Anna', 'Berg'), 'none'],
+    ['J. X', researcher('0000-0001-0000-0036', 'John', 'X'), 'partial'],
+    ['J.', researcher('0000-0001-0000-0037', 'Jennifer', 'Doudna'), 'none'],
   ])('"%s" against %o is %s', async (name, candidate, expected) => {
     expect(await matchTypeFor(name, candidate)).toBe(expected);
   });
@@ -574,5 +629,33 @@ describe('orcidResolveResearcher — an initial in nameMatchType (#53)', () => {
       ['0000-0001-0000-0014', 'exact'],
       ['0000-0003-0697-2030', 'partial'],
     ]);
+  });
+
+  it('grades a middle-initial collision as none across structuredContent and content[] (#96)', async () => {
+    const steinegger = researcher('0000-0001-8781-9753', 'Martin', 'Steinegger');
+    route({
+      [`given-and-family-names:"Alice M. Steinegger" AND ${DOI_CLAUSE}`]: NONE,
+      [`given-and-family-names:"Alice Steinegger"~1 AND ${DOI_CLAUSE}`]: NONE,
+      [`other-names:"Alice M. Steinegger" AND ${DOI_CLAUSE}`]: NONE,
+      [DOI_CLAUSE]: found(steinegger),
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Alice M. Steinegger',
+      doi: '10.1/x',
+    });
+    const structured = result.structuredContent as {
+      candidates: { orcidId: string; nameMatchType: string; anchorType: string }[];
+    };
+
+    expect(result.isError).toBeFalsy();
+    expect(structured.candidates).toEqual([
+      expect.objectContaining({
+        orcidId: '0000-0001-8781-9753',
+        nameMatchType: 'none',
+        anchorType: 'doi',
+      }),
+    ]);
+    expect(contentText(result)).toContain('**Name Match:** none');
   });
 });

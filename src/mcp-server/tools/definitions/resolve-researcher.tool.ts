@@ -139,14 +139,44 @@ type NameMatchType = 'exact' | 'partial' | 'other-name' | 'none';
 /** A supplied DOI or PMID: its bare value and the clause every stage carries it as. */
 type Anchor = { type: 'doi' | 'pmid'; value: string; clause: string };
 
+/** Format supplied anchors as `"DOI 10.x"` or `"DOI 10.x and PMID 123"`. */
+function formatSuppliedAnchors(anchors: Anchor[]): string {
+  return anchors.map((a) => `${a.type.toUpperCase()} ${a.value}`).join(' and ');
+}
+
+/**
+ * Notice part when both anchors were supplied and only `matched` matched the name (#88):
+ * no combined-anchor stage found a record carrying both, so these candidates come from the
+ * single-anchor name union before anchor-only fallback.
+ */
+function singleAnchorNameNotice(name: string, anchors: Anchor[], matched: Anchor): string {
+  return `No record matched "${name}" with both ${formatSuppliedAnchors(anchors)}; these candidates matched the name with the ${matched.type.toUpperCase()} anchor.`;
+}
+
 /**
  * Notice part for candidates an anchor-only stage found (#85): no name stage matched a record
  * with every anchor supplied, and these were found by `answered` alone. With both anchors
  * supplied they may still hold the named person, so they are not called other people.
  */
 function anchorOnlyNotice(name: string, anchors: Anchor[], answered: Anchor): string {
-  const supplied = anchors.map((a) => `${a.type.toUpperCase()} ${a.value}`).join(' and ');
-  return `No record matched "${name}" with ${supplied}; these candidates were found by the ${answered.type.toUpperCase()} alone.`;
+  return `No record matched "${name}" with ${formatSuppliedAnchors(anchors)}; these candidates were found by the ${answered.type.toUpperCase()} alone.`;
+}
+
+/**
+ * Notice part when every search stage returned zero candidates (#88): names every supplied
+ * anchor so a dual-anchor miss never hides the PMID behind DOI precedence.
+ */
+function emptyResultNotice(name: string, anchors: Anchor[]): string {
+  const [only] = anchors;
+  if (!only) {
+    return `No ORCID records found matching "${name}". Try a different spelling or use orcid_search_researchers with a broader query.`;
+  }
+  if (anchors.length === 1) {
+    const label = only.type.toUpperCase();
+    return `No ORCID records found matching "${name}" with the provided ${label} anchor. Verify the ${label} is correct or try without the anchor using orcid_search_researchers.`;
+  }
+  const labels = anchors.map((a) => a.type.toUpperCase()).join(' and ');
+  return `No ORCID records found matching "${name}" with the provided ${labels} anchors. Verify the ${labels} are correct or try without the anchors using orcid_search_researchers.`;
 }
 
 /**
@@ -230,11 +260,21 @@ function computeNameMatch(candidate: ExpandedSearchResult, inputName: string): N
     return 'exact';
   }
 
-  // The input's first initial matches a name only through that name's first word ("J." for
-  // "John"), never a middle initial elsewhere ("J. Smith" is not "Carolyn J Smith"), so it can
-  // reach partial or other-name but never exact (#53). Every other input word needs the same
-  // folded word in the name.
-  const firstInitial = splitNameWords(inputName).find(isInitial);
+  // First-initial prefix matching applies only when the input has at least two words and
+  // either starts with a Latin initial ("J. Doudna", "J. A. Doudna", "J.-L. Picard") or has
+  // one non-initial word ("Doudna J.", "Steinegger M."). That keeps a middle initial in a
+  // full name ("Alice M. Steinegger") from matching another researcher's first given name
+  // (#96), and prevents a lone initial ("J.") from matching every name starting with J.
+  // When non-initial words exist, all Latin initials are dropped from `wordTokens` while
+  // `needed` stays based on the unfiltered token count, so middle or secondary initials never
+  // satisfy token overlap on their own.
+  const words = splitNameWords(inputName);
+  const [leadWord] = words;
+  const othersCount = words.filter((word) => !isInitial(word)).length;
+  const firstInitial =
+    words.length >= 2 && ((leadWord !== undefined && isInitial(leadWord)) || othersCount === 1)
+      ? words.find(isInitial)
+      : undefined;
   const initial = firstInitial ? foldForMatching(firstInitial) : '';
   // The input's words joined at a dash and split at it ("Jean-Luc" → jeanluc; jean, luc), so a
   // dashed input word offers its parts as a dashed record word does.
@@ -244,17 +284,24 @@ function computeNameMatch(candidate: ExpandedSearchResult, inputName: string): N
       return {
         initialAt,
         needed: Math.min(2, tokens.length),
-        wordTokens: tokens.filter((_, i) => i !== initialAt),
+        wordTokens:
+          othersCount > 0
+            ? tokens.filter((t) => !isInitial(t))
+            : tokens.filter((_, i) => i !== initialAt),
       };
     },
   );
   const covers = (name: string, firstWord: string | undefined) => {
     // A dashed record word offers its whole and its parts, so "Wei" matches in "Qian-Wei".
-    const words = new Set([...matchTokens(name), ...matchTokens(name, foldNameForMatching)]);
-    const initialHit = firstWord?.startsWith(initial) ? 1 : 0;
+    const candidateWords = new Set([
+      ...matchTokens(name),
+      ...matchTokens(name, foldNameForMatching),
+    ]);
+    const initialHit = initial && firstWord?.startsWith(initial) ? 1 : 0;
     return inputForms.some(
       ({ initialAt, needed, wordTokens }) =>
-        wordTokens.filter((t) => words.has(t)).length + (initialAt !== -1 ? initialHit : 0) >=
+        wordTokens.filter((t) => candidateWords.has(t)).length +
+          (initialAt !== -1 ? initialHit : 0) >=
         needed,
     );
   };
@@ -332,7 +379,7 @@ function computeInstitutionOverlap(
 export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
   title: 'Resolve ORCID Researcher',
   description:
-    'Disambiguate an author name to a verified ORCID iD. Returns ranked candidates (5 by default, at most 20 per search stage) with transparent disambiguation signals — name match type (exact/partial/other-name/none), institution overlap flag, and whether a DOI or PMID anchor was used in the query — plus the other names listed on each record. The name is searched as an exact phrase first; when that finds nothing, byline initials (J. Doudna, Jennifer A. Doudna) and then the other names listed on ORCID records are tried. A DOI or PMID anchor is near-deterministic — it filters to researchers who have linked that specific work to their ORCID record; when no name query finds a record with it, each anchor is tried alone and the notice says the candidates were found by the anchor alone. The ranking covers only the candidates returned: when totalFound is larger, the notice gives the rows value that ranks more and the orcid_search_researchers call that lists the rest, without match signals. Use this tool (not orcid_search_researchers) when the input is an ambiguous name that needs ranked disambiguation. No synthetic scores are used — raw signals only.',
+    'Disambiguate an author name to a verified ORCID iD. Returns ranked candidates (5 by default, at most 20 per search stage) with transparent disambiguation signals — name match type (exact/partial/other-name/none), institution overlap flag, and whether a DOI or PMID anchor was used in the query — plus the other names listed on each record. The name is searched as an exact phrase first; when that finds nothing, byline initials (J. Doudna, Jennifer A. Doudna) and then the other names listed on ORCID records are tried. A DOI or PMID anchor is near-deterministic — it filters to researchers who have linked that specific work to their ORCID record; when both are supplied and no name stage matches both together, each anchor is tried with the name (DOI then PMID) before falling back to each anchor alone, and the notice says which anchor matched or answered alone. The ranking covers only the candidates returned: when totalFound is larger, the notice gives the rows value that ranks more and the orcid_search_researchers call that lists the rest, without match signals. Use this tool (not orcid_search_researchers) when the input is an ambiguous name that needs ranked disambiguation. No synthetic scores are used — raw signals only.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -399,7 +446,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
             nameMatchType: z
               .enum(['exact', 'partial', 'other-name', 'none'])
               .describe(
-                'How closely the candidate name matches the input name, compared case- and accent-insensitively (José = Jose): exact (full match), partial (token overlap, where an initial such as J. matches a first given name starting with J), other-name (match on alternate name), or none.',
+                'How closely the candidate name matches the input name, compared case- and accent-insensitively (José = Jose): exact (full match), partial (token overlap, where a leading or single-surname initial such as J. matches a first given name starting with J, while middle and secondary initials are ignored), other-name (match on alternate name), or none.',
               ),
             institutionOverlap: z
               .boolean()
@@ -442,7 +489,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       .string()
       .optional()
       .describe(
-        'The last fallback stage run (byline initials, affiliation dropped, other names, or an anchor alone), present only when the primary query found nothing.',
+        'The last fallback stage run (byline initials, affiliation dropped, other names, name with one anchor when both were supplied, or an anchor alone), present only when the primary query found nothing.',
       ),
     totalFound: z
       .number()
@@ -463,7 +510,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       .string()
       .optional()
       .describe(
-        'One string joining, in order: the requested/effective candidate cap; that the candidates were found by a DOI or PMID anchor alone, no record matching the name with the anchors supplied; and, when totalFound exceeds the candidates returned, how many the ranking covers, the rows value that ranks more, and the orcid_search_researchers call that lists the rest. With no candidates, the cap and recovery guidance instead.',
+        'One string joining, in order: the requested/effective candidate cap; when both anchors were supplied and only one matched the name, or when candidates were found by a DOI or PMID anchor alone, which anchor produced them; and, when totalFound exceeds the candidates returned, how many the ranking covers, the rows value that ranks more, and the orcid_search_researchers call that lists the rest. With no candidates, the cap and recovery guidance instead.',
       ),
   },
 
@@ -497,10 +544,12 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
         return await service.expandedSearch({ q, rows: effectiveRows }, ctx);
       } catch (err) {
         if (
-          err instanceof McpError &&
-          (err.code === JsonRpcErrorCode.ServiceUnavailable ||
-            err.code === JsonRpcErrorCode.Timeout ||
-            err.code === JsonRpcErrorCode.RateLimited)
+          ctx.signal.aborted ||
+          (err instanceof Error && err.name === 'AbortError') ||
+          (err instanceof McpError &&
+            (err.code === JsonRpcErrorCode.ServiceUnavailable ||
+              err.code === JsonRpcErrorCode.Timeout ||
+              err.code === JsonRpcErrorCode.RateLimited))
         ) {
           throw err;
         }
@@ -556,12 +605,13 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     // phrase and crowds exact matches out of the candidate pool.
     const phrase = `given-and-family-names:"${escapeSolrValue(name)}"`;
     const byline = bylineClause(name);
+    const otherNames = `other-names:"${escapeSolrValue(name)}"`;
     const primaryQuery = stage(phrase, true);
     const fallbackQueries = [
       ...(byline && affiliationClause ? [stage(byline, true)] : []),
       ...(affiliationClause ? [stage(phrase, false)] : []),
       ...(byline ? [stage(byline, false)] : []),
-      stage(`other-names:"${escapeSolrValue(name)}"`, false),
+      stage(otherNames, false),
     ];
 
     const primaryResponse = await search(primaryQuery);
@@ -573,6 +623,23 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       if (finalResponse.numFound > 0) break;
       relaxedQuery = query;
       finalResponse = await search(query);
+    }
+
+    // Dual-anchor name fallback (#88): when both anchors were supplied and no combined-anchor
+    // name stage matched, try one combined name union per anchor (DOI then PMID, no
+    // affiliation) before dropping the name entirely in anchor-only fallback.
+    let singleAnchorNameMatch: Anchor | undefined;
+    if (finalResponse.numFound === 0 && anchorClauses.length > 1) {
+      const nameUnion = `(${[phrase, ...(byline ? [byline] : []), otherNames].join(' OR ')})`;
+      for (const anchor of anchorClauses) {
+        const query = `${nameUnion} AND ${anchor.clause}`;
+        relaxedQuery = query;
+        finalResponse = await search(query);
+        if (finalResponse.numFound > 0) {
+          singleAnchorNameMatch = anchor;
+          break;
+        }
+      }
     }
 
     // Anchor-only fallback: if every name stage still found nothing, retry each supplied
@@ -589,10 +656,10 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       }
     }
 
-    // The anchor that produced the candidates: the one an anchor-only stage matched, else the
-    // highest-precedence supplied anchor, which every name stage leads its anchors with.
+    // The anchor that produced the candidates: the one an anchor-only or single-anchor name
+    // stage matched, else the highest-precedence supplied anchor from the combined stages.
     const anchorType: Anchor['type'] | 'none' =
-      answeredAlone?.type ?? anchorClauses[0]?.type ?? 'none';
+      answeredAlone?.type ?? singleAnchorNameMatch?.type ?? anchorClauses[0]?.type ?? 'none';
 
     ctx.log.info('orcid_resolve_researcher completed', {
       primaryFound: primaryResponse.numFound,
@@ -649,12 +716,12 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     const resultNotice =
       candidates.length > 0
         ? joinNotices(
+            singleAnchorNameMatch &&
+              singleAnchorNameNotice(input.name, anchorClauses, singleAnchorNameMatch),
             answeredAlone && anchorOnlyNotice(input.name, anchorClauses, answeredAlone),
             rankingNotice(candidates.length, finalResponse.numFound, effectiveRows),
           )
-        : anchorType !== 'none'
-          ? `No ORCID records found matching "${input.name}" with the provided ${anchorType.toUpperCase()} anchor. Verify the ${anchorType.toUpperCase()} is correct or try without the anchor using orcid_search_researchers.`
-          : `No ORCID records found matching "${input.name}". Try a different spelling or use orcid_search_researchers with a broader query.`;
+        : emptyResultNotice(input.name, anchorClauses);
     const notice = joinNotices(capNotice, resultNotice);
     if (notice) ctx.enrich.notice(notice);
 
