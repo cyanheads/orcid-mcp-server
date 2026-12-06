@@ -747,8 +747,26 @@ describe('orcidSearchResearchers — current/past institution enrichment (#95)',
       'Stanford University School of Medicine',
     ]);
     expect(structured.results[1]?.pastInstitutionNames).toEqual([]);
-    expect(structured.notice).toContain('1 of 2 returned results');
-    expect(text).toContain('1 of 2 returned results');
+    expect(structured.notice).toContain('1 of 2 returned results; that row includes');
+    expect(text).toContain('1 of 2 returned results; that row includes');
+  });
+
+  it('uses plural phrasing when multiple rows are missing from the CSV map', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 2,
+      results: [ROW_PAST_ONLY, ROW_CURRENT_ONLY],
+    });
+    mockCsvSearch.mockResolvedValueOnce(new Map());
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      query: 'grant-numbers:R01GM*',
+      rows: 2,
+    });
+    const structured = result.structuredContent as { notice?: string };
+    const text = contentText(result);
+
+    expect(structured.notice).toContain('2 of 2 returned results; those rows include');
+    expect(text).toContain('2 of 2 returned results; those rows include');
   });
 
   it.each([

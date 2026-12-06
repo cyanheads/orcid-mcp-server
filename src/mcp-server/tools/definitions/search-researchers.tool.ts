@@ -428,7 +428,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
       };
     });
     if (missingCsvRows > 0) {
-      csvNotice = `Current and past institution breakdown was unavailable for ${missingCsvRows} of ${pageRows.length} returned ${pageRows.length === 1 ? 'result' : 'results'}; those rows include combined institutionNames only.`;
+      csvNotice = `Current and past institution breakdown was unavailable for ${missingCsvRows} of ${pageRows.length} returned ${pageRows.length === 1 ? 'result' : 'results'}; ${missingCsvRows === 1 ? 'that row includes' : 'those rows include'} combined institutionNames only.`;
     }
 
     const numFound = response.numFound;
