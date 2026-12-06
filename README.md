@@ -13,7 +13,7 @@
 
 <div align="center">
 
-[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/orcid-mcp-server/releases/latest/download/orcid-mcp-server.mcpb) [![Install in Cursor](https://cursor.com/deeplink/mcp-install-dark.svg)](https://cursor.com/en/install-mcp?name=orcid-mcp-server&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBjeWFuaGVhZHMvb3JjaWQtbWNwLXNlcnZlciJdfQ==) [![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_Server-0098FF?style=for-the-badge&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22orcid-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Forcid-mcp-server%22%5D%7D)
+[![Install in Claude Desktop](https://img.shields.io/badge/Install_in-Claude_Desktop-D97757?style=for-the-badge&logo=anthropic&logoColor=white)](https://github.com/cyanheads/orcid-mcp-server/releases/latest/download/orcid-mcp-server.mcpb) [![Install in Codex](https://img.shields.io/badge/Install_in-Codex-000000?style=for-the-badge&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyByb2xlPSJpbWciIHZpZXdCb3g9IjAgMCAyNCAyNCIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48dGl0bGU%2BT3BlbkFJPC90aXRsZT48cGF0aCBmaWxsPSJ3aGl0ZSIgZD0iTTIyLjI4MTkgOS44MjExYTUuOTg0NyA1Ljk4NDcgMCAwIDAtLjUxNTctNC45MTA4IDYuMDQ2MiA2LjA0NjIgMCAwIDAtNi41MDk4LTIuOUE2LjA2NTEgNi4wNjUxIDAgMCAwIDQuOTgwNyA0LjE4MThhNS45ODQ3IDUuOTg0NyAwIDAgMC0zLjk5NzcgMi45IDYuMDQ2MiA2LjA0NjIgMCAwIDAgLjc0MjcgNy4wOTY2IDUuOTggNS45OCAwIDAgMCAuNTExIDQuOTEwNyA2LjA1MSA2LjA1MSAwIDAgMCA2LjUxNDYgMi45MDAxQTUuOTg0NyA1Ljk4NDcgMCAwIDAgMTMuMjU5OSAyNGE2LjA1NTcgNi4wNTU3IDAgMCAwIDUuNzcxOC00LjIwNTggNS45ODk0IDUuOTg5NCAwIDAgMCAzLjk5NzctMi45MDAxIDYuMDU1NyA2LjA1NTcgMCAwIDAtLjc0NzUtNy4wNzI5em0tOS4wMjIgMTIuNjA4MWE0LjQ3NTUgNC40NzU1IDAgMCAxLTIuODc2NC0xLjA0MDhsLjE0MTktLjA4MDQgNC43NzgzLTIuNzU4MmEuNzk0OC43OTQ4IDAgMCAwIC4zOTI3LS42ODEzdi02LjczNjlsMi4wMiAxLjE2ODZhLjA3MS4wNzEgMCAwIDEgLjAzOC4wNTJ2NS41ODI2YTQuNTA0IDQuNTA0IDAgMCAxLTQuNDk0NSA0LjQ5NDR6bS05LjY2MDctNC4xMjU0YTQuNDcwOCA0LjQ3MDggMCAwIDEtLjUzNDYtMy4wMTM3bC4xNDIuMDg1MiA0Ljc4MyAyLjc1ODJhLjc3MTIuNzcxMiAwIDAgMCAuNzgwNiAwbDUuODQyOC0zLjM2ODV2Mi4zMzI0YS4wODA0LjA4MDQgMCAwIDEtLjAzMzIuMDYxNUw5Ljc0IDE5Ljk1MDJhNC40OTkyIDQuNDk5MiAwIDAgMS02LjE0MDgtMS42NDY0ek0yLjM0MDggNy44OTU2YTQuNDg1IDQuNDg1IDAgMCAxIDIuMzY1NS0xLjk3MjhWMTEuNmEuNzY2NC43NjY0IDAgMCAwIC4zODc5LjY3NjVsNS44MTQ0IDMuMzU0My0yLjAyMDEgMS4xNjg1YS4wNzU3LjA3NTcgMCAwIDEtLjA3MSAwbC00LjgzMDMtMi43ODY1QTQuNTA0IDQuNTA0IDAgMCAxIDIuMzQwOCA3Ljg3MnptMTYuNTk2MyAzLjg1NThMMTMuMTAzOCA4LjM2NCAxNS4xMTkyIDcuMmEuMDc1Ny4wNzU3IDAgMCAxIC4wNzEgMGw0LjgzMDMgMi43OTEzYTQuNDk0NCA0LjQ5NDQgMCAwIDEtLjY3NjUgOC4xMDQydi01LjY3NzJhLjc5Ljc5IDAgMCAwLS40MDctLjY2N3ptMi4wMTA3LTMuMDIzMWwtLjE0Mi0uMDg1Mi00Ljc3MzUtMi43ODE4YS43NzU5Ljc3NTkgMCAwIDAtLjc4NTQgMEw5LjQwOSA5LjIyOTdWNi44OTc0YS4wNjYyLjA2NjIgMCAwIDEgLjAyODQtLjA2MTVsNC44MzAzLTIuNzg2NmE0LjQ5OTIgNC40OTkyIDAgMCAxIDYuNjgwMiA0LjY2ek04LjMwNjUgMTIuODYzbC0yLjAyLTEuMTYzOGEuMDgwNC4wODA0IDAgMCAxLS4wMzgtLjA1NjdWNi4wNzQyYTQuNDk5MiA0LjQ5OTIgMCAwIDEgNy4zNzU3LTMuNDUzN2wtLjE0Mi4wODA1TDguNzA0IDUuNDU5YS43OTQ4Ljc5NDggMCAwIDAtLjM5MjcuNjgxM3ptMS4wOTc2LTIuMzY1NGwyLjYwMi0xLjQ5OTggMi42MDY5IDEuNDk5OHYyLjk5OTRsLTIuNTk3NCAxLjQ5OTctMi42MDY3LTEuNDk5N1oiLz48L3N2Zz4%3D)](https://developers.openai.com/codex/mcp) [![Install in GitHub Copilot](https://img.shields.io/badge/Install_in-GitHub_Copilot-000000?style=for-the-badge&logo=githubcopilot&logoColor=white)](https://vscode.dev/redirect?url=vscode:mcp/install?%7B%22name%22%3A%22orcid-mcp-server%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40cyanheads%2Forcid-mcp-server%22%5D%7D)
 
 [![Framework](https://img.shields.io/badge/Built%20on-@cyanheads/mcp--ts--core-67E8F9?style=flat-square)](https://www.npmjs.com/package/@cyanheads/mcp-ts-core)
 
@@ -35,15 +35,15 @@ Researcher identity data from the ORCID registry. Search and disambiguate author
 
 | Tool | Description |
 |:-----|:------------|
-| `orcid_search_researchers` | Search the ORCID registry using structured field params (name, affiliation, keyword, ROR ID, DOI, PMID, grant number) |
+| `orcid_search_researchers` | Search the ORCID registry using structured field params (name, affiliation, keyword, ROR ID, DOI, PMID, grant number, external ID, journal peer-review ISSN), with separate current and past institution names on non-empty pages |
 | `orcid_get_profile` | Fetch a researcher's public profile — name, other names, biography, keywords, researcher URLs, external identifiers, public emails with verified flags, countries, and on request the record's history |
-| `orcid_get_works` | Retrieve works (publications, datasets, software, preprints) for a researcher, filtered by work type and publication year, paginated |
+| `orcid_get_works` | Retrieve works (publications, datasets, software, preprints) for a researcher, filtered by DOI, work type, and publication year, paginated |
 | `orcid_get_work_detail` | Accept up to 1,000 put-codes, fetch the first 100 distinct works, and return deferred codes for continuation |
-| `orcid_get_affiliations` | Fetch affiliation records: employment, education, memberships, and more |
-| `orcid_get_funding` | List grouped funding summaries or select one award's deposited description, amount, funding subtype, contributors, and source |
-| `orcid_get_peer_reviews` | Fetch peer review activity: convening organizations, reviewer role, review type |
+| `orcid_get_affiliations` | Fetch affiliation records: employment, education, memberships, and more, with addresses (including region) and deposited external identifiers |
+| `orcid_get_funding` | List grouped funding summaries (including deposited external identifiers) or select one award's deposited description, amount, funding subtype, contributors, and source |
+| `orcid_get_peer_reviews` | Page peer review summaries (`putCode`, `groupId`, `groupIssn`, `externalIds`, convening organization, reviewer role, review type) or select one deposit via `put_code` for evaluated subject metadata on open reviews |
 | `orcid_get_research_resources` | List research resources — compute allocations, equipment access, lab facilities |
-| `orcid_resolve_researcher` | Disambiguate an ambiguous author name to a ranked list of verified ORCID iD candidates, each with its other names; a notice flags a partial ranking or an anchor-only answer |
+| `orcid_resolve_researcher` | Disambiguate an ambiguous author name to a ranked list of verified ORCID iD candidates, each with its other names; a notice flags a partial ranking, a single-anchor name match, or an anchor-only answer |
 
 ### Resources
 
@@ -60,22 +60,24 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 
 ### `orcid_search_researchers` <sub>tool</sub>
 
-- Structured params — `given_name`, `family_name`, `affiliation`, `keyword`, `ror_id`, `doi`, `pmid`, `grant_number` — AND together automatically; `query` adds raw Solr syntax — sent as written when it is the only field, otherwise ANDed as one parenthesized group so a top-level `OR` keeps its alternatives (an exclusion-only query such as `-keyword:x` is ANDed ungrouped, since ORCID matches nothing for a group of only exclusions)
+- Structured params — `given_name`, `family_name`, `affiliation`, `keyword`, `ror_id`, `doi`, `pmid`, `grant_number`, `external_id`, `peer_review_issn` — AND together automatically; `query` adds raw Solr syntax — sent as written when it is the only field, otherwise ANDed as one parenthesized group so a top-level `OR` keeps its alternatives (an exclusion-only query such as `-keyword:x` is ANDed ungrouped, since ORCID matches nothing for a group of only exclusions)
 - At least one param must be non-blank — an empty or whitespace-only search is rejected rather than run against the whole registry
 - `given_name` phrase-matches, except that a value of only initials (`J.`, `J. A.`) matches given names starting with each letter
 - `doi` and `pmid` map to `doi-self` / `pmid-self` field queries — finds researchers who linked that specific work to their ORCID record. URL and label forms (`https://doi.org/…`, `doi:…`, `https://pubmed.ncbi.nlm.nih.gov/…/`, `PMID:…`) are accepted and reduced to the bare identifier. A DOI anchors as one `doi-self` regex term that matches it in any ASCII letter case, bare or behind `http(s)://`, `dx.`, `doi.org/`, or `doi:` in any case, whichever form the record holds; it stays self-only and exact (no part-of links, no version suffixes). Nonblank values must contain a complete DOI (`10.` followed by digits, `/`, and a non-whitespace suffix) or numeric PMID; malformed and prefix-only values fail before a request. Omitted or genuinely blank fields remain unset
 - `ror_id` takes a ROR ID bare (`00f54p054`) or as a `ror.org` URL (`https://ror.org/…`, `ror.org/…`, a `www.` host, a trailing slash), in either letter case, and is reduced to the `https://ror.org/<lowercase id>` form ORCID indexes; a value that is not a ROR ID, or whose check digits do not match, is rejected before any search runs
 - `grant_number` phrase-matches the grant numbers on researchers' funding items, case-insensitively, over the parts between separators such as hyphens and slashes — `5F31MH010500` also matches `5F31MH010500-03`, but a number cut mid-part matches nothing — pair with `orcid_get_funding` to inspect each match
+- `external_id` matches a profile external identifier value (such as a Scopus Author ID, ResearcherID, or Loop profile ID) case-insensitively against `external-id-reference` across all identifier types; confirm the identifier type with `orcid_get_profile`
+- `peer_review_issn` filters for researchers who recorded peer reviews for a journal ISSN (`1476-4687`, `14764687`, or `issn:1476-4687`; ISO 3297 check digit validated locally; blank means unset). Print and electronic ISSNs are separate filters in ORCID; to match both in one call, pass `query` as `peer-review-group-id:"issn:0028-0836" OR peer-review-group-id:"issn:1476-4687"`
 - `rows`: results per page, default 20; a larger value (up to 10,000) is clamped to 1,000, the most ORCID serves per request, and a notice names both sizes on both surfaces. `start`: 0–10,000 offset pagination (the ORCID Public API's ceiling for unauthenticated requests)
 - A page returns `rows` results, fewer only at the end of the matches; `nextStart` is `start` plus the number returned while matches remain
-- Returns expanded-search results with inline name and institution data — no follow-up profile fetch needed for basic discovery
+- Returns expanded-search results with inline name and institution data (`institutionNames`), plus `currentInstitutionNames` and `pastInstitutionNames` on non-empty pages via a sequential `/csv-search/` request (0-row pages make zero CSV calls; CSV failures degrade fail-open with a notice, and unmatched rows omit both fields with a notice) — no follow-up profile fetch needed for basic discovery
 - Use for precise field-anchored lookups; use `orcid_resolve_researcher` for ambiguous names needing ranked disambiguation
 
 ---
 
 ### `orcid_get_profile` <sub>tool</sub>
 
-- Accepts a bare ORCID iD (`0000-0001-2345-6789`) or an orcid.org URI (`https://orcid.org/…`, `orcid.org/…`, a `www.` host, a trailing slash); a lowercase `x` check digit is canonicalized to `X`. Every tool that takes `orcid_id` accepts the same forms; the `orcid://researcher/{orcid_id}/…` resources take the bare iD
+- Accepts a bare hyphenated ORCID iD (`0000-0001-2345-6789`), a 16-character unhyphenated iD (`0000000123456789`), or an orcid.org URI (`https://orcid.org/…`, `orcid.org/…`, a `www.` host, a trailing slash, with either hyphenated or 16-character unhyphenated iD); a lowercase `x` check digit is canonicalized to `X` and unhyphenated iDs are regrouped to `NNNN-NNNN-NNNN-NNNN` before ISO 7064 check-digit validation and every API call. Every tool that takes `orcid_id` accepts the same forms; the `orcid://researcher/{orcid_id}/…` resources take the bare iD (hyphenated or 16-character unhyphenated)
 - A deprecated iD — one ORCID merged into another account — resolves to the primary record on every record tool and both resources, and `orcidId`/`orcidUri` report the primary iD; on the tools, `selfAsserted` is judged against it and a `notice` names both iDs. The three endpoints ORCID does not redirect are resolved through a `/person` merge check; when that check cannot run, the answer says its result is unconfirmed and to call again
 - Returns name, other names (former names, transliterations, initialed forms), biography, keywords, researcher URLs, external identifiers (Scopus Author ID, ResearcherID, Loop, etc.), emails, and country codes — all in one response
 - Each email carries `verified` as ORCID publishes it (shown in the text as `(verified)` / `(unverified)`); ORCID exposes only verified addresses publicly, so it reads true in practice
@@ -87,7 +89,8 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 
 ### `orcid_get_works` <sub>tool</sub>
 
-- `work_types` keeps works of the listed types (ORCID's 58-value vocabulary, e.g. `journal-article`, `preprint`, `data-set`; any listed type matches, an empty list filters nothing); `year_from` and `year_to` keep works published in that inclusive range, read from the first four digits of `publicationDate`. Under a year bound, undated works drop out and a notice counts them. The filters run over the whole record before paging, at no extra upstream cost: `matchedCount` counts the matches, `workCount` the whole record, and `appliedFilters` echoes what was applied
+- `dois` keeps works holding at least one of up to 100 DOIs (bare, `doi:`, or `doi.org`/`dx.doi.org` URL forms; deduplicated in first-occurrence order and matched case- and prefix-insensitively across every `doi` entry on each work group regardless of relationship, even when `include_external_ids: false`). Requested DOIs absent from every work on the record are reported record-wide in `unmatchedDois` (`**Unmatched DOIs:**` trailer) regardless of `work_types` or year bounds
+- `work_types` keeps works of the listed types (ORCID's 58-value vocabulary, e.g. `journal-article`, `preprint`, `data-set`; any listed type matches, an empty list filters nothing); `year_from` and `year_to` keep works published in that inclusive range, read from the first four digits of `publicationDate`. Under a year bound, undated works drop out and a notice counts them. All three filters compose and run over the whole record before paging, at no extra upstream cost: `matchedCount` counts the matches, `workCount` the whole record, and `appliedFilters` echoes what was applied
 - Returns 25 matching works by default; `limit` is clamped to 1,000 (accepted up to 10,000) with a notice naming both sizes. Page with `offset` and the returned `nextOffset`; a page holds `limit` works, fewer only at the end, and `truncated` says more remain. An offset past the matches returns a notice saying so; no match returns a notice naming the filters and `workCount`
 - Set `include_external_ids` to `false` to drop DOI/PMID/arXiv/ISBN identifier lists for a lighter payload
 - One record per ORCID work group; its identifiers are the group's — the preferred version's own, then any that another source holds, such as a PMID beside a Crossref DOI
@@ -113,7 +116,7 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 
 - `types` filters which sections to return: `employment`, `education`, `invited-positions`, `distinctions`, `memberships`, `qualifications`, `services`, or `all` — default is employment + education; an explicit empty list is rejected
 - One upstream call regardless of how many types are requested
-- Returns organization name, disambiguated ID (ROR/GRID/Ringgold), department, role, and date range per record
+- Returns organization name, address (city, region, country), disambiguated ID (ROR/GRID/Ringgold), department, role, date range, and deposited `externalIds` (`[]` when absent, e.g. journal ISSNs on `services` joining editorial affiliations to `orcid_get_peer_reviews`) across all 7 sections
 - Each record's `sources` names who added it — the researcher, or a member organization such as a university research information system; an empty result does not mean no affiliation
 
 ---
@@ -121,22 +124,23 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 ### `orcid_get_funding` <sub>tool</sub>
 
 - Without `put_code`, returns the complete grouped funding list in one request with `view: summary`; each preferred summary exposes its optional `putCode`
-- Returns funding type (grant, contract, award, salary-award), funder name and disambiguated ID (Crossref Funder ID/ROR), grant numbers, and funding period
+- Returns funding type (grant, contract, award, salary-award), funder name, address (including `region`), and disambiguated ID (Crossref Funder ID/ROR), `grantNumbers`, deposited `externalIds` (`type`, `value`, optional `url`, optional `relationship`, `[]` when absent — e.g. Crossref grant DOIs and `part-of` relationships), and funding period
 - One record per ORCID funding group, from its preferred version — a grant deposited twice counts once in `fundingCount`; when the group's versions record distinct award periods, such as renewals under one grant number, `periods` lists each
-- Supply a summary `putCode` as `put_code` for `view: detail`: fetches only that deposit, with its own source and optional description, URL, `amount: { value?, currency? }`, `organizationDefinedType` (the deposit's funding subtype, free text, present only when deposited), and `contributors` (`name?`, `orcidId?`, `role?`: lead, co-lead, supported-by, or other-contribution). Decimal text is preserved exactly; missing amounts and currencies stay absent
+- Supply a summary `putCode` as `put_code` for `view: detail`: fetches only that deposit, with its own source, `externalIds`, and optional description, URL, `amount: { value?, currency? }`, `organizationDefinedType` (the deposit's funding subtype, free text, present only when deposited), and `contributors` (`name?`, `orcidId?`, `role?`: lead, co-lead, supported-by, or other-contribution). Decimal text is preserved exactly; missing amounts and currencies stay absent
 - `contributors` is always present in detail (`[]` when none was deposited, which is not evidence the researcher had no role), in upstream order and whole, and never in summary
 - The deposited description arrives whole (ORCID caps it at 5,000 characters); the text surface represents it as a JSON string so original CRLF line endings survive
-- An unavailable selected deposit returns `funding_not_found` and denied public access returns `funding_inaccessible`; each error explains how to recover
+- Detail-mode 404s probe `/person` so an unknown iD fails as `profile_not_found`, a known iD keeps `funding_not_found`, and a failed probe keeps `funding_not_found` with a disclosure that iD existence could not be confirmed; denied public access returns `funding_inaccessible`, and each error explains how to recover
 - Funding comes from the researcher or from member organizations (funders, institutions, search-and-link tools), and each record's `sources` names which; most researchers with real grants have no entries here, and absence does not imply no funding
 
 ---
 
 ### `orcid_get_peer_reviews` <sub>tool</sub>
 
-- Pages the history in upstream order with `offset` (default 0) and `limit` (default 25; a larger value, up to 10,000, is clamped to 1,000 with a notice naming both sizes on both surfaces)
+- Without `put_code` (`view: summary`), pages the history in upstream order with `offset` (default 0) and `limit` (default 25; a larger value, up to 10,000, is clamped to 1,000 with a notice naming both sizes on both surfaces)
 - `reviewCount` counts returned reviews, `limit` of them, fewer only at the end; `totalCount` reports the full history. Continue with `nextOffset` when `truncated` is true. Empty and past-end pages retain the total with no continuation, and an offset past a non-empty history returns a notice saying so
-- Returns reviewer role (`reviewer`, `editor`, `chair`, etc.), review type, completion date, an ISSN-keyed group identifier, and the convening organization ORCID records per record
-- The convening organization is often the service that imported the review (Publons, Clarivate) rather than the journal; ORCID returns no journal name, so the ISSN is the journal key and heads each review that has one
+- Returns `putCode`, reviewer role (`reviewer`, `editor`, `chair`, etc.), review type, completion date, raw `groupId` (covering ISSN and non-ISSN groups such as `orcid-generated:*`, `fundref:*`, `publons:*`, `ringgold:*`), `groupIssn` for ISSN groups, deposited `externalIds` (`[]` when absent), and the convening organization (including `region`) ORCID records per record
+- Supply a summary `putCode` as `put_code` for `view: detail` (`offset` and `limit` ignored; `reviewCount: 1`, `totalCount: 1`, `offset: 0`, `truncated: false`): fetches `/peer-review/{put_code}` (deprecated iDs 301-redirect) and adds optional evaluated-subject metadata (`subjectName`, `subjectType`, `subjectContainerName`, `subjectExternalId`, `subjectUrl`) for open reviews, omitted on blind reviews. Detail 404s probe `/person` to separate `profile_not_found` from `peer_review_not_found` (disclosing when the existence check could not run)
+- The convening organization is often the service that imported the review (Publons, Clarivate) rather than the journal; ORCID returns no journal name, so `groupIssn` is the journal key and heads each review that has one
 - Reviews come from the researcher or from member organizations that import them, and each record's `sources` names which; coverage varies widely by researcher
 
 ---
@@ -146,9 +150,9 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 - Covers compute allocations, equipment access, lab facilities, data resources, and clinical study registrations
 - A newer, sparsely populated ORCID section — most researchers have zero entries, and absence does not imply none exist
 - Entries are typically deposited by resource-allocation systems (e.g. ACCESS, XSEDE) rather than added by the researcher
-- Returns resource title, hosting organization (with disambiguated ID), external identifiers (often a portal URI), access period, and the `sources` that deposited it
+- Returns resource title, hosting organization (with address including `region` and disambiguated ID), external identifiers (often a portal URI), access period, and the `sources` that deposited it
 - Default `view: summary` lists proposals; `proposalHosts` includes every proposal host, while `hostOrganization` keeps the first host for compatibility
-- Supply a proposal's `putCode` as `put_code` for `view: detail`: each item carries its name, type, all operators in `hosts`, external identifiers, and URL; proposal provenance stays on the resource record
+- Supply a proposal's `putCode` as `put_code` for `view: detail`: each item carries its name, type, all operators in `hosts` (including `region`), external identifiers, and URL; proposal provenance stays on the resource record. Detail 404s probe `/person` so an unknown iD fails `profile_not_found`, a deprecated iD re-fetches under its primary iD, a known iD keeps `resource_not_found`, and a failed probe keeps `resource_not_found` with a merge-check disclosure
 - Detail pages return `item_limit` items from `item_offset`: `item_offset` defaults to 0, `item_limit` to 25, and a larger `item_limit` returns at most 100 (accepted maximum 10,000); both require `put_code`. `itemCount`, `returnedItemCount`, `itemOffset`, `itemsTruncated`, and `nextItemOffset` describe the page; top-level `truncated` mirrors `itemsTruncated`, and `itemLimitNotice` discloses a reduced limit on both surfaces
 - Each page repeats the proposal metadata; resume at `nextItemOffset` with the same `put_code`. Empty and past-end pages have no continuation
 
@@ -157,11 +161,11 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 ### `orcid_resolve_researcher` <sub>tool</sub>
 
 - Returns ranked candidates (`rows` default 5; a larger value, up to 10,000, returns at most 20 at every search stage) with transparent disambiguation signals: name match type (`exact`/`partial`/`other-name`/`none`), institution overlap flag, and anchor type (`doi`/`pmid`/`none`). Each candidate carries `otherNames`, the other names on its ORCID record, verbatim
-- One `notice` joins, in order: the requested and effective sizes when capped; that the candidates were found by the DOI or PMID alone because no record matched the name with the anchors supplied (it names every anchor you gave); and, when `totalFound` exceeds the candidates ranked, `The ranking covers N of T records matching queryUsed`, with the `rows` value to call again with (up to 20) and, past 20, how to list the rest: `orcid_search_researchers` with `query` set to `queryUsed` and `start` set to N, which returns them in ORCID's relevance order without match signals. With no candidates it carries the empty-result guidance instead. The notice is plain text in `structuredContent` and escaped only in `content[]`
+- One `notice` joins, in order: the requested and effective sizes when capped; when both anchors were supplied and only one matched the name, or when candidates were found by a DOI or PMID alone, which anchor produced them (naming every anchor supplied); and, when `totalFound` exceeds the candidates ranked, `The ranking covers N of T records matching queryUsed`, with the `rows` value to call again with (up to 20) and, past 20, how to list the rest: `orcid_search_researchers` with `query` set to `queryUsed` and `start` set to N, which returns them in ORCID's relevance order without match signals. With no candidates it carries the empty-result guidance (naming both DOI and PMID when both were supplied) instead. The notice is plain text in `structuredContent` and escaped only in `content[]`
 - Name and institution comparisons are case- and accent-insensitive — `José Baselga` and `Jose Baselga` classify the same candidate identically — and compare a dash both ways, dropped and as a space: `Min-Jun` matches `Minjun`, `Jean-Pierre` matches `Jean Pierre`, and a dashed record word also offers its parts, so `Wei` matches in `Qian-Wei`
 - When `doi` or `pmid` is provided (bare or as a URL), uses `doi-self` or `pmid-self` as an anchor — researchers who have linked that work to their ORCID record are near-deterministic matches
-- Accepts a full name (`Jennifer Doudna`), a byline with initials (`J. Doudna`, `Jennifer A. Doudna`), or `Family, Given` (`Doudna, Jennifer`, read as `Jennifer Doudna`); an initial counts toward a `partial` match when the candidate's first given name starts with it
-- Searches the exact name phrase first, so a name that matches as written sends one query. Each later stage runs only when every earlier one found nothing: the byline form of any initials with the affiliation, then the phrase and the byline without it, then the other names listed on ORCID records, then each supplied anchor alone
+- Accepts a full name (`Jennifer Doudna`), a byline with initials (`J. Doudna`, `Jennifer A. Doudna`), or `Family, Given` (`Doudna, Jennifer`, read as `Jennifer Doudna`); first-initial prefix matching applies only when the input starts with a Latin initial or has one non-initial word (`J. Doudna`, `Doudna J.`), while middle and secondary initials are ignored so they never match another researcher's first given name
+- Searches the exact name phrase first, so a name that matches as written sends one query. Each later stage runs only when every earlier one found nothing: the byline form of any initials with the affiliation, then the phrase and the byline without it, then the other names listed on ORCID records, then (when both `doi` and `pmid` were supplied) a single-anchor name union for DOI then PMID without affiliation, then each supplied anchor alone
 - No synthetic scores — raw signal fields only, so callers can apply their own ranking logic
 
 ---
@@ -169,7 +173,7 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 ### `orcid://researcher/{orcid_id}/profile` <sub>resource</sub>
 
 - Returns name, other names, biography, keywords, researcher URLs, and external identifiers as `application/json`
-- `{orcid_id}` is the bare iD, with an `X` or `x` check digit — a URI segment cannot carry the `https://orcid.org/` form
+- `{orcid_id}` is the bare iD — hyphenated (`0000-0001-2345-6789`) or 16-character unhyphenated (`0000000123456789`), with an `X` or `x` check digit — a URI segment cannot carry the `https://orcid.org/` form
 - Fails with a typed `data.reason` and a recovery hint, like the tools: `invalid_orcid_id` for a checksum-invalid iD (rejected locally, before any upstream call), `profile_not_found` for an iD ORCID does not know or a record with no public name
 - Prefer the `orcid_get_profile` tool when the response needs to flow into conditional logic
 
@@ -178,7 +182,7 @@ The server also publishes an agent skill, `orcid-guide` (`skill://orcid-guide/SK
 ### `orcid://researcher/{orcid_id}/works` <sub>resource</sub>
 
 - Returns the first 25 works plus `workCount` (the total available) as `application/json`
-- `{orcid_id}` is the bare iD, with an `X` or `x` check digit
+- `{orcid_id}` is the bare iD — hyphenated (`0000-0001-2345-6789`) or 16-character unhyphenated (`0000000123456789`), with an `X` or `x` check digit
 - Fails with `invalid_orcid_id` (checksum, before any upstream call) or `profile_not_found` (unknown iD, `data.orcidId` included), each with a recovery hint
 - No cursor pagination on this resource — use the `orcid_get_works` tool to page the full list or filter results
 - DOIs and PMIDs in the response are ready for Crossref or PubMed chaining
@@ -190,17 +194,17 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 ORCID-specific:
 
 - ORCID Public API v3.0 (`https://pub.orcid.org/v3.0`) — no API key required for public read endpoints
-- `expanded-search` as the primary search backend — returns ORCID iD, name, and institution data inline, eliminating N+1 profile fetches
+- `expanded-search` as the primary search backend — returns ORCID iD, name, and institution data inline, eliminating N+1 profile fetches, paired with `/csv-search/` on non-empty `orcid_search_researchers` pages for current vs past institution names
 - Single `/activities` call for affiliation queries, filtered client-side — eliminates up to 7 parallel upstream calls vs. per-section fetching
 - External identifiers (DOIs, PMIDs, arXiv IDs) surfaced in works responses in formats ready for cross-server chaining to Crossref, PubMed, or arXiv
-- Inline markup that depositing systems leave in work titles, abstracts, and funding and research-resource titles (`<i>`, `<sup>`, `<h4>`) is stripped to plain text; the deposited citation is relayed verbatim
+- Inline markup that depositing systems leave in work titles, abstracts, funding and research-resource titles, and peer-review subject titles/venues (`<i>`, `<sup>`, `<h4>`) is stripped to plain text; the deposited citation is relayed verbatim
 
 Agent-friendly output:
 
 - Provenance — `orcid_resolve_researcher` returns raw disambiguation signals (name match type, institution overlap, anchor type) instead of a synthetic confidence score
 - Who asserted each item — every record from the six activity tools carries `sources`: the person or member organization that added it (a university system, funder, Crossref, Web of Science) and whether the researcher asserted it (`selfAsserted`); grouped works and funding list every source in the group
 - Truncation awareness — pages are sized by count alone and a request over a tool's cap returns the cap with a notice; `orcid_search_researchers` reports `numFound` and a `truncated` flag against the ORCID Public API's 10,000-offset ceiling, with `nextStart` to continue; `orcid_get_works` reports `workCount`, `matchedCount`, and `truncated` against the requested page, and `orcid_get_peer_reviews` `totalCount` and `truncated`, each with `nextOffset` to continue; `orcid_get_research_resources` detail reports `truncated` with `nextItemOffset`
-- Merged accounts — a deprecated ORCID iD is served from the primary record it was merged into, reported under the primary iD with a notice naming both, including on the three endpoints ORCID does not redirect (bulk work detail, research resources, allocation detail), where a `/person` merge check finds the primary iD; if that check cannot run, the answer opens with a notice that its empty or not-found result is unconfirmed and to call again
+- Merged accounts and detail 404s — a deprecated ORCID iD is served from the primary record it was merged into, reported under the primary iD with a notice naming both, including on the three endpoints ORCID does not redirect (bulk work detail, research resources, allocation detail), where a `/person` merge check finds the primary iD; detail 404s on funding, peer reviews, and research resources also probe `/person` to separate an unknown iD (`profile_not_found`) from a missing put-code, and disclose when that check could not run so callers know to retry before trusting an empty or not-found result
 - Partial failure isolation — `orcid_get_work_detail` returns per-put-code errors alongside successfully resolved works instead of failing the whole batch, and names any put-codes past the 100-code fetch cap or missing from ORCID's answer
 - Empty-result guidance — `orcid_get_works`, `orcid_get_affiliations`, `orcid_get_funding`, `orcid_get_peer_reviews`, and `orcid_get_research_resources` return a notice when a result is empty, explaining that this may mean neither the researcher nor a member organization added entries, or that visibility settings hide them, rather than confirmed absence; `orcid_get_profile` names each section with no public data
 - Record text marked as data — in the text output, biographies and abstracts render as blockquotes, names, titles, and organization names are kept to one line, and a deposited citation sits in a code fence it cannot close, so text a researcher or depositing system wrote never reads as the server's own headings or labels; `structuredContent` carries every value verbatim
@@ -252,8 +256,15 @@ All configuration is validated at startup via Zod schemas in `src/config/server-
 | `LOGS_DIR` | Directory for log files (Node.js only) | `<project-root>/logs` |
 | `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1` | `in-memory` |
 | `OTEL_ENABLED` | Enable OpenTelemetry | `false` |
+| `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
 
 See [`.env.example`](./.env.example) for the full list of optional overrides.
+
+### Usage reports
+
+Usage reports (telemetry) are **off by default**. Nothing is sent unless you set `MCP_USAGE_REPORTING=true`, and `DO_NOT_TRACK` is respected: any value other than `0`, `false`, `no`, or `off` keeps reports off.
+
+When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/reports` once a day and at shutdown: tool-call counts, failure types, latency, the server and runtime versions, OS, and CPU architecture. It identifies the install only by a keyed hash of a random ID and never includes argument values, results, error messages, environment values, or hostnames. Set `MCP_USAGE_REPORTING_ENDPOINT` to use your own receiver. [Full report format](https://github.com/cyanheads/mcp-ts-core/blob/main/framework-skills/api-telemetry/SKILL.md#usage-reports).
 
 ## Running the server
 

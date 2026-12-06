@@ -1,6 +1,6 @@
 # orcid-mcp-server - Directory Structure
 
-Generated on: 2026-11-16 14:59:51
+Generated on: 2026-12-06 11:20:34
 
 ```text
 orcid-mcp-server/
@@ -165,11 +165,13 @@ orcid-mcp-server/
 │   │       │   ├── resolve-researcher.tool.ts
 │   │       │   └── search-researchers.tool.ts
 │   │       ├── deprecated-id-notice.ts
+│   │       ├── external-ids.ts
 │   │       ├── notices.ts
 │   │       ├── record-sources.ts
 │   │       └── third-party-text.ts
 │   ├── services/
 │   │   └── orcid/
+│   │       ├── csv-search.ts
 │   │       ├── markup-text.ts
 │   │       ├── normalizers.ts
 │   │       ├── orcid-id.ts
@@ -211,6 +213,7 @@ orcid-mcp-server/
 │   ├── services/
 │   │   └── orcid/
 │   │       ├── affiliation-selectors.test.ts
+│   │       ├── csv-search.test.ts
 │   │       ├── identifier-cost.test.ts
 │   │       ├── markup-text.test.ts
 │   │       ├── normalizers-extended.test.ts
