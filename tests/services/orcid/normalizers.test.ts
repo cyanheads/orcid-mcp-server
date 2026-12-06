@@ -1609,6 +1609,36 @@ describe('normalizePeerReviews', () => {
     expect(review.groupIssn).toBeUndefined();
     expect(review.externalIds).toEqual([]);
   });
+
+  it('prefers an issn: group external id over earlier non-issn entries when summary review-group-id is absent', () => {
+    const raw: RawPeerReviewsResponse = {
+      group: [
+        {
+          'external-ids': {
+            'external-id': [
+              { 'external-id-type': 'peer-review', 'external-id-value': 'orcid-generated:custom' },
+              { 'external-id-type': 'peer-review', 'external-id-value': 'issn:1476-4687' },
+            ],
+          },
+          'peer-review-group': [{ 'peer-review-summary': [{ 'reviewer-role': 'reviewer' }] }],
+        },
+        {
+          'external-ids': {
+            'external-id': [
+              { 'external-id-type': 'peer-review', 'external-id-value': 'fundref:10.13039/100000001' },
+            ],
+          },
+          'peer-review-group': [{ 'peer-review-summary': [{ 'reviewer-role': 'reviewer' }] }],
+        },
+      ],
+    };
+    const [journal, nonJournal] = normalizePeerReviews(raw, ORCID_ID);
+    assert(journal && nonJournal);
+    expect(journal.groupId).toBe('issn:1476-4687');
+    expect(journal.groupIssn).toBe('1476-4687');
+    expect(nonJournal.groupId).toBe('fundref:10.13039/100000001');
+    expect(nonJournal.groupIssn).toBeUndefined();
+  });
 });
 
 // ---------------------------------------------------------------------------
