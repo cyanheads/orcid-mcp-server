@@ -1,9 +1,10 @@
 /**
- * @fileoverview ORCID iD caller forms end to end (#57): every accepted `orcid_id` form —
- * lowercase check digit, scheme-less, `www.` host, trailing slash, surrounding
- * whitespace — runs the real schema, handler, service, and normalizer against a faked
- * upstream that answers only the canonical uppercase-`X` path, so a form that reached the
- * API un-normalized fails the request. Resources take the bare iD in either case.
+ * @fileoverview ORCID iD caller forms end to end (#57, #94): every accepted `orcid_id` form —
+ * hyphenated and 16-character unhyphenated, lowercase check digit, scheme-less, `www.` host,
+ * trailing slash, surrounding whitespace — runs the real schema, handler, service, and
+ * normalizer against a faked upstream that answers only the canonical uppercase-`X` hyphenated
+ * path, so a form that reached the API un-normalized fails the request. Resources take the
+ * bare iD (hyphenated or 16-character unhyphenated) in either check-digit case.
  * @module tests/integration/orcid-id-forms.int.test
  */
 
@@ -92,10 +93,17 @@ const PATTERN_FORMS = [
   CANONICAL_ID,
   'https://orcid.org/0000-0001-9161-999X',
   'http://orcid.org/0000-0001-9161-999X',
+  // 16-character unhyphenated forms (#94).
+  '000000019161999X',
+  '000000019161999x',
+  'https://orcid.org/000000019161999X',
+  'http://orcid.org/000000019161999x',
+  'https://www.orcid.org/000000019161999X/',
+  'orcid.org/000000019161999X/',
 ];
 
-describe('orcid_get_profile — orcid_id caller forms (#57)', () => {
-  it.each([...PATTERN_FORMS, ' 0000-0001-9161-999X '])(
+describe('orcid_get_profile — orcid_id caller forms (#57, #94)', () => {
+  it.each([...PATTERN_FORMS, ' 0000-0001-9161-999X ', ' 000000019161999X '])(
     'resolves %j to the canonical iD over the uppercase-X upstream path',
     async (orcidId) => {
       const before = http.calls.length;
@@ -107,46 +115,58 @@ describe('orcid_get_profile — orcid_id caller forms (#57)', () => {
         orcidUri: `https://orcid.org/${CANONICAL_ID}`,
         familyName: 'Doudna',
       });
+      const text = result.content
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('\n');
+      expect(text).toContain(`## ORCID Profile: ${CANONICAL_ID}`);
+      expect(text).toContain(`**ORCID URI:** https://orcid.org/${CANONICAL_ID}`);
       const requests = http.calls.slice(before).map((call) => new URL(call.request.url).pathname);
       expect(requests).toEqual([new URL(`${BASE}/${CANONICAL_ID}/person`).pathname]);
     },
   );
 
-  it.each(['0000-0000-0000-0000', '0000-0002-1825-009x'])(
-    'rejects %j with only the checksum message, before any upstream call',
-    async (orcidId) => {
-      const before = http.calls.length;
-      const result = await runToolContract(orcidGetProfile, { orcid_id: orcidId });
+  it.each([
+    '0000-0000-0000-0000',
+    '0000-0002-1825-009x',
+    '0000000000000000',
+    '000000021825009x',
+    'https://orcid.org/0000000000000000',
+  ])('rejects %j with only the checksum message, before any upstream call', async (orcidId) => {
+    const before = http.calls.length;
+    const result = await runToolContract(orcidGetProfile, { orcid_id: orcidId });
 
-      expect(result.isError).toBe(true);
-      const text = result.content
-        .map((block) => (block.type === 'text' ? block.text : ''))
-        .join('');
-      expect(text).toContain(
-        'The ORCID iD is invalid — its ISO 7064 check digit does not match. Verify the iD and try again.',
-      );
-      expect(text).not.toContain('Must be a valid ORCID iD');
-      expect(http.calls.length).toBe(before);
-    },
-  );
+    expect(result.isError).toBe(true);
+    const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    expect(text).toContain(
+      'The ORCID iD is invalid — its ISO 7064 check digit does not match. Verify the iD and try again.',
+    );
+    expect(text).not.toContain('Must be a valid ORCID iD');
+    expect(http.calls.length).toBe(before);
+  });
 
-  it.each(['not-an-orcid', '', '   ', '000000019161999X', 'HTTPS://ORCID.ORG/0000-0001-9161-999X'])(
-    'rejects %j with only the shape message, before any upstream call',
-    async (orcidId) => {
-      const before = http.calls.length;
-      const result = await runToolContract(orcidGetProfile, { orcid_id: orcidId });
+  it.each([
+    'not-an-orcid',
+    '',
+    '   ',
+    '00000001916199',
+    '00000001916199990',
+    '0000-00019161-999X',
+    '0000-0001-9161999X',
+    '0000 0001 9161 999X',
+    'HTTPS://ORCID.ORG/0000-0001-9161-999X',
+    'HTTPS://ORCID.ORG/000000019161999X',
+  ])('rejects %j with only the shape message, before any upstream call', async (orcidId) => {
+    const before = http.calls.length;
+    const result = await runToolContract(orcidGetProfile, { orcid_id: orcidId });
 
-      expect(result.isError).toBe(true);
-      const text = result.content
-        .map((block) => (block.type === 'text' ? block.text : ''))
-        .join('');
-      expect(text).toContain(
-        'Must be a valid ORCID iD (e.g. 0000-0001-2345-6789) or full ORCID URI.',
-      );
-      expect(text).not.toContain('ISO 7064');
-      expect(http.calls.length).toBe(before);
-    },
-  );
+    expect(result.isError).toBe(true);
+    const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    expect(text).toContain(
+      'Must be a valid ORCID iD (e.g. 0000-0001-2345-6789) or full ORCID URI.',
+    );
+    expect(text).not.toContain('ISO 7064');
+    expect(http.calls.length).toBe(before);
+  });
 
   it('advertises an inputSchema pattern that admits every accepted form', () => {
     const inputSchema = z.toJSONSchema(orcidGetProfile.input) as unknown as {
@@ -157,7 +177,7 @@ describe('orcid_get_profile — orcid_id caller forms (#57)', () => {
   });
 });
 
-describe('every orcid_id tool — canonical upstream path (#57)', () => {
+describe('every orcid_id tool — canonical upstream path (#57, #94)', () => {
   const tools = [
     { definition: orcidGetProfile, extra: {} },
     { definition: orcidGetWorks, extra: {} },
@@ -174,51 +194,133 @@ describe('every orcid_id tool — canonical upstream path (#57)', () => {
       CANONICAL_ID,
       'https://orcid.org/0000-0001-9161-999X',
       'http://orcid.org/0000-0001-9161-999X',
-    ])(`${definition.name} sends %j as the uppercase-X iD`, async (orcidId) => {
-      const before = http.calls.length;
-      const result = await runToolContract(definition, { orcid_id: orcidId, ...extra });
+      '000000019161999X',
+      '000000019161999x',
+      ' 000000019161999X ',
+      'https://orcid.org/000000019161999X',
+      'http://orcid.org/000000019161999x',
+      'https://www.orcid.org/000000019161999X/',
+      'orcid.org/000000019161999X/',
+    ])(
+      `${definition.name} sends %j as the canonical hyphenated uppercase-X iD`,
+      async (orcidId) => {
+        const before = http.calls.length;
+        const result = await runToolContract(definition, { orcid_id: orcidId, ...extra });
 
-      expect(result.isError).toBeFalsy();
-      const urls = http.calls.slice(before).map((call) => call.request.url);
-      expect(urls.length).toBeGreaterThan(0);
-      for (const url of urls) expect(url.startsWith(`${BASE}/${CANONICAL_ID}/`)).toBe(true);
-    });
+        expect(result.isError).toBeFalsy();
+        expect(result.structuredContent).toMatchObject({
+          orcidId: CANONICAL_ID,
+          orcidUri: `https://orcid.org/${CANONICAL_ID}`,
+        });
+        const text = result.content
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('\n');
+        expect(text).toContain(CANONICAL_ID);
+        const urls = http.calls.slice(before).map((call) => call.request.url);
+        expect(urls.length).toBeGreaterThan(0);
+        for (const url of urls) expect(url.startsWith(`${BASE}/${CANONICAL_ID}/`)).toBe(true);
+      },
+    );
   }
 });
 
-describe('researcher resources — bare orcid_id in either check-digit case (#57)', () => {
-  it('resolves orcid://researcher/0000-0001-9161-999x/profile over the uppercase-X path', async () => {
-    const params = researcherProfileResource.params!.parse({ orcid_id: '0000-0001-9161-999x' });
-    const ctx = createMockContext({ errors: researcherProfileResource.errors });
-    const result = await researcherProfileResource.handler(params, ctx);
+describe('researcher resources — bare orcid_id forms (#57, #94)', () => {
+  it.each(['0000-0001-9161-999x', '000000019161999X', '000000019161999x'])(
+    'resolves orcid://researcher/%s/profile over the canonical hyphenated uppercase-X path',
+    async (orcidId) => {
+      const before = http.calls.length;
+      const params = researcherProfileResource.params!.parse({ orcid_id: orcidId });
+      const ctx = createMockContext({ errors: researcherProfileResource.errors });
+      const result = await researcherProfileResource.handler(params, ctx);
 
-    expect(result).toMatchObject({ orcidId: CANONICAL_ID, familyName: 'Doudna' });
-  });
+      expect(result).toMatchObject({
+        orcidId: CANONICAL_ID,
+        orcidUri: `https://orcid.org/${CANONICAL_ID}`,
+        familyName: 'Doudna',
+      });
+      const requests = http.calls.slice(before).map((call) => new URL(call.request.url).pathname);
+      expect(requests).toEqual([new URL(`${BASE}/${CANONICAL_ID}/person`).pathname]);
+    },
+  );
 
-  it('resolves orcid://researcher/0000-0001-9161-999x/works over the uppercase-X path', async () => {
-    const params = researcherWorksResource.params!.parse({ orcid_id: '0000-0001-9161-999x' });
-    const ctx = createMockContext({ errors: researcherWorksResource.errors });
-    const result = await researcherWorksResource.handler(params, ctx);
+  it.each(['0000-0001-9161-999x', '000000019161999X', '000000019161999x'])(
+    'resolves orcid://researcher/%s/works over the canonical hyphenated uppercase-X path',
+    async (orcidId) => {
+      const before = http.calls.length;
+      const params = researcherWorksResource.params!.parse({ orcid_id: orcidId });
+      const ctx = createMockContext({ errors: researcherWorksResource.errors });
+      const result = await researcherWorksResource.handler(params, ctx);
 
-    expect(result).toMatchObject({ orcidId: CANONICAL_ID, workCount: 1 });
-  });
+      expect(result).toMatchObject({
+        orcidId: CANONICAL_ID,
+        orcidUri: `https://orcid.org/${CANONICAL_ID}`,
+        workCount: 1,
+      });
+      const requests = http.calls.slice(before).map((call) => new URL(call.request.url).pathname);
+      expect(requests).toEqual([new URL(`${BASE}/${CANONICAL_ID}/works`).pathname]);
+    },
+  );
 
-  it('still rejects a checksum-invalid bare iD with InvalidParams, before any upstream call', async () => {
-    const before = http.calls.length;
-    const params = researcherProfileResource.params!.parse({ orcid_id: '0000-0000-0000-0000' });
-    const err = await Promise.resolve(
-      researcherProfileResource.handler(
-        params,
-        createMockContext({ errors: researcherProfileResource.errors }),
-      ),
-    ).catch((e: unknown) => e);
+  it.each(['0000-0000-0000-0000', '0000000000000000'])(
+    'rejects checksum-invalid bare iD %j on profile resource with InvalidParams, before any upstream call',
+    async (orcidId) => {
+      const before = http.calls.length;
+      const params = researcherProfileResource.params!.parse({ orcid_id: orcidId });
+      const err = await Promise.resolve(
+        researcherProfileResource.handler(
+          params,
+          createMockContext({ errors: researcherProfileResource.errors }),
+        ),
+      ).catch((e: unknown) => e);
 
-    expect(err).toMatchObject({
-      code: JsonRpcErrorCode.InvalidParams,
-      message:
-        'The ORCID iD 0000-0000-0000-0000 is invalid — its ISO 7064 check digit does not match. Verify the iD and try again.',
-      data: { reason: 'invalid_orcid_id' },
-    });
-    expect(http.calls.length).toBe(before);
+      expect(err).toMatchObject({
+        code: JsonRpcErrorCode.InvalidParams,
+        message:
+          'The ORCID iD 0000-0000-0000-0000 is invalid — its ISO 7064 check digit does not match. Verify the iD and try again.',
+        data: { reason: 'invalid_orcid_id' },
+      });
+      expect(http.calls.length).toBe(before);
+    },
+  );
+
+  it.each(['0000-0000-0000-0000', '0000000000000000'])(
+    'rejects checksum-invalid bare iD %j on works resource with InvalidParams, before any upstream call',
+    async (orcidId) => {
+      const before = http.calls.length;
+      const params = researcherWorksResource.params!.parse({ orcid_id: orcidId });
+      const err = await Promise.resolve(
+        researcherWorksResource.handler(
+          params,
+          createMockContext({ errors: researcherWorksResource.errors }),
+        ),
+      ).catch((e: unknown) => e);
+
+      expect(err).toMatchObject({
+        code: JsonRpcErrorCode.InvalidParams,
+        message:
+          'The ORCID iD 0000-0000-0000-0000 is invalid — its ISO 7064 check digit does not match. Verify the iD and try again.',
+        data: { reason: 'invalid_orcid_id' },
+      });
+      expect(http.calls.length).toBe(before);
+    },
+  );
+
+  it.each([
+    'https://orcid.org/000000019161999X',
+    'orcid.org/000000019161999X',
+    '000000019161999X/',
+    '0000-00019161-999X',
+    '0000 0001 9161 999X',
+    '00000001916199',
+  ])('rejects malformed or URI-wrapped %j on both resource param schemas', (orcidId) => {
+    for (const def of [researcherProfileResource, researcherWorksResource]) {
+      const result = def.params!.safeParse({ orcid_id: orcidId });
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.error.issues.map((issue) => issue.message)).toEqual([
+          'Must be a bare ORCID iD (e.g. 0000-0001-2345-6789).',
+        ]);
+      }
+    }
   });
 });
