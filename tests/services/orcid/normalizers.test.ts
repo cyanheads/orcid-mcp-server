@@ -1625,7 +1625,10 @@ describe('normalizePeerReviews', () => {
         {
           'external-ids': {
             'external-id': [
-              { 'external-id-type': 'peer-review', 'external-id-value': 'fundref:10.13039/100000001' },
+              {
+                'external-id-type': 'peer-review',
+                'external-id-value': 'fundref:10.13039/100000001',
+              },
             ],
           },
           'peer-review-group': [{ 'peer-review-summary': [{ 'reviewer-role': 'reviewer' }] }],

@@ -589,10 +589,9 @@ export function normalizePeerReviews(raw: RawPeerReviewsResponse, orcidId: strin
     // summary-level `review-group-id`. Prefer an `issn:` entry when present, falling back to
     // the first non-empty group external ID (e.g. `orcid-generated:`, `fundref:`, `publons:`).
     const groupExtIds = g['external-ids']?.['external-id'];
-    const fallbackGroupId = (
-      groupExtIds?.find((id) => id['external-id-value']?.startsWith(ISSN_PREFIX)) ??
-      groupExtIds?.find((id) => Boolean(id['external-id-value']))
-    )?.['external-id-value'];
+    const fallbackGroupId = (groupExtIds?.find((id) =>
+      id['external-id-value']?.startsWith(ISSN_PREFIX),
+    ) ?? groupExtIds?.find((id) => Boolean(id['external-id-value'])))?.['external-id-value'];
 
     return (g['peer-review-group'] ?? []).flatMap((prg) =>
       (prg['peer-review-summary'] ?? []).map((s) =>
