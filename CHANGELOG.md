@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-06
+
+Add external_id and peer_review_issn search filters, CSV current/past institution split, works DOI filtering, peer-review put_code detail, unhyphenated ORCID iDs, activity externalIds and region, opt-in usage reports, and resolver and detail-404 fixes.
+
 ## [0.4.1](changelog/0.4.x/0.4.1.md) — 2026-11-16
 
 DOI anchors match in any letter case and URL form, resolver candidates carry their other names and dashed names match, orcid_get_profile adds email verification and record history, orcid_get_funding detail adds contributors, and a failed merge check is disclosed.
