@@ -113,9 +113,20 @@ function generatedBulk(url: string) {
 /** Researchers the faked expanded-search route serves, in ORCID's order. */
 const GENERATED_RESEARCHER_COUNT = 1_500;
 
+/** Synthesize a distinct, ISO 7064 MOD 11-2 check-digit-valid ORCID iD from a row index. */
+function validOrcidId(index: number): string {
+  const digits15 = `00000001${String(index).padStart(7, '0')}`;
+  let total = 0;
+  for (const char of digits15) total = (total + Number(char)) * 2;
+  const remainder = (12 - (total % 11)) % 11;
+  const check = remainder === 10 ? 'X' : String(remainder);
+  const full = `${digits15}${check}`;
+  return `${full.slice(0, 4)}-${full.slice(4, 8)}-${full.slice(8, 12)}-${full.slice(12)}`;
+}
+
 /** An expanded-search registry whose record size varies with the position, as live data does. */
 const generatedResearchers = Array.from({ length: GENERATED_RESEARCHER_COUNT }, (_, i) => ({
-  'orcid-id': `0000-0001-${String(Math.floor(i / 10_000)).padStart(4, '0')}-${String(i % 10_000).padStart(4, '0')}`,
+  'orcid-id': validOrcidId(i),
   ...(i % 9 !== 0 && { 'given-names': `Given ${'g'.repeat(i % 40)}` }),
   'family-names': 'Smith',
   ...(i % 4 === 0 && { 'credit-name': `G. Smith ${i}` }),
@@ -138,6 +149,21 @@ function generatedSearch(url: string) {
   };
 }
 
+/** Matching `/csv-search/` page for the generated registry, valid RFC 4180 CSV. */
+function generatedCsvSearch(url: string): string {
+  const params = new URL(url).searchParams;
+  const start = Number(params.get('start') ?? 0);
+  const rows = Number(params.get('rows') ?? 10);
+  const lines = ['orcid,current-institution-affiliation-name,past-institution-affiliation-name'];
+  for (const r of generatedResearchers.slice(start, start + rows)) {
+    const insts = r['institution-name'];
+    const current = insts.slice(0, 1).join(',');
+    const past = insts.slice(1).join(',');
+    lines.push(`${r['orcid-id']},"${current}","${past}"`);
+  }
+  return lines.join('\n');
+}
+
 /** ORCID iD whose bulk-works route serves {@link capPayload}, set per property run. */
 const CAP_ORCID = '0000-0001-9161-999X';
 
@@ -151,6 +177,14 @@ beforeAll(() => {
     {
       match: (request) => request.url.includes('/expanded-search/'),
       respond: (request) => Response.json(generatedSearch(request.url)),
+    },
+    {
+      match: (request) => request.url.includes('/csv-search/'),
+      respond: (request) =>
+        new Response(generatedCsvSearch(request.url), {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv;charset=UTF-8' },
+        }),
     },
     {
       match: (request) => request.url.includes(`/${CAP_ORCID}/works/`),
@@ -179,6 +213,10 @@ beforeAll(() => {
     },
     {
       match: (request) => request.url.includes('/funding/'),
+      respond: (request) => Response.json({ 'put-code': Number(request.url.split('/').at(-1)) }),
+    },
+    {
+      match: (request) => request.url.includes('/peer-review/'),
       respond: (request) => Response.json({ 'put-code': Number(request.url.split('/').at(-1)) }),
     },
     {
@@ -308,6 +346,25 @@ describe('orcid_search_researchers input contract', () => {
       const id = `0${body}${String(98 - ((n * 100) % 97)).padStart(2, '0')}`;
       return `${prefix}${upper ? id.toUpperCase() : id}${slash}`;
     });
+  /** An ISO 3297 check-digit-valid ISSN in any accepted caller form. */
+  const issn = fc
+    .tuple(
+      fc.integer({ min: 0, max: 9_999_999 }),
+      fc.constantFrom('', 'issn:', 'ISSN:', 'Issn:'),
+      fc.boolean(),
+      fc.boolean(),
+    )
+    .map(([n, prefix, hyphen, lowerX]) => {
+      const first7 = String(n).padStart(7, '0');
+      let sum = 0;
+      for (let i = 0; i < 7; i++) sum += Number(first7[i]) * (8 - i);
+      const rem = (11 - (sum % 11)) % 11;
+      const check = rem === 10 ? (lowerX ? 'x' : 'X') : String(rem);
+      const body = hyphen
+        ? `${first7.slice(0, 4)}-${first7.slice(4)}${check}`
+        : `${first7}${check}`;
+      return `${prefix}${body}`;
+    });
   const fields = {
     given_name: text(word),
     family_name: text(word),
@@ -337,6 +394,8 @@ describe('orcid_search_researchers input contract', () => {
       fc.stringMatching(/^[1-9]\d{0,8}\/?$/),
     ),
     grant_number: text(fc.stringMatching(/^[A-Z0-9][A-Za-z0-9/-]{0,15}$/)),
+    external_id: text(fc.stringMatching(/^[A-Za-z0-9][A-Za-z0-9-]{0,15}$/)),
+    peer_review_issn: text(issn),
     query: text(
       fc.constantFrom(
         'email:*berkeley.edu',
@@ -362,6 +421,8 @@ describe('orcid_search_researchers input contract', () => {
     doi: /doi-self:\//,
     pmid: /pmid-self:"/,
     grant_number: /grant-numbers:"/,
+    external_id: /external-id-reference:"/,
+    peer_review_issn: /peer-review-group-id:"issn\\:/,
     query: undefined,
   };
 
@@ -590,6 +651,120 @@ describe('works and work-detail paging', () => {
     // Both no-match and multi-page filters were exercised.
     expect(emptyMatches).toBeGreaterThan(0);
     expect(multiPage).toBeGreaterThan(5);
+  });
+
+  it('orcid_get_works: dois filter composes with types, years, include_external_ids, and paging (#91)', async () => {
+    const doiSpecArb = fc.record({
+      kind: fc.constantFrom('present', 'missing'),
+      index: fc.integer({ min: 0, max: GENERATED_WORK_COUNT - 1 }),
+      prefix: fc.constantFrom(
+        '',
+        'doi:',
+        'DOI: ',
+        'https://doi.org/',
+        'http://dx.doi.org/',
+        'HTTPS://DOI.ORG/',
+      ),
+      upper: fc.boolean(),
+    });
+    const typesArb = fc.subarray([...GENERATED_WORK_TYPES, 'patent' as const]);
+    const yearArb = fc.option(fc.integer({ min: 2014, max: 2026 }), { nil: undefined });
+    let sawUnmatched = 0;
+    let sawFilteredOutButPresent = 0;
+
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(doiSpecArb, { minLength: 0, maxLength: 30 }),
+        typesArb,
+        yearArb,
+        yearArb,
+        fc.boolean(),
+        fc.integer({ min: 1, max: 12 }),
+        async (specs, types, from, to, includeIds, limit) => {
+          const [yearFrom, yearTo] =
+            from !== undefined && to !== undefined && from > to ? [to, from] : [from, to];
+          const rawDois = specs.map((s) => {
+            const bare = s.kind === 'present' ? `10.1/${s.index}` : `10.9999/miss-${s.index}`;
+            return `${s.prefix}${s.upper ? bare.toUpperCase() : bare}`;
+          });
+          const canonicalRequested: string[] = [];
+          const seenReq = new Set<string>();
+          for (const s of specs) {
+            const key = s.kind === 'present' ? `10.1/${s.index}` : `10.9999/miss-${s.index}`;
+            if (!seenReq.has(key)) {
+              seenReq.add(key);
+              canonicalRequested.push(key);
+            }
+          }
+          const presentKeys = new Set(
+            Array.from({ length: GENERATED_WORK_COUNT }, (_, i) => `10.1/${i}`),
+          );
+          const expectedUnmatched = canonicalRequested.filter((k) => !presentKeys.has(k));
+          const doiFiltered = canonicalRequested.length > 0;
+          const yearFiltered = yearFrom !== undefined || yearTo !== undefined;
+
+          const expected: number[] = [];
+          let presentOnRecord = 0;
+          for (let i = 0; i < GENERATED_WORK_COUNT; i++) {
+            const matchesDoi = !doiFiltered || seenReq.has(`10.1/${i}`);
+            if (doiFiltered && matchesDoi) presentOnRecord++;
+            if (!matchesDoi) continue;
+            if (types.length > 0 && !types.includes(generatedWorkType(i))) continue;
+            const year = generatedWorkYear(i);
+            if (yearFiltered && year === undefined) continue;
+            if (yearFrom !== undefined && year! < yearFrom) continue;
+            if (yearTo !== undefined && year! > yearTo) continue;
+            expected.push(i + 1);
+          }
+
+          if (expectedUnmatched.length > 0) sawUnmatched++;
+          if (doiFiltered && presentOnRecord > expected.length) sawFilteredOutButPresent++;
+
+          const seen: number[] = [];
+          let offset: number | undefined = 0;
+          while (offset !== undefined) {
+            const result = await runToolContract(orcidGetWorks, {
+              orcid_id: ORCID,
+              dois: rawDois,
+              work_types: types,
+              ...(yearFrom !== undefined && { year_from: yearFrom }),
+              ...(yearTo !== undefined && { year_to: yearTo }),
+              include_external_ids: includeIds,
+              limit,
+              offset,
+            });
+            expect(result.isError).toBeFalsy();
+            const page = result.structuredContent as {
+              workCount: number;
+              matchedCount: number;
+              nextOffset?: number;
+              truncated: boolean;
+              works: Array<{ putCode: number; externalIds?: unknown[]; normalizedDois?: unknown }>;
+              appliedFilters?: { dois?: string[] };
+              unmatchedDois?: string[];
+            };
+            expect(page.workCount).toBe(GENERATED_WORK_COUNT);
+            expect(page.matchedCount).toBe(expected.length);
+            expect(page.truncated).toBe(page.nextOffset !== undefined);
+            expect(page.appliedFilters?.dois).toEqual(doiFiltered ? canonicalRequested : undefined);
+            expect(page.unmatchedDois).toEqual(
+              expectedUnmatched.length > 0 ? expectedUnmatched : undefined,
+            );
+            for (const w of page.works) {
+              expect('normalizedDois' in w).toBe(false);
+              expect('externalIds' in w).toBe(includeIds);
+            }
+            seen.push(...page.works.map((w) => w.putCode));
+            offset = page.nextOffset;
+          }
+          expect(seen).toEqual(expected);
+        },
+      ),
+      { numRuns: 50, seed: SEED },
+    );
+
+    expect(sawUnmatched).toBeGreaterThan(5);
+    expect(sawFilteredOutButPresent).toBeGreaterThan(5);
   });
 
   it('orcid_get_work_detail: every batch returns each fetched code and defers only the input-cap remainder', async () => {

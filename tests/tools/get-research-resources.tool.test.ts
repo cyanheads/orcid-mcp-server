@@ -322,6 +322,7 @@ describe('orcidGetResearchResources', () => {
           hostOrganization: {
             name: 'ACCESS',
             city: 'Alexandria',
+            region: 'Virginia',
             country: 'US',
             disambiguatedId: 'https://ror.org/01v6d0b34',
             disambiguationSource: 'ROR',
@@ -348,8 +349,7 @@ describe('orcidGetResearchResources', () => {
     expect(text).toContain('8093');
     expect(text).toContain('Deep Learning Course Allocation');
     expect(text).toContain('ACCESS');
-    expect(text).toContain('Alexandria');
-    expect(text).toContain('US');
+    expect(text).toContain('**Host:** ACCESS, Alexandria, Virginia, US');
     expect(text).toContain('https://ror.org/01v6d0b34');
     expect(text).toContain('2025-01-24');
     expect(text).toContain('2026-01-23');

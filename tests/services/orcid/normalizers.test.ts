@@ -9,6 +9,7 @@ import {
   normalizeBulkWorks,
   normalizeExpandedSearch,
   normalizeFundings,
+  normalizePeerReviewDetail,
   normalizePeerReviews,
   normalizePerson,
   normalizeRecord,
@@ -19,6 +20,7 @@ import type {
   RawBulkWorksResponse,
   RawExpandedSearchResponse,
   RawFundingsResponse,
+  RawPeerReviewDetail,
   RawPeerReviewsResponse,
   RawPerson,
   RawRecord,
@@ -629,6 +631,78 @@ describe('normalizeWorks group identifiers', () => {
       expect(work.externalIds).toEqual(expected);
     }
   });
+
+  it('collects internal normalizedDois across representative, part-of, and group-level DOIs (#91)', () => {
+    const raw: RawWorksResponse = {
+      group: [
+        {
+          'external-ids': {
+            'external-id': [
+              rawId('doi', '10.1074/JBC.REV120.007034', {
+                normalized: '10.1074/jbc.rev120.007034',
+              }),
+              rawId('doi', '10.9000/GROUP-ONLY', {
+                normalized: '10.9000/group-only',
+              }),
+              rawId('pmid', '22745249'),
+            ],
+          },
+          'work-summary': [
+            {
+              'put-code': 165310276,
+              'external-ids': {
+                'external-id': [
+                  rawId('doi', '10.1074/jbc.REV120.007034', {
+                    normalized: '10.1074/jbc.rev120.007034',
+                  }),
+                  // Fallback without external-id-normalized, including www.doi.org prefix.
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': 'https://www.doi.org/10.26502/ANU.2644-2833050',
+                    'external-id-relationship': 'self',
+                  },
+                  // Book chapter DOI with part-of relationship.
+                  rawId('doi', '10.1007/978-3-319-71135-5_7', {
+                    normalized: '10.1007/978-3-319-71135-5_7',
+                    relationship: 'part-of',
+                  }),
+                  // Prefixed fallback when external-id-normalized is blank.
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': 'DOI: 10.5555/Fallback.1',
+                    'external-id-normalized': { value: '   ', transient: true },
+                  },
+                  rawId('issn', '0021-9258', { relationship: 'part-of' }),
+                ],
+              },
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 165310277,
+              'external-ids': {
+                'external-id': [rawId('pmid', '99999999')],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const [withDois, withoutDois] = normalizeWorks(raw, ORCID_ID);
+    assert(withDois);
+    assert(withoutDois);
+    expect(withDois.normalizedDois).toEqual([
+      '10.1074/jbc.rev120.007034',
+      '10.26502/anu.2644-2833050',
+      '10.1007/978-3-319-71135-5_7',
+      '10.5555/fallback.1',
+      '10.9000/group-only',
+    ]);
+    expect(withoutDois.normalizedDois).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -716,12 +790,14 @@ describe('normalizeActivities', () => {
     expect(employment.department).toBe('Faculty of Biology');
     expect(employment.organization?.name).toBe('Universität Bielefeld');
     expect(employment.organization?.city).toBe('Bielefeld');
+    expect(employment.organization?.region).toBe('Nordrhein-Westfalen');
     expect(employment.organization?.country).toBe('DE');
     expect(employment.organization?.disambiguatedId).toBe('235712');
     expect(employment.organization?.disambiguationSource).toBe('RINGGOLD');
     expect(employment.startDate).toBe('2003-02-01');
     expect(employment.endDate).toBeUndefined();
     expect(employment.url).toBe('https://www.uni-bielefeld.de/biologie/ggp/');
+    expect(employment.externalIds).toEqual([]);
   });
 
   it('returns all types when "all" is requested', () => {
@@ -822,11 +898,104 @@ describe('normalizeActivities', () => {
     assert(qualification);
     expect(qualification.organization?.name).toBe('University of Oxford ');
     expect(qualification.organization?.country).toBe('GB');
+    expect(qualification.organization?.region).toBeUndefined();
+    expect(qualification.organization).not.toHaveProperty('region');
     expect(qualification.organization?.disambiguatedId).toBeUndefined();
     expect(qualification.department).toBeUndefined();
     expect(qualification.role).toBeUndefined();
     expect(qualification.startDate).toBeUndefined();
     expect(qualification.endDate).toBeUndefined();
+    expect(qualification.externalIds).toEqual([]);
+  });
+
+  it('extracts deposited externalIds uniformly across all seven affiliation sections (#93)', () => {
+    const sections: Array<[keyof RawActivities, string, string]> = [
+      ['employments', 'employment-summary', 'employment'],
+      ['educations', 'education-summary', 'education'],
+      ['invited-positions', 'invited-position-summary', 'invited-positions'],
+      ['distinctions', 'distinction-summary', 'distinctions'],
+      ['memberships', 'membership-summary', 'memberships'],
+      ['qualifications', 'qualification-summary', 'qualifications'],
+      ['services', 'service-summary', 'services'],
+    ];
+
+    for (const [section, wrapperKey, requestedType] of sections) {
+      const payload = {
+        [section]: {
+          'affiliation-group': [
+            {
+              summaries: [
+                {
+                  [wrapperKey]: {
+                    organization: {
+                      name: 'Journal of Biological Chemistry',
+                      address: { city: 'Rockville', region: 'MD', country: 'US' },
+                    },
+                    'external-ids': {
+                      'external-id': [
+                        {
+                          'external-id-type': 'issn',
+                          'external-id-value': '0021-9258',
+                          'external-id-url': {
+                            value: 'https://portal.issn.org/resource/ISSN/0021-9258',
+                          },
+                          'external-id-relationship': 'self',
+                        },
+                      ],
+                    },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      } as RawActivities;
+
+      const [affiliation] = normalizeActivities(payload, [requestedType as 'employment'], ORCID_ID);
+      assert(affiliation);
+      expect(affiliation.organization?.region).toBe('MD');
+      expect(affiliation.externalIds).toEqual([
+        {
+          type: 'issn',
+          value: '0021-9258',
+          url: 'https://portal.issn.org/resource/ISSN/0021-9258',
+          relationship: 'self',
+        },
+      ]);
+    }
+  });
+
+  it('omits organization.region when address.region is empty, null, or absent (#93)', () => {
+    const payload: RawActivities = {
+      employments: {
+        'affiliation-group': [
+          {
+            summaries: [
+              {
+                'employment-summary': {
+                  organization: { name: 'Empty Region', address: { region: '', country: 'US' } },
+                },
+              },
+              {
+                'employment-summary': {
+                  organization: { name: 'Null Region', address: { region: null, country: 'US' } },
+                },
+              },
+              {
+                'employment-summary': {
+                  organization: { name: 'No Region', address: { country: 'US' } },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    const results = normalizeActivities(payload, ['employment'], ORCID_ID);
+    expect(results).toHaveLength(3);
+    for (const item of results) {
+      expect(item.organization).not.toHaveProperty('region');
+    }
   });
 });
 
@@ -901,6 +1070,91 @@ describe('normalizeFundings', () => {
     const [record] = normalizeFundings(raw, ORCID_ID);
     assert(record);
     expect(record.grantNumbers).toEqual([]);
+    expect(record.externalIds).toEqual([{ type: 'doi', value: '10.1/abc' }]);
+  });
+
+  it('preserves grant DOIs, resolver URLs, and relationships in externalIds while keeping grantNumbers unchanged (#90)', () => {
+    // Mirrors 0000-0002-5567-3347 put-code 1901341 and 0000-0003-3508-696X put-code 555152.
+    const raw: RawFundingsResponse = {
+      group: [
+        {
+          'funding-summary': [
+            {
+              'put-code': 1901341,
+              title: { title: { value: 'ACS Research Scholar Grant' } },
+              organization: {
+                name: 'American Cancer Society',
+                address: { city: 'Atlanta', region: 'GA', country: 'US' },
+              },
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'grant_number',
+                    'external-id-value': 'RSG-22-070-01-TBE',
+                    'external-id-url': null,
+                    'external-id-relationship': 'self',
+                  },
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': '10.53354/pc.gr.153695',
+                    'external-id-url': { value: 'https://doi.org/10.53354/pc.gr.153695' },
+                    'external-id-relationship': 'self',
+                  },
+                ],
+              },
+            },
+            {
+              // Secondary summary external-ids must not leak into the preferred summary (#56).
+              'put-code': 1901342,
+              'external-ids': {
+                'external-id': [
+                  { 'external-id-type': 'doi', 'external-id-value': '10.9999/secondary-only' },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          'funding-summary': [
+            {
+              'put-code': 555152,
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'grant_number',
+                    'external-id-value': '13/ US/B2546',
+                    'external-id-relationship': 'part-of',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          'funding-summary': [{ 'put-code': 1, 'external-ids': null }],
+        },
+      ],
+    };
+
+    const [acs, partOf, sparse] = normalizeFundings(raw, ORCID_ID);
+    assert(acs && partOf && sparse);
+    expect(acs.funder?.region).toBe('GA');
+    expect(acs.grantNumbers).toEqual(['RSG-22-070-01-TBE']);
+    expect(acs.externalIds).toEqual([
+      { type: 'grant_number', value: 'RSG-22-070-01-TBE', relationship: 'self' },
+      {
+        type: 'doi',
+        value: '10.53354/pc.gr.153695',
+        url: 'https://doi.org/10.53354/pc.gr.153695',
+        relationship: 'self',
+      },
+    ]);
+    expect(partOf.grantNumbers).toEqual(['13/ US/B2546']);
+    expect(partOf.externalIds).toEqual([
+      { type: 'grant_number', value: '13/ US/B2546', relationship: 'part-of' },
+    ]);
+    expect(sparse.grantNumbers).toEqual([]);
+    expect(sparse.externalIds).toEqual([]);
   });
 
   it('returns empty array for empty funding response', () => {
@@ -974,6 +1228,7 @@ describe('normalizeFundings', () => {
       startDate: '1991-08',
       endDate: '1994-07',
       grantNumbers: ['EY06338 NEI'],
+      externalIds: [{ type: 'grant_number', value: 'EY06338 NEI' }],
       periods: [
         { startDate: '1985-01' },
         { startDate: '1991-08', endDate: '1994-07' },
@@ -1134,16 +1389,20 @@ describe('normalizePeerReviews', () => {
     expect(reviews).toHaveLength(1);
     const [review] = reviews;
     assert(review);
+    expect(review.putCode).toBe(8060938);
     expect(review.reviewerRole).toBe('reviewer');
     expect(review.reviewType).toBe('review');
     expect(review.completionDate).toBe('2023');
     expect(review.conveningOrganization?.name).toBe('SpringerNature');
+    expect(review.conveningOrganization?.region).toBe('England');
     expect(review.conveningOrganization?.country).toBe('GB');
     expect(review.reviewUrl).toBeUndefined();
+    expect(review.groupId).toBe('issn:1476-4687');
     expect(review.groupIssn).toBe('1476-4687');
+    expect(review.externalIds).toEqual([]);
   });
 
-  it('leaves groupIssn absent for a non-ISSN group identifier', () => {
+  it('leaves groupIssn absent for a non-ISSN group identifier while preserving groupId', () => {
     // Captured from 0000-0001-5531-9244: ORCID also issues `orcid-generated:` group
     // keys, which are not ISSNs and must not be reported as one.
     const raw: RawPeerReviewsResponse = {
@@ -1177,7 +1436,157 @@ describe('normalizePeerReviews', () => {
     const [review] = reviews;
     assert(review);
     expect(review.conveningOrganization?.name).toBe('F1000');
+    expect(review.groupId).toBe('orcid-generated:F1000Prime-Recommendations');
     expect(review.groupIssn).toBeUndefined();
+    expect(review.externalIds).toEqual([]);
+  });
+
+  it('extracts putCode, summary review-group-id, and externalIds from live non-ISSN summaries (#98)', () => {
+    // Mirrors live captures from 0000-0001-5577-1222 (orcid-generated) and 0000-0001-8996-5463
+    // (fundref, publons).
+    const raw: RawPeerReviewsResponse = {
+      group: [
+        {
+          'external-ids': {
+            'external-id': [
+              {
+                'external-id-type': 'peer-review',
+                'external-id-value': 'orcid-generated:F1000Prime-Recommendations',
+              },
+            ],
+          },
+          'peer-review-group': [
+            {
+              'peer-review-summary': [
+                {
+                  'put-code': 157557,
+                  'reviewer-role': 'reviewer',
+                  'review-type': 'evaluation',
+                  'completion-date': {
+                    year: { value: '2017' },
+                    month: { value: '11' },
+                    day: { value: '03' },
+                  },
+                  'review-group-id': 'orcid-generated:F1000Prime-Recommendations',
+                  'review-url': { value: 'https://f1000.com/prime/727825233#eval793536368' },
+                  'external-ids': {
+                    'external-id': [
+                      {
+                        'external-id-type': 'doi',
+                        'external-id-value': '10.3410/f.727825233.793536368',
+                        'external-id-url': {
+                          value: 'https://f1000.com/prime/727825233#eval793536368',
+                        },
+                        'external-id-relationship': 'self',
+                      },
+                    ],
+                  },
+                  'convening-organization': {
+                    name: 'F1000',
+                    address: { city: 'London', region: null, country: 'GB' },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          'external-ids': {
+            'external-id': [
+              {
+                'external-id-type': 'peer-review',
+                'external-id-value': 'fundref:10.13039/501100001824',
+              },
+            ],
+          },
+          'peer-review-group': [
+            {
+              'peer-review-summary': [
+                {
+                  'put-code': 3174438,
+                  'reviewer-role': 'reviewer',
+                  'review-type': 'review',
+                  'completion-date': { year: { value: '2020' }, month: null, day: null },
+                  'review-group-id': 'fundref:10.13039/501100001824',
+                  'external-ids': {
+                    'external-id': [
+                      {
+                        'external-id-type': 'other-id',
+                        'external-id-value': '1176',
+                        'external-id-url': null,
+                        'external-id-relationship': 'self',
+                      },
+                    ],
+                  },
+                  'convening-organization': {
+                    name: 'Czech Science Foundation',
+                    address: { city: 'Prague', region: null, country: 'CZ' },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          'external-ids': {
+            'external-id': [
+              {
+                'external-id-type': 'peer-review',
+                'external-id-value': 'publons:The-Company-of-Biologists',
+              },
+            ],
+          },
+          'peer-review-group': [
+            {
+              'peer-review-summary': [
+                {
+                  'put-code': 99987,
+                  'reviewer-role': 'reviewer',
+                  'review-type': 'review',
+                  'review-group-id': 'publons:The-Company-of-Biologists',
+                  'external-ids': {
+                    'external-id': [
+                      {
+                        'external-id-type': 'other-id',
+                        'external-id-value': 'PSpogd4C',
+                        'external-id-url': { value: '' },
+                        'external-id-relationship': 'self',
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    const [f1000, fundref, publons] = normalizePeerReviews(raw, ORCID_ID);
+    assert(f1000 && fundref && publons);
+    expect(f1000.putCode).toBe(157557);
+    expect(f1000.groupId).toBe('orcid-generated:F1000Prime-Recommendations');
+    expect(f1000.groupIssn).toBeUndefined();
+    expect(f1000.externalIds).toEqual([
+      {
+        type: 'doi',
+        value: '10.3410/f.727825233.793536368',
+        url: 'https://f1000.com/prime/727825233#eval793536368',
+        relationship: 'self',
+      },
+    ]);
+    expect(fundref.putCode).toBe(3174438);
+    expect(fundref.groupId).toBe('fundref:10.13039/501100001824');
+    expect(fundref.groupIssn).toBeUndefined();
+    expect(fundref.externalIds).toEqual([
+      { type: 'other-id', value: '1176', relationship: 'self' },
+    ]);
+    expect(publons.putCode).toBe(99987);
+    expect(publons.groupId).toBe('publons:The-Company-of-Biologists');
+    expect(publons.groupIssn).toBeUndefined();
+    expect(publons.externalIds).toEqual([
+      { type: 'other-id', value: 'PSpogd4C', relationship: 'self' },
+    ]);
   });
 
   it('returns empty array for sparse peer reviews response', () => {
@@ -1185,7 +1594,7 @@ describe('normalizePeerReviews', () => {
     expect(normalizePeerReviews({ group: [] }, ORCID_ID)).toEqual([]);
   });
 
-  it('omits groupIssn when the group carries no external ids', () => {
+  it('omits groupId and groupIssn when the group carries no external ids', () => {
     const raw: RawPeerReviewsResponse = {
       group: [
         {
@@ -1196,7 +1605,203 @@ describe('normalizePeerReviews', () => {
     };
     const [review] = normalizePeerReviews(raw, ORCID_ID);
     assert(review);
+    expect(review.groupId).toBeUndefined();
     expect(review.groupIssn).toBeUndefined();
+    expect(review.externalIds).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// normalizePeerReviewDetail
+// ---------------------------------------------------------------------------
+
+describe('normalizePeerReviewDetail', () => {
+  it('normalizes an open-evaluation detail with review-identifiers, review-completion-date, and all five subject fields (#98)', () => {
+    // Captured live from GET /v3.0/0000-0001-5577-1222/peer-review/157557.
+    const raw: RawPeerReviewDetail = {
+      'put-code': 157557,
+      source: {
+        'source-orcid': null,
+        'source-client-id': {
+          uri: 'https://orcid.org/client/0000-0003-0835-9299',
+          path: '0000-0003-0835-9299',
+          host: 'orcid.org',
+        },
+        'source-name': { value: 'F1000' },
+        'assertion-origin-orcid': null,
+        'assertion-origin-client-id': null,
+        'assertion-origin-name': null,
+      },
+      'reviewer-role': 'reviewer',
+      'review-identifiers': {
+        'external-id': [
+          {
+            'external-id-type': 'doi',
+            'external-id-value': '10.3410/f.727825233.793536368',
+            'external-id-url': { value: 'https://f1000.com/prime/727825233#eval793536368' },
+            'external-id-relationship': 'self',
+          },
+        ],
+      },
+      'review-url': { value: 'https://f1000.com/prime/727825233#eval793536368' },
+      'review-type': 'evaluation',
+      'review-completion-date': {
+        year: { value: '2017' },
+        month: { value: '11' },
+        day: { value: '03' },
+      },
+      'review-group-id': 'orcid-generated:F1000Prime-Recommendations',
+      'subject-external-identifier': {
+        'external-id-type': 'doi',
+        'external-id-value': '10.1097/ICO.0000000000001292',
+        'external-id-url': { value: 'http://dx.doi.org/10.1097/ICO.0000000000001292' },
+        'external-id-relationship': 'self',
+      },
+      'subject-container-name': { value: 'F1000' },
+      'subject-type': 'journal-article',
+      'subject-name': {
+        title: {
+          value:
+            'Peripheral endothelial cell count is a predictor of disease severity in advanced fuchs endothelial corneal dystrophy. Syed ZA, Tran JA, Jurkunas UV. Cornea. 2017 Oct; 36(10):1166-1171',
+        },
+        subtitle: null,
+        'translated-title': null,
+      },
+      'subject-url': { value: 'http://f1000.com/prime/727825233' },
+      'convening-organization': {
+        name: 'F1000',
+        address: { city: 'London', region: null, country: 'GB' },
+        'disambiguated-organization': null,
+      },
+    };
+
+    const detail = normalizePeerReviewDetail(raw, '0000-0001-5577-1222');
+    expect(detail).toStrictEqual({
+      putCode: 157557,
+      reviewerRole: 'reviewer',
+      reviewType: 'evaluation',
+      completionDate: '2017-11-03',
+      conveningOrganization: { name: 'F1000', city: 'London', country: 'GB' },
+      reviewUrl: 'https://f1000.com/prime/727825233#eval793536368',
+      groupId: 'orcid-generated:F1000Prime-Recommendations',
+      externalIds: [
+        {
+          type: 'doi',
+          value: '10.3410/f.727825233.793536368',
+          url: 'https://f1000.com/prime/727825233#eval793536368',
+          relationship: 'self',
+        },
+      ],
+      sources: [{ name: 'F1000', selfAsserted: false }],
+      subjectName:
+        'Peripheral endothelial cell count is a predictor of disease severity in advanced fuchs endothelial corneal dystrophy. Syed ZA, Tran JA, Jurkunas UV. Cornea. 2017 Oct; 36(10):1166-1171',
+      subjectType: 'journal-article',
+      subjectContainerName: 'F1000',
+      subjectExternalId: {
+        type: 'doi',
+        value: '10.1097/ICO.0000000000001292',
+        url: 'http://dx.doi.org/10.1097/ICO.0000000000001292',
+        relationship: 'self',
+      },
+      subjectUrl: 'http://f1000.com/prime/727825233',
+    });
+  });
+
+  it('normalizes a blind-review detail omitting all five subject fields and empty external-id-url values (#98)', () => {
+    // Captured live from GET /v3.0/0000-0001-8143-9338/peer-review/28868358.
+    const raw: RawPeerReviewDetail = {
+      'put-code': 28868358,
+      source: {
+        'source-orcid': null,
+        'source-client-id': {
+          uri: 'https://orcid.org/client/0000-0002-7423-0090',
+          path: '0000-0002-7423-0090',
+          host: 'orcid.org',
+        },
+        'source-name': { value: 'Elsevier Editorial ' },
+        'assertion-origin-orcid': null,
+        'assertion-origin-client-id': null,
+        'assertion-origin-name': null,
+      },
+      'reviewer-role': 'reviewer',
+      'review-identifiers': {
+        'external-id': [
+          {
+            'external-id-type': 'source-work-id',
+            'external-id-value': '49f088ad-f6c8-4091-80d9-69b35a927597',
+            'external-id-url': { value: '' },
+            'external-id-relationship': 'self',
+          },
+        ],
+      },
+      'review-url': null,
+      'review-type': 'review',
+      'review-completion-date': { year: { value: '2026' }, month: null, day: null },
+      'review-group-id': 'issn:0169-409X',
+      'subject-external-identifier': null,
+      'subject-container-name': null,
+      'subject-type': null,
+      'subject-name': null,
+      'subject-url': null,
+      'convening-organization': {
+        name: 'Elsevier, Inc.',
+        address: { city: 'New York', region: 'NY', country: 'US' },
+        'disambiguated-organization': {
+          'disambiguated-organization-identifier': '5953',
+          'disambiguation-source': 'RINGGOLD',
+        },
+      },
+    };
+
+    const detail = normalizePeerReviewDetail(raw, '0000-0001-8143-9338');
+    expect(detail).toStrictEqual({
+      putCode: 28868358,
+      reviewerRole: 'reviewer',
+      reviewType: 'review',
+      completionDate: '2026',
+      conveningOrganization: {
+        name: 'Elsevier, Inc.',
+        city: 'New York',
+        region: 'NY',
+        country: 'US',
+        disambiguatedId: '5953',
+        disambiguationSource: 'RINGGOLD',
+      },
+      groupId: 'issn:0169-409X',
+      groupIssn: '0169-409X',
+      externalIds: [
+        {
+          type: 'source-work-id',
+          value: '49f088ad-f6c8-4091-80d9-69b35a927597',
+          relationship: 'self',
+        },
+      ],
+      sources: [{ name: 'Elsevier Editorial ', selfAsserted: false }],
+    });
+    expect(detail).not.toHaveProperty('subjectName');
+    expect(detail).not.toHaveProperty('subjectType');
+    expect(detail).not.toHaveProperty('subjectContainerName');
+    expect(detail).not.toHaveProperty('subjectExternalId');
+    expect(detail).not.toHaveProperty('subjectUrl');
+  });
+
+  it('strips inline markup from subjectName and subjectContainerName and omits sparse fields', () => {
+    const detail = normalizePeerReviewDetail(
+      {
+        'put-code': 42,
+        'subject-name': { title: { value: 'Effects  <i>in vivo</i>  of CO<sub>2</sub>' } },
+        'subject-container-name': { value: '<i>Nature</i>  Communications' },
+        'subject-external-identifier': { 'external-id-type': 'doi' },
+      },
+      ORCID_ID,
+    );
+    expect(detail).toStrictEqual({
+      putCode: 42,
+      externalIds: [],
+      sources: [],
+      subjectName: 'Effects in vivo of CO2',
+      subjectContainerName: 'Nature Communications',
+    });
   });
 });
 

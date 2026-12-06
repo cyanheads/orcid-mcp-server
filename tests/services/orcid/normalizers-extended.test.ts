@@ -346,6 +346,8 @@ describe('normalizeActivities — multiple types', () => {
     expect(service.organization?.disambiguatedId).toBe('https://ror.org/0018yg518');
     expect(service.organization?.disambiguationSource).toBe('ROR');
     expect(service.organization?.city).toBe('Fremont');
+    expect(service.organization?.region).toBe('California');
+    expect(service.externalIds).toEqual([]);
   });
 
   it('collects every summary across multiple groups in one section', () => {

@@ -646,7 +646,7 @@ describe('OrcidService — one deadline across the retry ladder, and transport f
       return fetchMock;
     }
 
-    /** A byline name with an affiliation and both anchors: seven stages when nothing matches. */
+    /** A byline name with an affiliation and both anchors: nine stages when nothing matches. */
     function resolveNobody(ctx = createMockContext({ errors: orcidResolveResearcher.errors })) {
       const input = orcidResolveResearcher.input.parse({
         name: 'J. Nobody',
@@ -701,15 +701,15 @@ describe('OrcidService — one deadline across the retry ladder, and transport f
     it('runs every orcid_resolve_researcher stage when ORCID answers within the budget', async () => {
       initOrcidService(appConfig, storage);
       vi.useFakeTimers();
-      const fetchMock = stubSlow(3_000, NO_MATCHES);
+      const fetchMock = stubSlow(2_000, NO_MATCHES);
       const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
       const state = track(resolveNobody(ctx));
 
-      await vi.advanceTimersByTimeAsync(21_000);
+      await vi.advanceTimersByTimeAsync(18_000);
 
       expect(state.settled).toBe(true);
       expect(state.error).toBeUndefined();
-      expect(fetchMock).toHaveBeenCalledTimes(7);
+      expect(fetchMock).toHaveBeenCalledTimes(9);
       expect(getEnrichment(ctx)).toMatchObject({ queryUsed: 'pmid-self:"1"', totalFound: 0 });
     });
   });
@@ -954,6 +954,13 @@ describe('OrcidService — a deprecated iD resolves to its primary record (#80)'
       source: (data: { sources: { selfAsserted: boolean }[] }[]) => data[0]?.sources[0],
     },
     {
+      name: 'getPeerReviewDetail',
+      path: 'peer-review/1',
+      body: { 'put-code': 1, source: byPrimary },
+      call: (s, id) => s.getPeerReviewDetail(id, 1, ctx()),
+      source: (data: { sources: { selfAsserted: boolean }[] }) => data.sources[0],
+    },
+    {
       name: 'getWorkDetails',
       path: 'works/1',
       body: { bulk: [{ work: { 'put-code': 1, source: byPrimary } }] },
@@ -1043,5 +1050,186 @@ describe('OrcidService — a deprecated iD resolves to its primary record (#80)'
     const warnings = (context.log as MockContextLogger).calls.filter((r) => r.level === 'warning');
     expect(warnings).toEqual([expect.objectContaining({ data: { endpoint: 'person' } })]);
     expect(JSON.stringify([error.message, error.data, warnings])).not.toContain(finalUrl);
+  });
+});
+
+describe('OrcidService — csvSearch (#95)', () => {
+  const realFetch = globalThis.fetch;
+  const CSV_HEADER = 'orcid,current-institution-affiliation-name,past-institution-affiliation-name';
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const newService = () => new OrcidService(appConfig, storage);
+
+  function track(call: Promise<unknown>) {
+    const state: { settled: boolean; error?: unknown } = { settled: false };
+    call.then(
+      () => {
+        state.settled = true;
+      },
+      (error: unknown) => {
+        state.settled = true;
+        state.error = error;
+      },
+    );
+    return state;
+  }
+
+  it('sends Accept: text/csv, shared User-Agent, and fl= columns, and returns the parsed Map', async () => {
+    const body = `${CSV_HEADER}\n0000-0002-1825-0097,"University of California\\, Berkeley",Harvard Medical School\n`;
+    const fetchMock = vi.fn(
+      async () => new Response(body, { status: 200, headers: { 'Content-Type': 'text/csv' } }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await newService().csvSearch(
+      { q: 'family-name:"Carberry"', rows: 5, start: 10 },
+      createMockContext(),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [rawUrl, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    const url = new URL(rawUrl);
+    expect(url.pathname).toMatch(/\/csv-search\/$/);
+    expect(url.searchParams.get('q')).toBe('family-name:"Carberry"');
+    expect(url.searchParams.get('rows')).toBe('5');
+    expect(url.searchParams.get('start')).toBe('10');
+    expect(url.searchParams.get('fl')).toBe(CSV_HEADER);
+    const headers = init.headers as Record<string, string>;
+    expect(headers.Accept).toBe('text/csv');
+    expect(headers['User-Agent']).toBe(
+      'orcid-mcp-server/9.9.9 (https://github.com/cyanheads/orcid-mcp-server)',
+    );
+    expect(result.get('0000-0002-1825-0097')).toEqual({
+      currentInstitutionNames: ['University of California, Berkeley'],
+      pastInstitutionNames: ['Harvard Medical School'],
+    });
+  });
+
+  it('rejects malformed CSV once as non-retryable invalid_upstream_response without leaking body or URL', async () => {
+    const badCsv = 'wrong,header,secret-body-marker\n0000-0002-1825-0097,A,B\n';
+    const fetchMock = vi.fn(async () => new Response(badCsv, { status: 200 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const ctx = createMockContext();
+    const err = (await newService()
+      .csvSearch({ q: 'family-name:"Carberry"', rows: 5 }, ctx)
+      .catch((e: unknown) => e)) as McpError;
+
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(err.data).toMatchObject({ reason: 'invalid_upstream_response', retryable: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const warnings = (ctx.log as MockContextLogger).calls.filter((r) => r.level === 'warning');
+    expect(warnings).toEqual([
+      expect.objectContaining({ data: { endpoint: 'csv-search', bodyBytes: badCsv.length } }),
+    ]);
+    expect(JSON.stringify([err.message, err.data, warnings])).not.toContain('secret-body-marker');
+    expect(JSON.stringify([err.message, err.data, warnings])).not.toContain('pub.orcid.org');
+  });
+
+  it('rejects HTTP 200 HTML pages and HTTP 500 Tomcat HTML without leaking body or URL', async () => {
+    vi.useFakeTimers();
+    for (const [status, body] of [
+      [200, '<!DOCTYPE html><html><body>Rate limited</body></html>'],
+      [500, '<html><head><title>Apache Tomcat Error</title></head><body>Internal</body></html>'],
+    ] as const) {
+      const fetchMock = vi.fn(async () => new Response(body, { status }));
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const ctx = createMockContext();
+      const state = track(newService().csvSearch({ q: 'family-name:"Carberry"', rows: 1 }, ctx));
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(state.settled).toBe(true);
+      const err = state.error as McpError;
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+      const wire = JSON.stringify([err.message, err.data]);
+      expect(wire).not.toContain('Tomcat');
+      expect(wire).not.toContain('pub.orcid.org');
+    }
+  });
+
+  it('bounds csvSearch to 10 s by default and shares the 25 s call budget with expandedSearch', async () => {
+    vi.useFakeTimers();
+    const answerAfter =
+      (delayMs?: number, body = Response.json({ 'num-found': 1, 'expanded-result': [] })) =>
+      (_url: string | URL | Request, init?: RequestInit): Promise<Response> =>
+        new Promise((resolve, reject) => {
+          const timer =
+            delayMs === undefined ? undefined : setTimeout(() => resolve(body.clone()), delayMs);
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(init.signal?.reason);
+            },
+            { once: true },
+          );
+        });
+
+    // Standalone stall hits the 10 s per-request bound.
+    globalThis.fetch = vi.fn(answerAfter()) as unknown as typeof fetch;
+    const standalone = track(newService().csvSearch({ q: 'x', rows: 1 }, createMockContext()));
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(standalone.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(standalone.settled).toBe(true);
+    expect(standalone.error).toMatchObject({
+      code: JsonRpcErrorCode.Timeout,
+      data: { reason: 'retry_deadline_exceeded', deadlineMs: 10_000 },
+    });
+
+    // After a 21 s expandedSearch, csvSearch gets only the remaining 4 s.
+    const fetchMock = vi.fn(answerAfter()).mockImplementationOnce(answerAfter(21_000));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const service = newService();
+    const ctx = createMockContext();
+    const primary = track(service.expandedSearch({ q: 'x', rows: 1 }, ctx));
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(primary).toEqual({ settled: true });
+
+    const secondary = track(service.csvSearch({ q: 'x', rows: 1 }, ctx));
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(secondary.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(secondary.settled).toBe(true);
+    expect(secondary.error).toMatchObject({
+      code: JsonRpcErrorCode.Timeout,
+      data: { reason: 'retry_deadline_exceeded', deadlineMs: 4_000 },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('rethrows caller AbortError untouched without further attempts', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn(
+      (_url: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
+            once: true,
+          });
+        }),
+    );
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const controller = new AbortController();
+    const state = track(
+      newService().csvSearch({ q: 'x', rows: 1 }, createMockContext({ signal: controller.signal })),
+    );
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(state.settled).toBe(true);
+    expect(state.error).not.toBeInstanceOf(McpError);
+    expect((state.error as DOMException).name).toBe('AbortError');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

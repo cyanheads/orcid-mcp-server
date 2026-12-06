@@ -7,7 +7,12 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { deprecatedIdNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
+import {
+  checkMerge,
+  deprecatedIdNotice,
+  existenceCheckFailedNotice,
+} from '@/mcp-server/tools/deprecated-id-notice.js';
+import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
@@ -18,6 +23,18 @@ import {
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
 import type { FundingRecord } from '@/services/orcid/types.js';
+
+const ExternalIdSchema = z
+  .object({
+    type: z.string().describe('Identifier type (e.g. grant_number, doi).'),
+    value: z.string().describe('Identifier value.'),
+    url: z.string().optional().describe('Resolver URL for this identifier, if available.'),
+    relationship: z
+      .string()
+      .optional()
+      .describe('Relationship to the funding record (self or part-of).'),
+  })
+  .describe('External identifier for the funding record.');
 
 const FundingOutputSchema = z.object({
   orcidId: z.string().describe('Normalized ORCID iD (bare format).'),
@@ -92,6 +109,7 @@ const FundingOutputSchema = z.object({
             .object({
               name: z.string().optional().describe('Funder organization name.'),
               city: z.string().optional().describe('Funder city.'),
+              region: z.string().optional().describe('Funder state, province, or region.'),
               country: z.string().optional().describe('Funder country.'),
               disambiguatedId: z
                 .string()
@@ -117,6 +135,11 @@ const FundingOutputSchema = z.object({
           grantNumbers: z
             .array(z.string().describe('Grant or award number.'))
             .describe('Grant numbers or award identifiers for this funding record.'),
+          externalIds: z
+            .array(ExternalIdSchema)
+            .describe(
+              'External identifiers deposited on this funding record (grant numbers, grant DOIs, etc.) with optional resolver URLs and relationships (self, part-of). Empty when none was deposited.',
+            ),
           url: z.string().optional().describe('URL for the funding record, if available.'),
           periods: z
             .array(
@@ -151,7 +174,7 @@ const FundingOutputSchema = z.object({
 export const orcidGetFunding = tool('orcid_get_funding', {
   title: 'Get ORCID Researcher Funding',
   description:
-    'List funding for an ORCID researcher, or supply a summary putCode as put_code to fetch one deposited award. Summary returns one preferred record per grant group with all sources and distinct periods. Detail returns that deposit alone with its own source, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
+    'List funding for an ORCID researcher, or supply a summary putCode as put_code to fetch one deposited award. Summary returns one preferred record per grant group with funder details (including region), grant numbers, deposited external identifiers (grant DOIs, resolver URLs, and self/part-of relationships), all sources, and distinct periods. Detail returns that deposit alone with its own source, external identifiers, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -207,13 +230,26 @@ export const orcidGetFunding = tool('orcid_get_funding', {
     ctx.log.info('orcid_get_funding', { orcidId: input.orcid_id });
 
     const requestedId = normalizeOrcidId(input.orcid_id);
+    const profileNotFound = () =>
+      ctx.fail('profile_not_found', `ORCID iD ${requestedId} not found`);
     if (input.put_code !== undefined) {
       let record: RecordResult<FundingRecord>;
       try {
         record = await service.getFundingDetail(input.orcid_id, input.put_code, ctx);
       } catch (error) {
-        if (error instanceof McpError && error.code === JsonRpcErrorCode.NotFound)
+        if (error instanceof McpError && error.code === JsonRpcErrorCode.NotFound) {
+          // ORCID returns identical 404 bodies for an unknown iD and an absent put-code on a
+          // known iD; /funding/{put_code} already redirects deprecated iDs, so /person checks
+          // profile existence on the 404 path only.
+          const check = await checkMerge(service, requestedId, ctx);
+          if (check.status === 'not_found') throw profileNotFound();
+          if (check.status === 'failed')
+            throw ctx.fail(
+              'funding_not_found',
+              `Funding deposit ${input.put_code} was not found. ${existenceCheckFailedNotice(requestedId)}`,
+            );
           throw ctx.fail('funding_not_found');
+        }
         if (error instanceof McpError && error.code === JsonRpcErrorCode.Forbidden)
           throw ctx.fail('funding_inaccessible');
         throw error;
@@ -235,7 +271,7 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       record = await service.getFundings(input.orcid_id, ctx);
     } catch (err) {
       if (err instanceof McpError && err.code === JsonRpcErrorCode.NotFound) {
-        throw ctx.fail('profile_not_found', `ORCID iD ${requestedId} not found`);
+        throw profileNotFound();
       }
       throw err;
     }
@@ -259,7 +295,7 @@ export const orcidGetFunding = tool('orcid_get_funding', {
     };
   },
 
-  format: (result) => renderFunding(result),
+  format: renderFunding,
 });
 
 type FundingResult = z.output<typeof FundingOutputSchema>;
@@ -290,6 +326,7 @@ function renderFunding(result: FundingResult): { type: 'text'; text: string }[] 
       lines.push(`**Funding subtype:** ${singleLine(f.organizationDefinedType)}`);
     if (f.funder?.name) lines.push(`**Funder:** ${singleLine(f.funder.name)}`);
     if (f.funder?.city) lines.push(`**Funder City:** ${singleLine(f.funder.city)}`);
+    if (f.funder?.region) lines.push(`**Funder Region:** ${singleLine(f.funder.region)}`);
     if (f.funder?.country) lines.push(`**Funder Country:** ${f.funder.country}`);
     if (f.funder?.disambiguatedId) {
       lines.push(
@@ -298,6 +335,9 @@ function renderFunding(result: FundingResult): { type: 'text'; text: string }[] 
     }
     if (f.grantNumbers.length) {
       lines.push(`**Grant Numbers:** ${f.grantNumbers.map(singleLine).join(', ')}`);
+    }
+    if (f.externalIds.length) {
+      lines.push(`**IDs:** ${formatExternalIds(f.externalIds)}`);
     }
     const dateRange = [f.startDate, f.endDate].filter(Boolean).join(' – ');
     if (dateRange) lines.push(`**Period:** ${dateRange}`);

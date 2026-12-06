@@ -26,6 +26,8 @@ const methods = [
   (s: OrcidService) => s.getResearchResourceDetail(id, 1, createMockContext()),
   (s: OrcidService) => s.getFundingDetail(id, 1, createMockContext()),
   (s: OrcidService) => s.getRecord(id, createMockContext()),
+  (s: OrcidService) => s.getPeerReviewDetail(id, 1, createMockContext()),
+  (s: OrcidService) => s.csvSearch({ q: 'x' }, createMockContext()),
 ];
 afterEach(() => vi.unstubAllGlobals());
 
@@ -45,7 +47,7 @@ describe('ORCID endpoint boundaries', () => {
     });
     expect(await service.getFundings(id, createMockContext())).toEqual({
       orcidId: id,
-      data: [{ grantNumbers: [], sources: [] }],
+      data: [{ grantNumbers: [], externalIds: [], sources: [] }],
     });
   });
 
@@ -140,6 +142,32 @@ describe('ORCID endpoint boundaries', () => {
       },
     ],
     [
+      5,
+      {
+        group: [
+          {
+            'peer-review-group': [{ 'peer-review-summary': [{ 'review-group-id': 42 }] }],
+          },
+        ],
+      },
+    ],
+    [
+      5,
+      {
+        group: [
+          {
+            'peer-review-group': [
+              {
+                'peer-review-summary': [
+                  { 'external-ids': { 'external-id': [{ 'external-id-value': [] }] } },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    [
       6,
       {
         bulk: [{ work: { contributors: { contributor: [{ 'credit-name': { value: false } }] } } }],
@@ -186,6 +214,16 @@ describe('ORCID endpoint boundaries', () => {
       10,
       { history: {}, person: { emails: { email: [{ email: 'a@example.org', verified: 'yes' }] } } },
     ],
+    [11, {}],
+    [11, { 'put-code': 0 }],
+    [11, { 'put-code': 1, 'review-completion-date': { year: { value: 2020 } } }],
+    [11, { 'put-code': 1, 'review-group-id': 42 }],
+    [11, { 'put-code': 1, 'review-identifiers': { 'external-id': 'wrong' } }],
+    [11, { 'put-code': 1, 'subject-name': { title: { value: 42 } } }],
+    [11, { 'put-code': 1, 'subject-type': 99 }],
+    [11, { 'put-code': 1, 'subject-container-name': 'F1000' }],
+    [11, { 'put-code': 1, 'subject-external-identifier': [] }],
+    [11, { 'put-code': 1, 'subject-url': { value: 5 } }],
   ] as const)('rejects malformed nested consumed fields at endpoint %s', async (index, payload) => {
     const fetchMock = vi.fn(async () => Response.json(payload));
     vi.stubGlobal('fetch', fetchMock);
@@ -270,6 +308,62 @@ describe('ORCID endpoint boundaries', () => {
         { type: 'work', detail: { putCode: 1, externalIds: [], contributors: [], sources: [] } },
         { type: 'error', putCode: 2, message: "'2' is not a valid put code" },
       ],
+    });
+  });
+
+  it('accepts null subject fields on a blind peer-review detail record (#98)', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          'put-code': 28868358,
+          'reviewer-role': 'reviewer',
+          'review-type': 'review',
+          'review-completion-date': { year: { value: '2026' }, month: null, day: null },
+          'review-group-id': 'issn:0169-409X',
+          'review-identifiers': {
+            'external-id': [
+              {
+                'external-id-type': 'source-work-id',
+                'external-id-value': '49f088ad-f6c8-4091-80d9-69b35a927597',
+                'external-id-url': { value: '' },
+                'external-id-relationship': 'self',
+              },
+            ],
+          },
+          'review-url': null,
+          'subject-external-identifier': null,
+          'subject-container-name': null,
+          'subject-type': null,
+          'subject-name': null,
+          'subject-url': null,
+        }),
+      ),
+    );
+    expect(
+      await new OrcidService(config, createInMemoryStorage()).getPeerReviewDetail(
+        id,
+        28868358,
+        createMockContext(),
+      ),
+    ).toStrictEqual({
+      orcidId: id,
+      data: {
+        putCode: 28868358,
+        reviewerRole: 'reviewer',
+        reviewType: 'review',
+        completionDate: '2026',
+        groupId: 'issn:0169-409X',
+        groupIssn: '0169-409X',
+        externalIds: [
+          {
+            type: 'source-work-id',
+            value: '49f088ad-f6c8-4091-80d9-69b35a927597',
+            relationship: 'self',
+          },
+        ],
+        sources: [],
+      },
     });
   });
 });

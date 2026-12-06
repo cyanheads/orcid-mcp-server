@@ -13,16 +13,19 @@ import {
   DOI_INPUT_PATTERN,
   doiSelfClause,
   escapeSolrValue,
+  ISSN_INPUT_PATTERN,
   isExclusionOnlyQuery,
   isInitial,
+  isValidIssn,
   isValidRorId,
+  normalizeIssn,
   normalizeRorId,
   PMID_INPUT_PATTERN,
   ROR_ID_INPUT_PATTERN,
   splitNameWords,
   stripIdentifierPrefix,
 } from '@/services/orcid/solr-query.js';
-import type { ExpandedSearchResponse } from '@/services/orcid/types.js';
+import type { CsvInstitutionSplit, ExpandedSearchResponse } from '@/services/orcid/types.js';
 
 /** The ORCID Public API rejects `start` beyond this offset for unauthenticated requests. */
 const MAX_START = 10_000;
@@ -43,6 +46,18 @@ const SearchResultSchema = z
     institutionNames: z
       .array(z.string().describe('Institution name.'))
       .describe('Affiliated institution names returned inline with each search result.'),
+    currentInstitutionNames: z
+      .array(z.string().describe('Current institution name.'))
+      .optional()
+      .describe(
+        'Current affiliated institution names from ORCID CSV search; empty array when the record lists no current affiliations, omitted when CSV enrichment was unavailable for this row.',
+      ),
+    pastInstitutionNames: z
+      .array(z.string().describe('Past institution name.'))
+      .optional()
+      .describe(
+        'Past affiliated institution names from ORCID CSV search; empty array when the record lists no past affiliations, omitted when CSV enrichment was unavailable for this row.',
+      ),
   })
   .describe('Expanded search result for one researcher.');
 
@@ -75,7 +90,22 @@ function renderResult(r: SearchResult): string {
   if (r.institutionNames.length) {
     lines.push(`**Institutions:** ${r.institutionNames.map(singleLine).join('; ')}`);
   }
+  if (r.currentInstitutionNames !== undefined) {
+    lines.push(
+      `**Current Institutions:** ${r.currentInstitutionNames.length > 0 ? r.currentInstitutionNames.map(singleLine).join('; ') : 'none'}`,
+    );
+  }
+  if (r.pastInstitutionNames !== undefined) {
+    lines.push(
+      `**Past Institutions:** ${r.pastInstitutionNames.length > 0 ? r.pastInstitutionNames.map(singleLine).join('; ') : 'none'}`,
+    );
+  }
   return `${lines.join('\n')}\n`;
+}
+
+/** True when `err` represents caller cancellation on `signal`. */
+function isAbortError(err: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || (err instanceof Error && err.name === 'AbortError');
 }
 
 /**
@@ -92,6 +122,8 @@ function buildSolrQuery(input: {
   doi?: string | undefined;
   pmid?: string | undefined;
   grant_number?: string | undefined;
+  external_id?: string | undefined;
+  peer_review_issn?: string | undefined;
   query?: string | undefined;
 }): string {
   const clauses: string[] = [];
@@ -113,15 +145,14 @@ function buildSolrQuery(input: {
         : `given-names:"${escapeSolrValue(givenName)}"`,
     );
   }
-  if (input.family_name?.trim()) {
-    clauses.push(`family-name:"${escapeSolrValue(input.family_name.trim())}"`);
-  }
-  if (input.affiliation?.trim()) {
-    clauses.push(`affiliation-org-name:"${escapeSolrValue(input.affiliation.trim())}"`);
-  }
-  if (input.keyword?.trim()) {
-    clauses.push(`keyword:"${escapeSolrValue(input.keyword.trim())}"`);
-  }
+  const pushPhrase = (field: string, raw: string | undefined): void => {
+    const trimmed = raw?.trim();
+    if (trimmed) clauses.push(`${field}:"${escapeSolrValue(trimmed)}"`);
+  };
+
+  pushPhrase('family-name', input.family_name);
+  pushPhrase('affiliation-org-name', input.affiliation);
+  pushPhrase('keyword', input.keyword);
   if (input.ror_id) {
     clauses.push(`ror-org-id:"${escapeSolrValue(normalizeRorId(input.ror_id))}"`);
   }
@@ -132,8 +163,12 @@ function buildSolrQuery(input: {
     clauses.push(`pmid-self:"${escapeSolrValue(pmid)}"`);
   }
   // `grant-numbers` is a tokenized text field: only the phrase-quoted clause matches narrowly.
-  if (input.grant_number?.trim()) {
-    clauses.push(`grant-numbers:"${escapeSolrValue(input.grant_number.trim())}"`);
+  pushPhrase('grant-numbers', input.grant_number);
+  pushPhrase('external-id-reference', input.external_id);
+  if (input.peer_review_issn) {
+    clauses.push(
+      `peer-review-group-id:"${escapeSolrValue(normalizeIssn(input.peer_review_issn))}"`,
+    );
   }
   // The raw query joins as one group so a top-level OR keeps its alternatives instead of
   // binding to the structured clause before it (#61) — except when every top-level clause is
@@ -149,7 +184,7 @@ function buildSolrQuery(input: {
 export const orcidSearchResearchers = tool('orcid_search_researchers', {
   title: 'Search ORCID Researchers',
   description:
-    'Search the ORCID registry using structured field parameters or raw Solr syntax. Provide at least one non-blank search field; all provided structured params are ANDed together. The `query` field adds raw Solr syntax, ANDed with the structured params as one group. Returns ORCID iDs with inline name and institution data — no follow-up profile fetches needed for basic disambiguation. For ranked disambiguation of an ambiguous author name, use orcid_resolve_researcher instead. Continue a page from nextStart; the ORCID Public API pages only the first 10,000 matches, so narrow the query to reach the rest.',
+    'Search the ORCID registry using structured field parameters or raw Solr syntax. Provide at least one non-blank search field; all provided structured params are ANDed together. The `query` field adds raw Solr syntax, ANDed with the structured params as one group. Returns ORCID iDs with inline name and institution data, including separate current and past institution names on non-empty pages — no follow-up profile fetches needed for basic disambiguation. For ranked disambiguation of an ambiguous author name, use orcid_resolve_researcher instead. Continue a page from nextStart; the ORCID Public API pages only the first 10,000 matches, so narrow the query to reach the rest.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z
@@ -210,6 +245,27 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .describe(
           'Grant or award number on a funding item in the researcher record (e.g. 5F31MH010500-03). Matched as a case-insensitive phrase over the parts between separators such as hyphens and slashes: 5F31MH010500 also matches 5F31MH010500-03, but a number cut mid-part (5F31MH0105) matches nothing. Not an exact identifier lookup.',
         ),
+      external_id: z
+        .string()
+        .optional()
+        .describe(
+          'Profile external identifier value (such as a Scopus Author ID, ResearcherID, or Loop profile ID; e.g. 56573181000 or K-7015-2017). Matched case-insensitively against external-id-reference across all identifier types; confirm the identifier type with orcid_get_profile.',
+        ),
+      peer_review_issn: z
+        .string()
+        .trim()
+        .regex(ISSN_INPUT_PATTERN, {
+          message: 'Must be an ISSN: 1476-4687, 14764687, or issn:1476-4687.',
+          abort: true,
+        })
+        .refine((value) => value === '' || isValidIssn(value), {
+          message:
+            'The ISSN is invalid — its ISO 3297 check digit does not match. Verify the ISSN and try again.',
+        })
+        .optional()
+        .describe(
+          'Journal ISSN to filter for researchers who have recorded peer reviews for that venue (1476-4687, 14764687, or issn:1476-4687; blank means unset). Print and electronic ISSNs are separate filters in ORCID; to match both in one call, pass query as peer-review-group-id:"issn:0028-0836" OR peer-review-group-id:"issn:1476-4687".',
+        ),
       query: z
         .string()
         .optional()
@@ -242,7 +298,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
           code: 'custom',
           path: [],
           message:
-            'Provide at least one non-blank search field: given_name, family_name, affiliation, keyword, ror_id, doi, pmid, grant_number, or query.',
+            'Provide at least one non-blank search field: given_name, family_name, affiliation, keyword, ror_id, doi, pmid, grant_number, external_id, peer_review_issn, or query.',
         });
       }
     }),
@@ -289,7 +345,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
       .string()
       .optional()
       .describe(
-        'Requested/effective rows disclosure and recovery guidance for empty results, past-end pagination, or the 10,000-offset retrieval ceiling.',
+        'Requested/effective rows disclosure, current/past institution breakdown unavailability notices, and recovery guidance for empty results, past-end pagination, or the 10,000-offset retrieval ceiling.',
       ),
   },
 
@@ -314,15 +370,17 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     try {
       response = await service.expandedSearch({ q: effectiveQuery, rows, start: input.start }, ctx);
     } catch (err) {
-      // Transient upstream conditions keep their original code so the client retains the
-      // retryable signal — the service layer has already exhausted its retry budget.
-      // Everything else is a request that will not succeed as submitted; the raw `query`
-      // passthrough is the usual cause, so route it to the contract's recovery hint.
+      // Caller cancellation and transient upstream conditions keep their original error so
+      // cancellation propagates untouched and retryable signals survive — the service layer
+      // has already exhausted its retry budget. Everything else is a request that will not
+      // succeed as submitted; the raw `query` passthrough is the usual cause, so route it
+      // to the contract's recovery hint.
       if (
-        err instanceof McpError &&
-        (err.code === JsonRpcErrorCode.ServiceUnavailable ||
-          err.code === JsonRpcErrorCode.Timeout ||
-          err.code === JsonRpcErrorCode.RateLimited)
+        isAbortError(err, ctx.signal) ||
+        (err instanceof McpError &&
+          (err.code === JsonRpcErrorCode.ServiceUnavailable ||
+            err.code === JsonRpcErrorCode.Timeout ||
+            err.code === JsonRpcErrorCode.RateLimited))
       ) {
         throw err;
       }
@@ -332,6 +390,45 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         undefined,
         { cause: err },
       );
+    }
+
+    const pageRows = response.results.slice(0, rows);
+    let csvSplit: Map<string, CsvInstitutionSplit> | undefined;
+    let csvNotice: string | undefined;
+    if (pageRows.length > 0) {
+      try {
+        csvSplit = await service.csvSearch({ q: effectiveQuery, rows, start: input.start }, ctx);
+      } catch (err) {
+        if (isAbortError(err, ctx.signal)) throw err;
+        ctx.log.warning(
+          'ORCID csv-search enrichment failed; returning primary expanded-search results.',
+          { endpoint: 'csv-search' },
+        );
+        csvNotice =
+          'Current and past institution breakdown could not be loaded from ORCID; results include combined institutionNames only.';
+      }
+    }
+
+    let missingCsvRows = 0;
+    const results: SearchResult[] = pageRows.map((r) => {
+      const split = csvSplit?.get(r.orcidId);
+      if (csvSplit !== undefined && split === undefined) missingCsvRows++;
+      return {
+        orcidId: r.orcidId,
+        orcidUri: `https://orcid.org/${r.orcidId}`,
+        ...(r.givenNames && { givenNames: r.givenNames }),
+        ...(r.familyNames && { familyNames: r.familyNames }),
+        ...(r.creditName && { creditName: r.creditName }),
+        otherNames: r.otherNames,
+        institutionNames: r.institutionNames,
+        ...(split !== undefined && {
+          currentInstitutionNames: split.currentInstitutionNames,
+          pastInstitutionNames: split.pastInstitutionNames,
+        }),
+      };
+    });
+    if (missingCsvRows > 0) {
+      csvNotice = `Current and past institution breakdown was unavailable for ${missingCsvRows} of ${pageRows.length} returned ${pageRows.length === 1 ? 'result' : 'results'}; those rows include combined institutionNames only.`;
     }
 
     const numFound = response.numFound;
@@ -348,16 +445,11 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
             ? `ORCID reports ${numFound.toLocaleString('en-US')} matches, but the public API cannot page beyond offset 10,000. Narrow or partition the query with additional structured fields or raw Solr constraints to retrieve the remaining records.`
             : undefined;
 
-    const notice = joinNotices(clampNotice('rows', input.rows, rows, 'results'), resultNotice);
-    const results: SearchResult[] = response.results.slice(0, rows).map((r) => ({
-      orcidId: r.orcidId,
-      orcidUri: `https://orcid.org/${r.orcidId}`,
-      ...(r.givenNames && { givenNames: r.givenNames }),
-      ...(r.familyNames && { familyNames: r.familyNames }),
-      ...(r.creditName && { creditName: r.creditName }),
-      otherNames: r.otherNames,
-      institutionNames: r.institutionNames,
-    }));
+    const notice = joinNotices(
+      clampNotice('rows', input.rows, rows, 'results'),
+      resultNotice,
+      csvNotice,
+    );
     const returned = results.length;
     // Next legal offset: just past the last returned result. Offered only while another
     // page both holds more matches and stays within the 10,000-offset ceiling.

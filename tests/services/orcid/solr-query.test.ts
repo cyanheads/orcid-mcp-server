@@ -10,9 +10,13 @@ import {
   DOI_INPUT_PATTERN,
   doiSelfClause,
   escapeSolrValue,
+  ISSN_INPUT_PATTERN,
+  ISSN_PATTERN,
   isExclusionOnlyQuery,
   isInitial,
+  isValidIssn,
   isValidRorId,
+  normalizeIssn,
   normalizeRorId,
   ROR_ID_PATTERN,
   splitNameWords,
@@ -516,6 +520,94 @@ describe('ROR IDs (#55)', () => {
       const large = cpuMicros(build(80_000), 400);
       // 16x the input: linear stays near 16; quadratic would reach 256.
       expect(large / small).toBeLessThan(64);
+    });
+  });
+});
+
+describe('ISSNs (#99)', () => {
+  /** Real journal ISSNs covering check digits 0–9 and X. */
+  const REGISTRY_ISSNS = [
+    '1553-7390', // PLOS Genetics (check digit 0)
+    '0317-8471', // ISO 3297 example (check digit 1)
+    '1097-4172', // check digit 2
+    '2041-1723', // Nature Communications (check digit 3)
+    '0027-8424', // PNAS (check digit 4)
+    '0036-8075', // Science (check digit 5)
+    '0028-0836', // Nature print (check digit 6)
+    '1476-4687', // Nature eISSN (check digit 7)
+    '2050-084X', // eLife (check digit X)
+    '0169-409X', // Advanced Drug Delivery Reviews (check digit X)
+  ];
+
+  it.each(REGISTRY_ISSNS)('verifies the ISO 3297 check digit of %s', (issn) => {
+    expect(isValidIssn(issn)).toBe(true);
+    expect(isValidIssn(issn.replace('-', ''))).toBe(true);
+    expect(isValidIssn(`issn:${issn}`)).toBe(true);
+    expect(isValidIssn(`ISSN:${issn}`)).toBe(true);
+  });
+
+  it.each(['1476-4688', '0028-0835', '2050-0849', '2050-0840', '1553-7391', '0317-847X'])(
+    'rejects %s, whose ISO 3297 check digit does not match',
+    (issn) => {
+      expect(ISSN_PATTERN.test(issn)).toBe(true);
+      expect(isValidIssn(issn)).toBe(false);
+    },
+  );
+
+  it.each([
+    ['1476-4687', 'issn:1476-4687'],
+    ['14764687', 'issn:1476-4687'],
+    ['issn:1476-4687', 'issn:1476-4687'],
+    ['ISSN:1476-4687', 'issn:1476-4687'],
+    ['Issn:14764687', 'issn:1476-4687'],
+    [' 1476-4687 ', 'issn:1476-4687'],
+    [' 2050-084x ', 'issn:2050-084X'],
+    ['ISSN:2050084x', 'issn:2050-084X'],
+  ])('normalizes %j to %s', (value, expected) => {
+    expect(isValidIssn(value)).toBe(true);
+    expect(normalizeIssn(value)).toBe(expected);
+  });
+
+  it.each([
+    '',
+    'Nature',
+    'issn:',
+    'ISSN:',
+    'issn: 1476-4687',
+    '1476-468', // too short
+    '1476-46879', // too long
+    '1476 4687', // space instead of hyphen
+    '1476-46X7', // X outside check position
+    '1476-4687x', // trailing char
+    'issn:1476-4687 OR *:*',
+    'https://portal.issn.org/1476-4687',
+  ])('rejects %j as not an ISSN', (value) => {
+    expect(ISSN_PATTERN.test(value)).toBe(false);
+    expect(isValidIssn(value)).toBe(false);
+  });
+
+  it('carries no regex flags so JSON Schema emits the exact grammar', () => {
+    expect(ISSN_PATTERN.flags).toBe('');
+    expect(ISSN_INPUT_PATTERN.flags).toBe('');
+  });
+
+  describe('input pattern cost', () => {
+    it.each([
+      ['repeated issn: prefixes', (n: number) => 'issn:'.repeat(n / 5), 320_000],
+      ['a long digit run', (n: number) => '1'.repeat(n), 320_000],
+      ['leading whitespace ending in a mismatch', (n: number) => `${' '.repeat(n)}x`, 320_000],
+      [
+        'valid ISSN with trailing whitespace and mismatch',
+        (n: number) => `1476-4687${' '.repeat(n)}x`,
+        320_000,
+      ],
+      ['one long line ending in a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`, 320_000],
+      ['breaks throughout', (n: number) => '  \r\n'.repeat(n / 4), 320_000],
+    ])('grows linearly on %s', { timeout: 0 }, (_label, build, maxSize) => {
+      expectLinearCpu((value) => ISSN_INPUT_PATTERN.test(value), build, {
+        maxSize,
+        microsPerChar: 1,
+      });
     });
   });
 });

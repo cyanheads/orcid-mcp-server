@@ -15,6 +15,7 @@ import { getServerConfig } from '@/config/server-config.js';
 import {
   checkMerge,
   deprecatedIdNotice,
+  existenceCheckFailedNotice,
   mergeCheckFailedNotice,
 } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { OrcidService } from '@/services/orcid/orcid-service.js';
@@ -47,6 +48,16 @@ describe('mergeCheckFailedNotice', () => {
     ],
   ] as const)('names the iD, the unconfirmed %s, and the call to make again', (answer, text) => {
     expect(mergeCheckFailedNotice('0000-0002-7759-8499', answer)).toBe(text);
+  });
+});
+
+describe('existenceCheckFailedNotice', () => {
+  it('names the iD, states existence is unconfirmed without mentioning a merge, and advises retrying', () => {
+    const notice = existenceCheckFailedNotice('0000-0002-7759-8499');
+    expect(notice).toBe(
+      'Whether ORCID iD 0000-0002-7759-8499 exists could not be confirmed, so this not-found answer is unconfirmed; call again before relying on this answer.',
+    );
+    expect(notice).not.toContain('merge');
   });
 });
 

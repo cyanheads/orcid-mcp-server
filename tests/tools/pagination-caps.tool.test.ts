@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   getWorks: vi.fn(),
   getWorkDetails: vi.fn(),
   expandedSearch: vi.fn(),
+  csvSearch: vi.fn(),
 }));
 vi.mock('@/services/orcid/orcid-service.js', async () => {
   const { served } = await import('../helpers/served-record.js');
@@ -23,6 +24,7 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
   return {
     getOrcidService: () => ({
       expandedSearch: api.expandedSearch,
+      csvSearch: api.csvSearch,
       getPeerReviews: served(api.getPeerReviews, normalizeOrcidId),
       getWorks: served(api.getWorks, normalizeOrcidId),
       getWorkDetails: served(api.getWorkDetails, normalizeOrcidId),
@@ -42,6 +44,7 @@ describe('pagination caps', () => {
   it('characterizes upstream review order, ISSN headings, and provenance on both surfaces', async () => {
     const reviews = [2, 1].map((i) => ({
       groupIssn: `ISSN-${i}`,
+      externalIds: [],
       sources: [{ name: `Source ${i}`, selfAsserted: false }],
     }));
     api.getPeerReviews.mockResolvedValue(reviews);
@@ -54,6 +57,7 @@ describe('pagination caps', () => {
     const reviews = Array.from({ length: 2500 }, (_, i) => ({
       groupIssn: `ISSN-${i}`,
       conveningOrganization: { name: '山'.repeat(200) },
+      externalIds: [],
       sources: [{ name: 'Import service', selfAsserted: false }],
     }));
     api.getPeerReviews.mockResolvedValue(reviews);
@@ -124,7 +128,9 @@ describe('pagination caps', () => {
     api.getWorks.mockResolvedValue(
       Array.from({ length: 1001 }, (_, putCode) => ({ putCode, sources: [], externalIds: [] })),
     );
-    api.getPeerReviews.mockResolvedValue(Array.from({ length: 1001 }, () => ({ sources: [] })));
+    api.getPeerReviews.mockResolvedValue(
+      Array.from({ length: 1001 }, () => ({ externalIds: [], sources: [] })),
+    );
     for (const tool of [orcidGetWorks, orcidGetPeerReviews]) {
       const result = await runToolContract(tool, { orcid_id: ID, limit: 10000 });
       expect(result.isError).toBeFalsy();
@@ -193,7 +199,7 @@ describe('pagination caps', () => {
     expect(api.getWorkDetails).toHaveBeenCalledTimes(1);
     expect(api.getWorkDetails.mock.calls[0]?.[1]).toEqual(requested.slice(0, 100));
   });
-  it.each([{ reviews: [] }, { reviews: [{ sources: [] }] }])(
+  it.each([{ reviews: [] }, { reviews: [{ externalIds: [], sources: [] }] }])(
     'peer empty/past-end pages retain total and have no continuation',
     async ({ reviews }) => {
       api.getPeerReviews.mockResolvedValue(reviews);
@@ -214,7 +220,9 @@ describe('pagination caps', () => {
     },
   );
   it('peer default page is 25 and an oversized review shares its page', async () => {
-    api.getPeerReviews.mockResolvedValue(Array.from({ length: 51 }, () => ({ sources: [] })));
+    api.getPeerReviews.mockResolvedValue(
+      Array.from({ length: 51 }, () => ({ externalIds: [], sources: [] })),
+    );
     const first = await runToolContract(orcidGetPeerReviews, { orcid_id: ID });
     expect(first.structuredContent).toMatchObject({
       reviewCount: 25,
@@ -223,8 +231,8 @@ describe('pagination caps', () => {
       truncated: true,
     });
     api.getPeerReviews.mockResolvedValue([
-      { groupIssn: 'x'.repeat(70000), sources: [] },
-      { sources: [] },
+      { groupIssn: 'x'.repeat(70000), externalIds: [], sources: [] },
+      { externalIds: [], sources: [] },
     ]);
     const over = await runToolContract(orcidGetPeerReviews, { orcid_id: ID });
     expect(over.structuredContent).toMatchObject({ reviewCount: 2, truncated: false });
@@ -264,6 +272,11 @@ describe('pagination caps', () => {
       institutionNames: [],
     }));
     api.expandedSearch.mockResolvedValue({ numFound: 10001, results });
+    api.csvSearch.mockResolvedValue(
+      new Map(
+        results.map((r) => [r.orcidId, { currentInstitutionNames: [], pastInstitutionNames: [] }]),
+      ),
+    );
     const result = await runToolContract(orcidSearchResearchers, {
       family_name: 'Smith',
       rows: 10000,
@@ -306,7 +319,7 @@ describe('pagination caps', () => {
         orcidGetPeerReviews,
         'limit',
         25,
-        'Reviews per page. Default 25; a larger value returns at most 1,000 and says so.',
+        'Reviews per page. Default 25; a larger value returns at most 1,000 and says so. Ignored when put_code is set.',
       ],
     ] as const;
     for (const [definition, key, defaultValue, description] of counts) {

@@ -9,6 +9,7 @@ import type {
   RawExpandedSearchResponse,
   RawFundingDetail,
   RawFundingsResponse,
+  RawPeerReviewDetail,
   RawPeerReviewsResponse,
   RawPerson,
   RawRecord,
@@ -215,6 +216,7 @@ export const upstreamSchemas: {
   fundings: z.ZodType<RawFundingsResponse>;
   fundingDetail: z.ZodType<RawFundingDetail>;
   peerReviews: z.ZodType<RawPeerReviewsResponse>;
+  peerReviewDetail: z.ZodType<RawPeerReviewDetail>;
   bulkWorks: z.ZodType<RawBulkWorksResponse>;
   resources: z.ZodType<RawResearchResourcesResponse>;
   resourceDetail: z.ZodType<RawResearchResourceDetail>;
@@ -307,6 +309,8 @@ export const upstreamSchemas: {
                         'reviewer-role': text,
                         'review-type': text,
                         'completion-date': date,
+                        'review-group-id': text,
+                        'external-ids': externalIds,
                         'convening-organization': optional(organization),
                         'review-url': value,
                       }),
@@ -322,6 +326,22 @@ export const upstreamSchemas: {
           ),
       ),
     ),
+  }),
+  peerReviewDetail: envelope({
+    'put-code': z.number().int().positive().safe(),
+    source,
+    'reviewer-role': text,
+    'review-type': text,
+    'review-completion-date': date,
+    'review-group-id': text,
+    'review-identifiers': externalIds,
+    'review-url': value,
+    'convening-organization': optional(organization),
+    'subject-name': title,
+    'subject-type': text,
+    'subject-container-name': value,
+    'subject-external-identifier': optional(externalId),
+    'subject-url': value,
   }),
   bulkWorks: envelope({
     bulk: optional(

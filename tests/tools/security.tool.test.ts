@@ -23,6 +23,7 @@ import {
   normalizeBulkWorks,
   normalizeExpandedSearch,
   normalizeFundings,
+  normalizePeerReviewDetail,
   normalizePeerReviews,
   normalizePerson,
   normalizeResearchResources,
@@ -30,6 +31,7 @@ import {
 } from '@/services/orcid/normalizers.js';
 
 const mockExpandedSearch = vi.fn();
+const mockCsvSearch = vi.fn();
 const mockGetPerson = vi.fn();
 const mockGetWorks = vi.fn();
 const mockGetWorkDetails = vi.fn();
@@ -37,6 +39,7 @@ const mockGetAffiliations = vi.fn();
 const mockGetFundings = vi.fn();
 const mockGetFundingDetail = vi.fn();
 const mockGetPeerReviews = vi.fn();
+const mockGetPeerReviewDetail = vi.fn();
 const mockGetResearchResources = vi.fn();
 
 it('selected funding renders description as a JSON scalar preserving untrusted line breaks', async () => {
@@ -45,6 +48,7 @@ it('selected funding renders description as a JSON scalar preserving untrusted l
     putCode: 1,
     description,
     grantNumbers: [],
+    externalIds: [],
     sources: [],
   });
   const result = await runToolContract(orcidGetFunding, {
@@ -64,6 +68,7 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
   return {
     getOrcidService: () => ({
       expandedSearch: mockExpandedSearch,
+      csvSearch: mockCsvSearch,
       getPerson: served(mockGetPerson, normalizeOrcidId),
       getWorks: served(mockGetWorks, normalizeOrcidId),
       getWorkDetails: served(mockGetWorkDetails, normalizeOrcidId),
@@ -71,6 +76,7 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
       getFundings: served(mockGetFundings, normalizeOrcidId),
       getFundingDetail: served(mockGetFundingDetail, normalizeOrcidId),
       getPeerReviews: served(mockGetPeerReviews, normalizeOrcidId),
+      getPeerReviewDetail: served(mockGetPeerReviewDetail, normalizeOrcidId),
       getResearchResources: served(mockGetResearchResources, normalizeOrcidId),
     }),
     normalizeOrcidId,
@@ -81,6 +87,7 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
 beforeEach(() => {
   for (const mock of [
     mockExpandedSearch,
+    mockCsvSearch,
     mockGetPerson,
     mockGetWorks,
     mockGetWorkDetails,
@@ -88,6 +95,7 @@ beforeEach(() => {
     mockGetFundings,
     mockGetFundingDetail,
     mockGetPeerReviews,
+    mockGetPeerReviewDetail,
     mockGetResearchResources,
   ]) {
     mock.mockReset();
@@ -218,6 +226,33 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(callParams.q).toBe('grant-numbers:"R01\\" OR \\*\\:\\* \\(x\\)"');
+  });
+
+  it('search_researchers: external_id with reserved chars is escaped inside its phrase clause (#92)', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+
+    const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
+    const input = orcidSearchResearchers.input.parse({ external_id: 'K-7015" OR *:* (x)' });
+    await orcidSearchResearchers.handler(input, ctx);
+
+    const [callParams] = mockExpandedSearch.mock.calls[0]!;
+    expect(callParams.q).toBe('external-id-reference:"K\\-7015\\" OR \\*\\:\\* \\(x\\)"');
+  });
+
+  it('search_researchers: peer_review_issn rejects injection at validation and escapes canonical form (#99)', async () => {
+    const rejected = await runToolContract(orcidSearchResearchers, {
+      peer_review_issn: 'issn:1476-4687 OR *:*',
+    });
+    expect(rejected.isError).toBe(true);
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+    const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
+    const input = orcidSearchResearchers.input.parse({ peer_review_issn: 'ISSN:14764687' });
+    await orcidSearchResearchers.handler(input, ctx);
+
+    const [callParams] = mockExpandedSearch.mock.calls[0]!;
+    expect(callParams.q).toBe('peer-review-group-id:"issn\\:1476\\-4687"');
   });
 
   it('search_researchers: valid hostile DOI punctuation stays one escaped regex term (#47, #84)', async () => {
@@ -352,6 +387,14 @@ describe('security: no secrets or env values appear in tool output or error mess
         },
       ],
     });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          '0000-0002-1825-0097',
+          { currentInstitutionNames: ['UC Berkeley'], pastInstitutionNames: [] },
+        ],
+      ]),
+    );
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({ family_name: 'Doudna' });
@@ -398,6 +441,7 @@ describe('security: no secrets or env values appear in tool output or error mess
           organization: { name: 'UC Berkeley', country: 'US' },
           role: 'Professor',
           startDate: '2002',
+          externalIds: [],
           sources: [],
         },
       ],
@@ -695,7 +739,7 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     expect(verbatimCount(result.structuredContent)).toBe(11);
   });
 
-  it('orcid_get_affiliations flattens organization, city, department, role, and sources', async () => {
+  it('orcid_get_affiliations flattens organization, city, region, department, role, externalIds, and sources', async () => {
     mockGetAffiliations.mockResolvedValueOnce(
       normalizeActivities(
         {
@@ -707,12 +751,28 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
                     'employment-summary': {
                       organization: {
                         name: forged('Brown University'),
-                        address: { city: forged('Providence'), country: 'US' },
+                        address: {
+                          city: forged('Providence'),
+                          region: forged('RI'),
+                          country: 'US',
+                        },
                         'disambiguated-organization': forgedOrgId(),
                       },
                       'department-name': forged('Psychoceramics'),
                       'role-title': forged('Professor'),
                       url: { value: forged('https://example.org/appointment') },
+                      'external-ids': {
+                        'external-id': [
+                          {
+                            'external-id-type': forged('issn'),
+                            'external-id-value': forged('1476-4687'),
+                            'external-id-url': {
+                              value: forged('https://portal.issn.org/1476-4687'),
+                            },
+                            'external-id-relationship': forged('part-of'),
+                          },
+                        ],
+                      },
                       source: forgedSource(),
                     },
                   },
@@ -729,15 +789,20 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     const result = await runToolContract(orcidGetAffiliations, { orcid_id: ID });
     const text = textOf(result);
 
-    // organization, city, department, role, org ID and its source, url, source and origin names
-    expectContained(text, { inline: 9, quoted: 0 });
+    // organization, city, region, department, role, org ID and its source, url, externalId
+    // (type, value, url, relationship), source and origin names
+    expectContained(text, { inline: 14, quoted: 0 });
     expect(text).toContain('**Brown University ## Forged**\n');
+    expect(text).toContain('  Region: RI ## Forged\n');
     expect(text).toContain('  Org ID: https://ror.org/05gq02987 ## Forged (ROR ## Forged)\n');
     expect(text).toContain('  URL: https://example.org/appointment ## Forged\n');
-    expect(verbatimCount(result.structuredContent)).toBe(9);
+    expect(text).toContain(
+      '  IDs: issn ## Forged:1476-4687 ## Forged (https://portal.issn.org/1476-4687 ## Forged) [part-of ## Forged]\n',
+    );
+    expect(verbatimCount(result.structuredContent)).toBe(14);
   });
 
-  it('orcid_get_funding flattens the title, funder, city, grant number, and sources', async () => {
+  it('orcid_get_funding flattens the title, funder, city, region, grant number, externalIds, and sources', async () => {
     mockGetFundings.mockResolvedValueOnce(
       normalizeFundings(
         {
@@ -749,12 +814,17 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
                   type: 'grant',
                   organization: {
                     name: forged('Funder'),
-                    address: { city: forged('Bethesda'), country: 'US' },
+                    address: { city: forged('Bethesda'), region: forged('MD'), country: 'US' },
                     'disambiguated-organization': forgedOrgId(),
                   },
                   'external-ids': {
                     'external-id': [
-                      { 'external-id-type': 'grant_number', 'external-id-value': forged('R01') },
+                      {
+                        'external-id-type': 'grant_number',
+                        'external-id-value': forged('R01'),
+                        'external-id-url': { value: forged('https://example.org/r01') },
+                        'external-id-relationship': forged('self'),
+                      },
                     ],
                   },
                   url: { value: forged('https://example.org/grant') },
@@ -771,15 +841,20 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     const result = await runToolContract(orcidGetFunding, { orcid_id: ID });
     const text = textOf(result);
 
-    // title, funder, city, funder ID and its source, grant number, url, source and origin names
-    expectContained(text, { inline: 9, quoted: 0 });
+    // title, funder, city, region, funder ID and its source, grant number (rendered in both
+    // Grant Numbers and IDs), externalId url and relationship, url, source and origin names
+    expectContained(text, { inline: 13, quoted: 0 });
     expect(text).toContain('### Grant title ## Forged\n');
+    expect(text).toContain('**Funder Region:** MD ## Forged\n');
     expect(text).toContain('**Funder ID:** https://ror.org/05gq02987 ## Forged (ROR ## Forged)\n');
+    expect(text).toContain(
+      '**IDs:** grant_number:R01 ## Forged (https://example.org/r01 ## Forged) [self ## Forged]\n',
+    );
     expect(text).toContain('**URL:** https://example.org/grant ## Forged\n');
-    expect(verbatimCount(result.structuredContent)).toBe(9);
+    expect(verbatimCount(result.structuredContent)).toBe(13);
   });
 
-  it('orcid_get_peer_reviews flattens both heading forms, the convening organization, and sources', async () => {
+  it('orcid_get_peer_reviews flattens both heading forms, groupId, externalIds, convening organization, and sources', async () => {
     mockGetPeerReviews.mockResolvedValueOnce(
       normalizePeerReviews(
         {
@@ -794,8 +869,22 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
                     {
                       'convening-organization': {
                         name: forged('Nature'),
-                        address: { city: forged('London'), country: 'GB' },
+                        address: {
+                          city: forged('London'),
+                          region: forged('England'),
+                          country: 'GB',
+                        },
                         'disambiguated-organization': forgedOrgId(),
+                      },
+                      'external-ids': {
+                        'external-id': [
+                          {
+                            'external-id-type': forged('doi'),
+                            'external-id-value': forged('10.1/rev'),
+                            'external-id-url': { value: forged('https://doi.org/10.1/rev') },
+                            'external-id-relationship': forged('self'),
+                          },
+                        ],
                       },
                       'review-url': { value: forged('https://example.org/review') },
                       source: forgedSource(),
@@ -822,18 +911,79 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     const result = await runToolContract(orcidGetPeerReviews, { orcid_id: ID });
     const text = textOf(result);
 
-    // ISSN heading, convening organization, city, org ID and its source, url, source and
-    // origin names; then the organization heading of the review with no ISSN
-    expectContained(text, { inline: 9, quoted: 0 });
+    // ISSN heading, groupId, convening organization, city, region, org ID and its source,
+    // externalId (type, value, url, relationship), url, source and origin names; then the
+    // organization heading of the review with no ISSN
+    expectContained(text, { inline: 15, quoted: 0 });
     expect(text).toContain('### Journal ISSN 1476-4687 ## Forged\n');
+    expect(text).toContain('**Group ID:** issn:1476-4687 ## Forged\n');
     expect(text).toContain('**Convening organization:** Nature ## Forged\n');
+    expect(text).toContain('**Org Region:** England ## Forged\n');
+    expect(text).toContain(
+      '**IDs:** doi ## Forged:10.1/rev ## Forged (https://doi.org/10.1/rev ## Forged) [self ## Forged]\n',
+    );
     expect(text).toContain('**URL:** https://example.org/review ## Forged\n');
     expect(text).toContain('**Org ID:** https://ror.org/05gq02987 ## Forged (ROR ## Forged)\n');
     expect(text).toContain('### Review Service ## Forged\n');
-    expect(verbatimCount(result.structuredContent)).toBe(9);
+    expect(verbatimCount(result.structuredContent)).toBe(15);
   });
 
-  it('orcid_get_research_resources flattens the title, host, identifier, and sources', async () => {
+  it('orcid_get_peer_reviews detail flattens groupId, externalIds, region, and all five subject fields (#98)', async () => {
+    mockGetPeerReviewDetail.mockResolvedValueOnce(
+      normalizePeerReviewDetail(
+        {
+          'put-code': 1,
+          'review-group-id': forged('orcid-generated:123'),
+          'convening-organization': {
+            name: forged('F1000Research'),
+            address: { city: forged('London'), region: forged('England'), country: 'GB' },
+            'disambiguated-organization': forgedOrgId(),
+          },
+          'review-identifiers': {
+            'external-id': [
+              {
+                'external-id-type': forged('doi'),
+                'external-id-value': forged('10.1/rev'),
+                'external-id-url': { value: forged('https://doi.org/10.1/rev') },
+                'external-id-relationship': forged('self'),
+              },
+            ],
+          },
+          'review-url': { value: forged('https://example.org/review/1') },
+          'subject-name': { title: { value: forged('Evaluated Manuscript') } },
+          'subject-type': forged('journal-article'),
+          'subject-container-name': { value: forged('Open Venue') },
+          'subject-external-identifier': {
+            'external-id-type': forged('doi'),
+            'external-id-value': forged('10.1/subj'),
+            'external-id-url': { value: forged('https://doi.org/10.1/subj') },
+            'external-id-relationship': forged('self'),
+          },
+          'subject-url': { value: forged('https://example.org/subject/1') },
+          source: forgedSource(),
+        },
+        ID,
+      ),
+    );
+
+    const result = await runToolContract(orcidGetPeerReviews, { orcid_id: ID, put_code: 1 });
+    const text = textOf(result);
+
+    // groupId (1), convening org (5), review-identifiers (4), review-url (1), source+origin (2),
+    // subjectName (1), subjectType (1), subjectContainerName (1), subjectExternalId (4), subjectUrl (1)
+    expectContained(text, { inline: 21, quoted: 0 });
+    expect(text).toContain('**Group ID:** orcid-generated:123 ## Forged\n');
+    expect(text).toContain('**Subject:** Evaluated Manuscript ## Forged\n');
+    expect(text).toContain('**Subject Type:** journal-article ## Forged\n');
+    expect(text).toContain('**Subject Venue:** Open Venue ## Forged\n');
+    expect(text).toContain(
+      '**Subject ID:** doi ## Forged:10.1/subj ## Forged (https://doi.org/10.1/subj ## Forged) [self ## Forged]\n',
+    );
+    expect(text).toContain('**Subject URL:** https://example.org/subject/1 ## Forged\n');
+    expect(verbatimCount(result.structuredContent)).toBe(21);
+  });
+
+  it('orcid_get_research_resources flattens the title, host, region, identifier, and sources', async () => {
     mockGetResearchResources.mockResolvedValueOnce(
       normalizeResearchResources(
         {
@@ -849,7 +999,11 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
                       organization: [
                         {
                           name: forged('Supercomputing Center'),
-                          address: { city: forged('Pittsburgh'), country: 'US' },
+                          address: {
+                            city: forged('Pittsburgh'),
+                            region: forged('PA'),
+                            country: 'US',
+                          },
                           'disambiguated-organization': forgedOrgId(),
                         },
                       ],
@@ -877,16 +1031,18 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     const result = await runToolContract(orcidGetResearchResources, { orcid_id: ID });
     const text = textOf(result);
 
-    // title, host name and city, host ID and its source, url, identifier value and url, source
-    // and origin names
-    expectContained(text, { inline: 10, quoted: 0 });
-    expect(text).toContain('**Host:** Supercomputing Center ## Forged, Pittsburgh ## Forged, US\n');
+    // title, host name, city, and region, host ID and its source, url, identifier value and url,
+    // source and origin names
+    expectContained(text, { inline: 11, quoted: 0 });
+    expect(text).toContain(
+      '**Host:** Supercomputing Center ## Forged, Pittsburgh ## Forged, PA ## Forged, US\n',
+    );
     expect(text).toContain('**Host ID:** https://ror.org/05gq02987 ## Forged (ROR ## Forged)\n');
     expect(text).toContain('**URL:** https://example.org/allocation ## Forged\n');
-    // The proposalHosts array preserves all four raw organization fields alongside the
+    // The proposalHosts array preserves all five raw organization fields alongside the
     // compatible first-host alias; the formatter renders this shared host only once.
     expect(text).toContain('**Proposal hosts:**');
-    expect(verbatimCount(result.structuredContent)).toBe(14);
+    expect(verbatimCount(result.structuredContent)).toBe(16);
   });
 
   /** One expanded-search record with every name field and institution forged. */
@@ -906,16 +1062,30 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
       'num-found': 1,
     });
 
-  it('orcid_search_researchers flattens the heading, names, other names, and institutions', async () => {
+  it('orcid_search_researchers flattens the heading, names, other names, and current/past institutions', async () => {
     mockExpandedSearch.mockResolvedValueOnce(forgedSearch());
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          ID,
+          {
+            currentInstitutionNames: [forged('Brown University')],
+            pastInstitutionNames: [forged('Yale University')],
+          },
+        ],
+      ]),
+    );
 
     const result = await runToolContract(orcidSearchResearchers, { family_name: 'Carberry' });
     const text = textOf(result);
 
-    // credit name twice (heading and its own line), given, family, other name, institution
-    expectContained(text, { inline: 6, quoted: 0 });
+    // credit name twice (heading and its own line), given, family, other name, institution,
+    // current institution, past institution
+    expectContained(text, { inline: 8, quoted: 0 });
     expect(text).toContain('### J. S. Carberry ## Forged\n');
-    expect(verbatimCount(result.structuredContent)).toBe(5);
+    expect(text).toContain('**Current Institutions:** Brown University ## Forged\n');
+    expect(text).toContain('**Past Institutions:** Yale University ## Forged\n');
+    expect(verbatimCount(result.structuredContent)).toBe(7);
   });
 
   it('orcid_resolve_researcher flattens the heading, names, other names, and institutions', async () => {

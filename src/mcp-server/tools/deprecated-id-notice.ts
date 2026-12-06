@@ -1,7 +1,7 @@
 /**
  * @fileoverview How a record tool reports a deprecated (merged) ORCID iD: the notice naming
- * both iDs, the `/person` merge check the endpoints ORCID never redirects rely on, and the
- * sentence an answer opens with when that check could not run.
+ * both iDs, the `/person` probe used for merge checks on non-redirecting endpoints and
+ * profile-existence checks on detail 404s, and the disclosures when that probe could not run.
  * @module mcp-server/tools/deprecated-id-notice
  */
 
@@ -80,4 +80,13 @@ export function mergeCheckFailedNotice(
   answer: keyof typeof UNCONFIRMED,
 ): string {
   return `ORCID iD ${requestedId} could not be checked for a merge into another iD, so ${UNCONFIRMED[answer]}; call again before relying on this answer.`;
+}
+
+/**
+ * The sentence a detail not-found error adds when `/person` could not confirm whether a
+ * redirecting endpoint's 404 came from an unknown iD or a missing deposit. `requestedId` is
+ * a validated ORCID iD, so it needs no Markdown escaping.
+ */
+export function existenceCheckFailedNotice(requestedId: string): string {
+  return `Whether ORCID iD ${requestedId} exists could not be confirmed, so this not-found answer is unconfirmed; call again before relying on this answer.`;
 }

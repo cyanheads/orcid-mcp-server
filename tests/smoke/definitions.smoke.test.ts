@@ -57,6 +57,10 @@ describe('orcid-mcp-server definition smoke test', () => {
 
     expect(result).toEqual(expect.schemaMatching(orcidSearchResearchers.output));
     expect(result.results[0]?.orcidId).toBe(RESEARCHER_ID);
+    expect(result.results[0]?.currentInstitutionNames).toEqual([
+      'University of California, Berkeley',
+    ]);
+    expect(result.results[0]?.pastInstitutionNames).toEqual(['Harvard Medical School']);
     expect(renderedText(orcidSearchResearchers.format!(result))).toContain(RESEARCHER_ID);
   });
 
@@ -151,7 +155,11 @@ describe('orcid-mcp-server definition smoke test', () => {
 
     expect(result).toEqual(expect.schemaMatching(orcidGetPeerReviews.output));
     expect(result.peerReviews[0]?.groupIssn).toBe('1476-4687');
-    expect(renderedText(orcidGetPeerReviews.format!(result))).toContain('Nature');
+    // The handler's return is typed by the output schema's input side, where `view`'s
+    // `.default()` makes it optional; format() receives the parsed value.
+    expect(
+      renderedText(orcidGetPeerReviews.format!(orcidGetPeerReviews.output.parse(result))),
+    ).toContain('Nature');
   });
 
   it('runs orcid_get_research_resources end to end', async () => {
@@ -199,6 +207,7 @@ describe('orcid-mcp-server definition smoke test', () => {
       { type: 'pmid', value: '22745249' },
       { type: 'pmc', value: 'PMC6286148' },
     ]);
+    expect(result.works[0]).not.toHaveProperty('normalizedDois');
   });
 
   it('made no unrouted upstream requests', () => {

@@ -109,6 +109,12 @@ const EXPANDED_SEARCH = {
   'num-found': 2,
 };
 
+const CSV_SEARCH = [
+  'orcid,current-institution-affiliation-name,past-institution-affiliation-name',
+  `${RESEARCHER_ID},"University of California\\, Berkeley",Harvard Medical School`,
+  '0000-0001-7777-2226,,Broad Institute',
+].join('\n');
+
 const PERSON = {
   name: {
     'given-names': { value: 'Jennifer' },
@@ -567,6 +573,15 @@ function orcidApiRoutes(): FetchMockRoute[] {
       method: 'GET',
       match: (request) => request.url.includes('/expanded-search/'),
       respond: () => Response.json(EXPANDED_SEARCH),
+    },
+    {
+      method: 'GET',
+      match: (request) => request.url.includes('/csv-search/'),
+      respond: () =>
+        new Response(CSV_SEARCH, {
+          status: 200,
+          headers: { 'Content-Type': 'text/csv;charset=UTF-8' },
+        }),
     },
     {
       method: 'GET',

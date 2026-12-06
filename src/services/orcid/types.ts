@@ -68,6 +68,12 @@ export type RawAffiliationSummary = {
   'start-date'?: undefined | OrcidDate | null;
   'end-date'?: undefined | OrcidDate | null;
   organization?: undefined | RawOrganization | null;
+  'external-ids'?:
+    | undefined
+    | {
+        'external-id'?: undefined | RawWorkExternalId[];
+      }
+    | null;
   url?: undefined | { value?: undefined | string } | null;
   source?: undefined | RawSource | null;
 };
@@ -360,7 +366,8 @@ export type RawFundingSummary = {
     | undefined
     | {
         'external-id'?: undefined | RawWorkExternalId[];
-      };
+      }
+    | null;
   url?: undefined | { value?: undefined | string };
   source?: undefined | RawSource | null;
 };
@@ -393,6 +400,13 @@ export type RawPeerReviewSummary = {
   'reviewer-role'?: undefined | string;
   'review-type'?: undefined | string;
   'completion-date'?: undefined | OrcidDate;
+  'review-group-id'?: undefined | string | null;
+  'external-ids'?:
+    | undefined
+    | {
+        'external-id'?: undefined | RawWorkExternalId[];
+      }
+    | null;
   'convening-organization'?: undefined | RawOrganization | null;
   'review-url'?: undefined | { value?: undefined | string } | null;
   source?: undefined | RawSource | null;
@@ -418,6 +432,40 @@ export type RawPeerReviewGroup = {
 /** Top-level peer-reviews response. */
 export type RawPeerReviewsResponse = {
   group?: undefined | RawPeerReviewGroup[];
+};
+
+/**
+ * One deposited peer review returned by `/peer-review/{put_code}`.
+ * Upstream renames `external-ids` → `review-identifiers` and `completion-date` →
+ * `review-completion-date`, and includes optional `subject-*` fields for open reviews.
+ */
+export type RawPeerReviewDetail = {
+  'put-code'?: undefined | number;
+  'reviewer-role'?: undefined | string | null;
+  'review-type'?: undefined | string | null;
+  'review-completion-date'?: undefined | OrcidDate | null;
+  'review-group-id'?: undefined | string | null;
+  'review-identifiers'?:
+    | undefined
+    | {
+        'external-id'?: undefined | RawWorkExternalId[];
+      }
+    | null;
+  'review-url'?: undefined | { value?: undefined | string } | null;
+  'convening-organization'?: undefined | RawOrganization | null;
+  'subject-name'?:
+    | undefined
+    | {
+        title?: undefined | { value?: undefined | string } | null;
+        subtitle?: undefined | { value?: undefined | string } | null;
+        'translated-title'?: undefined | { value?: undefined | string } | null;
+      }
+    | null;
+  'subject-type'?: undefined | string | null;
+  'subject-container-name'?: undefined | { value?: undefined | string } | null;
+  'subject-external-identifier'?: undefined | RawWorkExternalId | null;
+  'subject-url'?: undefined | { value?: undefined | string } | null;
+  source?: undefined | RawSource | null;
 };
 
 /** Expanded search result entry. */
@@ -562,6 +610,7 @@ export type Source = {
 export type Organization = {
   name?: string;
   city?: string;
+  region?: string;
   country?: string;
   disambiguatedId?: string;
   disambiguationSource?: string;
@@ -576,6 +625,7 @@ export type Affiliation = {
   startDate?: NormalizedDate;
   endDate?: NormalizedDate;
   url?: string;
+  externalIds: ExternalIdentifier[];
   sources: Source[];
 };
 
@@ -588,6 +638,12 @@ export type Work = {
   journalTitle?: string;
   url?: string;
   externalIds: ExternalIdentifier[];
+  /**
+   * Internal-only normalized bare lowercase DOI keys for every `type === 'doi'` entry in the
+   * work group's identifier union (preferring ORCID's `external-id-normalized.value`, falling
+   * back to local DOI normalization). Stripped before returning tool or resource outputs.
+   */
+  normalizedDois?: string[];
   /** Every distinct source in the work group, the representative summary's first. */
   sources: Source[];
 };
@@ -640,6 +696,7 @@ export type FundingRecord = {
   startDate?: NormalizedDate;
   endDate?: NormalizedDate;
   grantNumbers: string[];
+  externalIds: ExternalIdentifier[];
   url?: string;
   /** Every distinct dated period across the group's versions, when there are two or more. */
   periods?: FundingPeriod[];
@@ -647,15 +704,28 @@ export type FundingRecord = {
   sources: Source[];
 };
 
-/** Normalized peer review record. */
+/** Normalized peer review record (summary or single-record detail). */
 export type PeerReview = {
+  putCode?: number;
   reviewerRole?: string;
   reviewType?: string;
   completionDate?: NormalizedDate;
   conveningOrganization?: Organization;
   reviewUrl?: string;
+  groupId?: string;
   groupIssn?: string;
+  externalIds: ExternalIdentifier[];
   sources: Source[];
+  /** Detail only: evaluated work title (plain text). */
+  subjectName?: string;
+  /** Detail only: evaluated work type (e.g. journal-article). */
+  subjectType?: string;
+  /** Detail only: evaluated work container or venue (plain text). */
+  subjectContainerName?: string;
+  /** Detail only: external identifier for the evaluated work. */
+  subjectExternalId?: ExternalIdentifier;
+  /** Detail only: URL for the evaluated work. */
+  subjectUrl?: string;
 };
 
 /** Normalized expanded search result. */
@@ -673,6 +743,12 @@ export type ExpandedSearchResult = {
 export type ExpandedSearchResponse = {
   results: ExpandedSearchResult[];
   numFound: number;
+};
+
+/** Current and past institution names parsed from one `/csv-search/` row. */
+export type CsvInstitutionSplit = {
+  currentInstitutionNames: string[];
+  pastInstitutionNames: string[];
 };
 
 /** Normalized research resource record. */

@@ -46,6 +46,7 @@ const WORK_PUT_CODE = 230577139;
 /** Primary works group asserted through Scopus on the researcher's behalf. */
 const SELF_ASSERTED_WORK = 168853534;
 const FUNDING_PUT_CODE = 2329252;
+const PEER_REVIEW_PUT_CODE = 28868358;
 const ALLOCATION_PUT_CODE = 5724;
 /**
  * A second merge whose primary record holds none of what is asked of it (constructed,
@@ -80,6 +81,51 @@ const notFound = () =>
     },
     { status: 404 },
   );
+
+/** Live blind peer-review detail captured from GET /v3.0/0000-0001-8143-9338/peer-review/28868358. */
+const PRIMARY_PEER_REVIEW_DETAIL = {
+  'put-code': PEER_REVIEW_PUT_CODE,
+  source: {
+    'source-orcid': null,
+    'source-client-id': {
+      uri: 'https://orcid.org/client/0000-0002-7423-0090',
+      path: '0000-0002-7423-0090',
+      host: 'orcid.org',
+    },
+    'source-name': { value: 'Elsevier Editorial ' },
+    'assertion-origin-orcid': null,
+    'assertion-origin-client-id': null,
+    'assertion-origin-name': null,
+  },
+  'reviewer-role': 'reviewer',
+  'review-identifiers': {
+    'external-id': [
+      {
+        'external-id-type': 'source-work-id',
+        'external-id-value': '49f088ad-f6c8-4091-80d9-69b35a927597',
+        'external-id-url': { value: '' },
+        'external-id-relationship': 'self',
+      },
+    ],
+  },
+  'review-url': null,
+  'review-type': 'review',
+  'review-completion-date': { year: { value: '2026' }, month: null, day: null },
+  'review-group-id': 'issn:0169-409X',
+  'subject-external-identifier': null,
+  'subject-container-name': null,
+  'subject-type': null,
+  'subject-name': null,
+  'subject-url': null,
+  'convening-organization': {
+    name: 'Elsevier, Inc.',
+    address: { city: 'New York', region: 'NY', country: 'US' },
+    'disambiguated-organization': {
+      'disambiguated-organization-identifier': '5953',
+      'disambiguation-source': 'RINGGOLD',
+    },
+  },
+};
 
 /** One populated allocation summary on the primary record. */
 const PRIMARY_RESOURCES = {
@@ -122,6 +168,10 @@ beforeAll(() => {
     {
       match: `${BASE}/${DEPRECATED}/peer-reviews`,
       respond: () => redirected(captured.peerReviews, 'peer-reviews'),
+    },
+    {
+      match: `${BASE}/${DEPRECATED}/peer-review/${PEER_REVIEW_PUT_CODE}`,
+      respond: () => redirected(PRIMARY_PEER_REVIEW_DETAIL, `peer-review/${PEER_REVIEW_PUT_CODE}`),
     },
     {
       match: `${BASE}/${DEPRECATED}/works/${WORK_PUT_CODE}`,
@@ -259,6 +309,32 @@ describe('a deprecated ORCID iD on the redirecting sections', () => {
     const result = await runToolContract(orcidGetPeerReviews, { orcid_id: DEPRECATED });
     expectPrimary(result);
     expect((result.structuredContent as { reviewCount: number }).reviewCount).toBeGreaterThan(0);
+  });
+
+  it('orcid_get_peer_reviews with put_code reports the primary record', async () => {
+    const result = await runToolContract(orcidGetPeerReviews, {
+      orcid_id: DEPRECATED,
+      put_code: PEER_REVIEW_PUT_CODE,
+      limit: 5000,
+      offset: 100,
+    });
+    expectPrimary(result);
+    expect(result.structuredContent).toMatchObject({
+      view: 'detail',
+      reviewCount: 1,
+      totalCount: 1,
+      offset: 0,
+      truncated: false,
+      notice: NOTICE,
+      peerReviews: [
+        {
+          putCode: PEER_REVIEW_PUT_CODE,
+          groupId: 'issn:0169-409X',
+          groupIssn: '0169-409X',
+        },
+      ],
+    });
+    expect(requested()).toEqual([`/${DEPRECATED}/peer-review/${PEER_REVIEW_PUT_CODE}`]);
   });
 });
 

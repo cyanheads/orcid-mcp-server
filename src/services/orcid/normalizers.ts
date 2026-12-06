@@ -1,16 +1,17 @@
 /**
  * @fileoverview Normalization functions that convert raw ORCID API shapes to
  * typed domain objects. Preserves absence as unknown rather than inventing defaults.
- * Work, funding, and research-resource titles and work abstracts pass through the
- * `toPlainText` markup boundary; identifiers, URLs, and the deposited citation do not.
- * Every activity record carries `sources` — who asserted it — so the activity normalizers
- * take the record's ORCID iD — the primary iD when a deprecated one was requested — to
- * decide `selfAsserted`.
+ * Work, funding, research-resource, and peer-review subject titles/venues and work abstracts
+ * pass through the `toPlainText` markup boundary; identifiers, URLs, and the deposited citation
+ * do not. Every activity record carries `sources` — who asserted it — so the activity
+ * normalizers take the record's ORCID iD — the primary iD when a deprecated one was requested —
+ * to decide `selfAsserted`.
  * @module services/orcid/normalizers
  */
 
 import { toPlainText } from './markup-text.js';
 import type { AffiliationType } from './orcid-service.js';
+import { normalizeDoi } from './solr-query.js';
 import type {
   Affiliation,
   AffiliationSummaryKey,
@@ -38,6 +39,7 @@ import type {
   RawFundingsResponse,
   RawOrcidPathRef,
   RawOrganization,
+  RawPeerReviewDetail,
   RawPeerReviewGroup,
   RawPeerReviewsResponse,
   RawPerson,
@@ -83,6 +85,7 @@ function normalizeOrg(raw: RawOrganization | null | undefined): Organization | u
   const result: Organization = {};
   if (raw.name) result.name = raw.name;
   if (raw.address?.city) result.city = raw.address.city;
+  if (raw.address?.region) result.region = raw.address.region;
   if (raw.address?.country) result.country = raw.address.country;
   if (dis?.['disambiguated-organization-identifier']) {
     result.disambiguatedId = dis['disambiguated-organization-identifier'];
@@ -225,7 +228,11 @@ const AFFILIATION_SUMMARY_KEYS: Record<NonAllAffiliationType, AffiliationSummary
 
 function normalizeSummary(raw: RawAffiliationSummary, type: string, orcidId: string): Affiliation {
   const org = normalizeOrg(raw.organization);
-  const aff: Affiliation = { type, sources: normalizeSources([raw], orcidId) };
+  const aff: Affiliation = {
+    type,
+    externalIds: normalizeExternalIds(raw['external-ids']?.['external-id']),
+    sources: normalizeSources([raw], orcidId),
+  };
   if (org) aff.organization = org;
   if (raw['department-name']) aff.department = raw['department-name'];
   if (raw['role-title']) aff.role = raw['role-title'];
@@ -377,12 +384,32 @@ export function normalizeRecord(raw: RawRecord): NormalizedRecord {
   return record;
 }
 
+/**
+ * Normalized bare lowercase DOI keys for every `type === 'doi'` entry in a work group's
+ * identifier union (any relationship), preferring ORCID's `external-id-normalized.value`
+ * and falling back to local DOI prefix-stripping and lowercasing when absent.
+ */
+function workNormalizedDois(rawIds: RawWorkExternalId[]): string[] {
+  const seen = new Set<string>();
+  for (const id of rawIds) {
+    if (id['external-id-type'] !== 'doi' || !id['external-id-value']) continue;
+    const normalized = id['external-id-normalized']?.value?.trim();
+    const key = (normalized && normalizeDoi(normalized)) || normalizeDoi(id['external-id-value']);
+    if (key) seen.add(key);
+  }
+  return [...seen];
+}
+
 function normalizeWorkSummary(
   raw: RawWorkSummary,
   rawIds: RawWorkExternalId[],
   sources: Source[],
 ): Work {
-  const work: Work = { externalIds: normalizeExternalIds(rawIds), sources };
+  const work: Work = {
+    externalIds: normalizeExternalIds(rawIds),
+    normalizedDois: workNormalizedDois(rawIds),
+    sources,
+  };
   if (raw['put-code'] != null) work.putCode = raw['put-code'];
   const title = toPlainText(raw.title?.title?.value);
   if (title) work.title = title;
@@ -435,10 +462,9 @@ export function normalizeActivities(
 
 function normalizeFundingSummary(raw: RawFundingSummary, sources: Source[]): FundingRecord {
   const funder = normalizeOrg(raw.organization);
-  const grantNumbers = normalizeExternalIds(raw['external-ids']?.['external-id'])
-    .filter((id) => id.type === 'grant_number')
-    .map((id) => id.value);
-  const record: FundingRecord = { grantNumbers, sources };
+  const externalIds = normalizeExternalIds(raw['external-ids']?.['external-id']);
+  const grantNumbers = externalIds.filter((id) => id.type === 'grant_number').map((id) => id.value);
+  const record: FundingRecord = { grantNumbers, externalIds, sources };
   if (raw['put-code'] !== undefined) record.putCode = raw['put-code'];
   const title = toPlainText(raw.title?.title?.value);
   if (title) record.title = title;
@@ -512,31 +538,96 @@ export function normalizeFundings(raw: RawFundingsResponse, orcidId: string): Fu
   });
 }
 
+/** Extract the ISSN from a peer-review group identifier when it uses the `issn:` prefix. */
+function peerReviewIssn(groupId: string | undefined): string | undefined {
+  if (!groupId?.startsWith(ISSN_PREFIX)) return;
+  const issn = groupId.slice(ISSN_PREFIX.length);
+  return issn || undefined;
+}
+
+/** Normalize the fields shared between peer-review summaries and single-record detail responses. */
+function normalizePeerReviewBase(
+  raw: Pick<
+    RawPeerReviewDetail,
+    | 'put-code'
+    | 'reviewer-role'
+    | 'review-type'
+    | 'review-group-id'
+    | 'review-url'
+    | 'convening-organization'
+    | 'source'
+  >,
+  options: {
+    completionDate: OrcidDate | null | undefined;
+    externalIds: RawWorkExternalId[] | undefined;
+    fallbackGroupId?: string | undefined;
+    orcidId: string;
+  },
+): PeerReview {
+  const org = normalizeOrg(raw['convening-organization']);
+  const groupId = raw['review-group-id'] || options.fallbackGroupId;
+  const groupIssn = peerReviewIssn(groupId);
+  const review: PeerReview = {
+    externalIds: normalizeExternalIds(options.externalIds),
+    sources: normalizeSources([raw], options.orcidId),
+  };
+  if (raw['put-code'] !== undefined) review.putCode = raw['put-code'];
+  if (raw['reviewer-role']) review.reviewerRole = raw['reviewer-role'];
+  if (raw['review-type']) review.reviewType = raw['review-type'];
+  const completionDate = normalizeDate(options.completionDate);
+  if (completionDate) review.completionDate = completionDate;
+  if (org) review.conveningOrganization = org;
+  if (raw['review-url']?.value) review.reviewUrl = raw['review-url'].value;
+  if (groupId) review.groupId = groupId;
+  if (groupIssn) review.groupIssn = groupIssn;
+  return review;
+}
+
 export function normalizePeerReviews(raw: RawPeerReviewsResponse, orcidId: string): PeerReview[] {
   return (raw.group ?? []).flatMap((g: RawPeerReviewGroup) => {
-    // ORCID types the group identifier `peer-review` and carries the ISSN inside the
-    // value as `issn:1476-4687`. Non-journal groups use other prefixes (`orcid-generated:`),
-    // so the prefix — not the type — is what gates an ISSN.
-    const groupId = g['external-ids']?.['external-id']?.find((id) =>
-      id['external-id-value']?.startsWith(ISSN_PREFIX),
+    // Fallback for legacy fixtures that carry only the group-level external ID without a
+    // summary-level `review-group-id`. ORCID prefixes journal groups with `issn:` and
+    // non-journal groups with prefixes such as `orcid-generated:`, `fundref:`, `publons:`.
+    const fallbackGroupId = g['external-ids']?.['external-id']?.find((id) =>
+      Boolean(id['external-id-value']),
     )?.['external-id-value'];
-    const issn = groupId?.slice(ISSN_PREFIX.length);
 
     return (g['peer-review-group'] ?? []).flatMap((prg) =>
-      (prg['peer-review-summary'] ?? []).map((s): PeerReview => {
-        const org = normalizeOrg(s['convening-organization']);
-        const review: PeerReview = { sources: normalizeSources([s], orcidId) };
-        if (s['reviewer-role']) review.reviewerRole = s['reviewer-role'];
-        if (s['review-type']) review.reviewType = s['review-type'];
-        const completionDate = normalizeDate(s['completion-date']);
-        if (completionDate) review.completionDate = completionDate;
-        if (org) review.conveningOrganization = org;
-        if (s['review-url']?.value) review.reviewUrl = s['review-url'].value;
-        if (issn) review.groupIssn = issn;
-        return review;
-      }),
+      (prg['peer-review-summary'] ?? []).map((s) =>
+        normalizePeerReviewBase(s, {
+          completionDate: s['completion-date'],
+          externalIds: s['external-ids']?.['external-id'],
+          fallbackGroupId,
+          orcidId,
+        }),
+      ),
     );
   });
+}
+
+/**
+ * Normalize one deposited peer review from `/peer-review/{put_code}`.
+ * Upstream detail records use `review-identifiers` and `review-completion-date` instead of
+ * the summary keys `external-ids` and `completion-date`, and populate `subject-*` only for
+ * open reviews (omitted on blind reviews).
+ */
+export function normalizePeerReviewDetail(raw: RawPeerReviewDetail, orcidId: string): PeerReview {
+  const review = normalizePeerReviewBase(raw, {
+    completionDate: raw['review-completion-date'],
+    externalIds: raw['review-identifiers']?.['external-id'],
+    orcidId,
+  });
+  const subjectName = toPlainText(raw['subject-name']?.title?.value);
+  if (subjectName) review.subjectName = subjectName;
+  if (raw['subject-type']) review.subjectType = raw['subject-type'];
+  const subjectContainerName = toPlainText(raw['subject-container-name']?.value);
+  if (subjectContainerName) review.subjectContainerName = subjectContainerName;
+  const subjectExternalId = raw['subject-external-identifier']
+    ? normalizeExternalId(raw['subject-external-identifier'])
+    : undefined;
+  if (subjectExternalId) review.subjectExternalId = subjectExternalId;
+  if (raw['subject-url']?.value) review.subjectUrl = raw['subject-url'].value;
+  return review;
 }
 
 export function normalizeExpandedSearch(raw: RawExpandedSearchResponse): ExpandedSearchResponse {

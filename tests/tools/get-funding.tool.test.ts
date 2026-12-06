@@ -26,12 +26,23 @@ const sampleFunding = [
       name: 'NIH',
       country: 'US',
       city: 'Bethesda',
+      region: 'MD',
       disambiguatedId: 'https://doi.org/10.13039/100000002',
       disambiguationSource: 'FUNDREF',
     },
     startDate: '2015',
     endDate: '2020',
     grantNumbers: ['R01GM123456', 'R01GM789012'],
+    externalIds: [
+      { type: 'grant_number', value: 'R01GM123456', relationship: 'self' },
+      { type: 'grant_number', value: 'R01GM789012', relationship: 'self' },
+      {
+        type: 'doi',
+        value: '10.53354/pc.gr.153695',
+        url: 'https://doi.org/10.53354/pc.gr.153695',
+        relationship: 'self',
+      },
+    ],
     url: 'https://grantome.com/grant/NIH/R01-GM123456',
     sources: [{ name: 'Jennifer Doudna', selfAsserted: true }],
   },
@@ -91,7 +102,7 @@ describe('orcidGetFunding', () => {
   });
 
   it('handles sparse funding record (no funder, no dates)', async () => {
-    mockGetFundings.mockResolvedValueOnce([{ grantNumbers: [] }]);
+    mockGetFundings.mockResolvedValueOnce([{ grantNumbers: [], externalIds: [], sources: [] }]);
 
     const ctx = createMockContext({ errors: orcidGetFunding.errors });
     const input = orcidGetFunding.input.parse({ orcid_id: '0000-0002-1825-0097' });
@@ -102,6 +113,7 @@ describe('orcidGetFunding', () => {
     assert(sparse);
     expect(sparse.funder).toBeUndefined();
     expect(sparse.grantNumbers).toEqual([]);
+    expect(sparse.externalIds).toEqual([]);
   });
 
   it('propagates non-404 service errors', async () => {
@@ -155,9 +167,13 @@ describe('orcidGetFunding', () => {
     expect(text).toContain('https://orcid.org/0000-0002-1825-0097');
     expect(text).toContain('CRISPR Development Grant');
     expect(text).toContain('NIH');
+    expect(text).toContain('**Funder Region:** MD');
     expect(text).toContain('https://doi.org/10.13039/100000002');
     expect(text).toContain('FUNDREF');
     expect(text).toContain('R01GM123456');
+    expect(text).toContain(
+      '**IDs:** grant_number:R01GM123456 [self], grant_number:R01GM789012 [self], doi:10.53354/pc.gr.153695 (https://doi.org/10.53354/pc.gr.153695) [self]',
+    );
     expect(text).toContain('2015');
     expect(text).toContain('2020');
     expect(text).toContain('**Total Funding Records:** 1');
@@ -170,6 +186,7 @@ describe('orcidGetFunding', () => {
         startDate: '1991-08',
         endDate: '1994-07',
         grantNumbers: ['EY06338 NEI'],
+        externalIds: [{ type: 'grant_number', value: 'EY06338 NEI' }],
         periods: [
           { startDate: '1985-01' },
           { startDate: '1991-08', endDate: '1994-07' },
@@ -177,7 +194,13 @@ describe('orcidGetFunding', () => {
         ],
         sources: [{ name: 'David Potter', selfAsserted: true }],
       },
-      { title: 'Single-version grant', startDate: '2001', grantNumbers: ['X1'], sources: [] },
+      {
+        title: 'Single-version grant',
+        startDate: '2001',
+        grantNumbers: ['X1'],
+        externalIds: [{ type: 'grant_number', value: 'X1' }],
+        sources: [],
+      },
     ]);
 
     const result = await runToolContract(orcidGetFunding, { orcid_id: '0000-0002-3489-8176' });
@@ -204,6 +227,7 @@ describe('orcidGetFunding', () => {
       {
         title: 'T32GM008231',
         grantNumbers: ['T32GM008231'],
+        externalIds: [{ type: 'grant_number', value: 'T32GM008231' }],
         sources: [
           { name: 'A Researcher', selfAsserted: true },
           { name: 'DimensionsWizard', assertionOriginName: 'A Researcher', selfAsserted: true },
@@ -248,6 +272,7 @@ describe('orcidGetFunding', () => {
           startDate: '2013-07',
           endDate: '2014-07',
           grantNumbers: [],
+          externalIds: [],
           contributors: [
             { name: 'Sophia D. Espanola', role: 'supported-by' },
             { role: 'lead', orcidId: '0000-0002-1825-0097' },
@@ -296,16 +321,17 @@ describe('orcidGetFunding', () => {
     expect(text).toContain('**Total Funding Records:** 0');
   });
 
-  it('formats untitled funding record as (untitled funding)', () => {
+  it('formats untitled funding record as (untitled funding) and omits IDs line when externalIds is empty', () => {
     const output = orcidGetFunding.output.parse({
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 1,
-      funding: [{ grantNumbers: [], sources: [] }],
+      funding: [{ grantNumbers: [], externalIds: [], sources: [] }],
     });
 
     const blocks = orcidGetFunding.format!(output);
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('(untitled funding)');
+    expect(text).not.toContain('**IDs:**');
   });
 });

@@ -38,6 +38,7 @@ const sampleAffiliations = [
     department: 'Molecular and Cell Biology',
     role: 'Professor',
     startDate: '2002',
+    externalIds: [],
     sources: [{ name: 'UC Berkeley Research Information System', selfAsserted: false }],
   },
   {
@@ -46,6 +47,7 @@ const sampleAffiliations = [
     role: 'PhD',
     startDate: '1985',
     endDate: '1989',
+    externalIds: [],
     sources: [],
   },
 ];
@@ -56,6 +58,7 @@ describe('orcidGetAffiliations sources', () => {
       {
         type: 'employment',
         organization: { name: 'Oklahoma State University' },
+        externalIds: [],
         sources: [
           {
             name: "Oklahoma State University's Research Information Management System",
@@ -66,6 +69,7 @@ describe('orcidGetAffiliations sources', () => {
       {
         type: 'employment',
         organization: { name: 'Oklahoma State University' },
+        externalIds: [],
         sources: [{ name: 'David Ussery', selfAsserted: true }],
       },
     ]);
@@ -209,7 +213,9 @@ describe('orcidGetAffiliations', () => {
   });
 
   it('handles sparse affiliation with no organization details', async () => {
-    mockGetAffiliations.mockResolvedValueOnce([{ type: 'memberships' }]);
+    mockGetAffiliations.mockResolvedValueOnce([
+      { type: 'memberships', externalIds: [], sources: [] },
+    ]);
 
     const ctx = createMockContext({ errors: orcidGetAffiliations.errors });
     const input = orcidGetAffiliations.input.parse({
@@ -320,7 +326,12 @@ describe('orcidGetAffiliations', () => {
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       affiliationCount: 1,
       affiliations: [
-        { type: 'qualifications', organization: { name: 'University of Oxford' }, sources: [] },
+        {
+          type: 'qualifications',
+          organization: { name: 'University of Oxford' },
+          externalIds: [],
+          sources: [],
+        },
       ],
       requestedTypes: ['qualifications'],
     });
@@ -342,6 +353,7 @@ describe('orcidGetAffiliations', () => {
           type: 'employment',
           organization: { name: 'Universität Bielefeld' },
           startDate: '2003-02-01',
+          externalIds: [],
           sources: [],
         },
       ],
@@ -363,6 +375,7 @@ describe('orcidGetAffiliations', () => {
           organization: { name: 'Harvard University' },
           startDate: '1985',
           endDate: '1989',
+          externalIds: [],
           sources: [],
         },
       ],
@@ -386,5 +399,63 @@ describe('orcidGetAffiliations', () => {
     const blocks = orcidGetAffiliations.format!(output);
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('**Total Affiliations:** 0');
+  });
+
+  it('exposes and renders organization region and affiliation externalIds on both surfaces, flattening line breaks (#93)', async () => {
+    const forgedRegion = 'IN\r\n## Forged';
+    const forgedType = 'issn\r\n## Forged';
+    const forgedValue = '0021-9258\r\n## Forged';
+    const forgedUrl = 'https://portal.issn.org/resource/ISSN/0021-9258\r\n## Forged';
+    const forgedRel = 'self\r\n## Forged';
+    mockGetAffiliations.mockResolvedValueOnce([
+      {
+        type: 'services',
+        organization: {
+          name: 'Journal of Biological Chemistry',
+          city: 'Rockville',
+          region: forgedRegion,
+          country: 'US',
+        },
+        role: 'JBC Editorial Board Member',
+        externalIds: [
+          { type: forgedType, value: forgedValue, url: forgedUrl, relationship: forgedRel },
+        ],
+        sources: [],
+      },
+      {
+        type: 'employment',
+        organization: {
+          name: 'Purdue University',
+          city: 'West Lafayette',
+          region: 'IN',
+          country: 'US',
+        },
+        externalIds: [],
+        sources: [],
+      },
+    ]);
+
+    const result = await runToolContract(orcidGetAffiliations, {
+      orcid_id: '0000-0002-1477-3165',
+      types: ['services', 'employment'],
+    });
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as {
+      affiliations: { organization?: { region?: string }; externalIds: unknown[] }[];
+    };
+    expect(structured.affiliations[0]?.organization?.region).toBe(forgedRegion);
+    expect(structured.affiliations[0]?.externalIds).toEqual([
+      { type: forgedType, value: forgedValue, url: forgedUrl, relationship: forgedRel },
+    ]);
+    expect(structured.affiliations[1]?.organization?.region).toBe('IN');
+    expect(structured.affiliations[1]?.externalIds).toEqual([]);
+    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+    expect(text).toContain('  Region: IN ## Forged\n');
+    expect(text).toContain('  Region: IN\n');
+    expect(text).toContain(
+      '  IDs: issn ## Forged:0021-9258 ## Forged (https://portal.issn.org/resource/ISSN/0021-9258 ## Forged) [self ## Forged]\n',
+    );
+    expect(text.match(/^ {2}IDs:/gm)).toHaveLength(1);
+    expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
   });
 });

@@ -10,8 +10,9 @@ import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-re
 
 // Mock the ORCID service module so tests don't make real HTTP calls.
 const mockExpandedSearch = vi.fn();
+const mockCsvSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
-  getOrcidService: () => ({ expandedSearch: mockExpandedSearch }),
+  getOrcidService: () => ({ expandedSearch: mockExpandedSearch, csvSearch: mockCsvSearch }),
   normalizeOrcidId: (id: string) => id.replace(/^https?:\/\/orcid\.org\//, '').trim(),
 }));
 
@@ -19,7 +20,19 @@ vi.mock('@/services/orcid/orcid-service.js', () => ({
 beforeEach(() => {
   mockExpandedSearch.mockReset();
   mockExpandedSearch.mockRejectedValue(new Error('unmocked fetch'));
+  mockCsvSearch.mockReset();
+  mockCsvSearch.mockRejectedValue(new Error('unmocked csvSearch'));
 });
+
+/** Build a CSV split map matching every row's `institutionNames` as current institutions. */
+function csvMapFor(results: readonly { orcidId: string; institutionNames: string[] }[]) {
+  return new Map(
+    results.map((r) => [
+      r.orcidId,
+      { currentInstitutionNames: r.institutionNames, pastInstitutionNames: [] as string[] },
+    ]),
+  );
+}
 
 /** Text of every content block the contract runner rendered. */
 function contentText(result: { content: readonly { type: string }[] }): string {
@@ -34,29 +47,36 @@ describe('orcidSearchResearchers', () => {
   });
 
   it('returns matching researchers for a name search', async () => {
-    mockExpandedSearch.mockResolvedValueOnce({
-      numFound: 2,
-      results: [
-        {
-          orcidId: '0000-0001-9522-8779',
-          givenNames: 'Jennifer',
-          familyNames: 'Doudna',
-          creditName: undefined,
-          otherNames: [],
-          emails: [],
-          institutionNames: ['UC Berkeley'],
-        },
-        {
-          orcidId: '0000-0002-1825-0097',
-          givenNames: 'Josiah',
-          familyNames: 'Carberry',
-          creditName: undefined,
-          otherNames: [],
-          emails: [],
-          institutionNames: [],
-        },
-      ],
-    });
+    const rows = [
+      {
+        orcidId: '0000-0001-9522-8779',
+        givenNames: 'Jennifer',
+        familyNames: 'Doudna',
+        creditName: undefined,
+        otherNames: [],
+        emails: [],
+        institutionNames: ['UC Berkeley'],
+      },
+      {
+        orcidId: '0000-0002-1825-0097',
+        givenNames: 'Josiah',
+        familyNames: 'Carberry',
+        creditName: undefined,
+        otherNames: [],
+        emails: [],
+        institutionNames: [],
+      },
+    ];
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 2, results: rows });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          '0000-0001-9522-8779',
+          { currentInstitutionNames: ['UC Berkeley'], pastInstitutionNames: ['Yale University'] },
+        ],
+        ['0000-0002-1825-0097', { currentInstitutionNames: [], pastInstitutionNames: [] }],
+      ]),
+    );
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({
@@ -78,6 +98,10 @@ describe('orcidSearchResearchers', () => {
     expect(researcher.givenNames).toBe('Jennifer');
     expect(researcher.familyNames).toBe('Doudna');
     expect(researcher.institutionNames).toEqual(['UC Berkeley']);
+    expect(researcher.currentInstitutionNames).toEqual(['UC Berkeley']);
+    expect(researcher.pastInstitutionNames).toEqual(['Yale University']);
+    expect(result.results[1]!.currentInstitutionNames).toEqual([]);
+    expect(result.results[1]!.pastInstitutionNames).toEqual([]);
     expect(enrichment.notice).toBeUndefined();
   });
 
@@ -129,6 +153,7 @@ describe('orcidSearchResearchers', () => {
 
     expect(enrichment.notice).toBeDefined();
     expect(enrichment.notice).toContain('No results found');
+    expect(mockCsvSearch).not.toHaveBeenCalled();
   });
 
   it('adds notice enrichment when pagination overshoots numFound', async () => {
@@ -141,6 +166,7 @@ describe('orcidSearchResearchers', () => {
 
     expect(enrichment.notice).toBeDefined();
     expect(enrichment.notice).toContain('Offset 100 exceeds numFound');
+    expect(mockCsvSearch).not.toHaveBeenCalled();
   });
 
   it('surfaces a service error as the query_failed contract, keeping the original as cause', async () => {
@@ -217,7 +243,9 @@ describe('orcidSearchResearchers', () => {
     }));
 
   it('sets truncated false and omits nextStart when all matches fit below the cap', async () => {
-    mockExpandedSearch.mockResolvedValueOnce({ numFound: 2, results: stubResults(2) });
+    const rows = stubResults(2);
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 2, results: rows });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor(rows));
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({ family_name: 'Doudna', rows: 20, start: 0 });
@@ -230,7 +258,9 @@ describe('orcidSearchResearchers', () => {
   });
 
   it('emits nextStart when more matches remain below the cap', async () => {
-    mockExpandedSearch.mockResolvedValueOnce({ numFound: 100, results: stubResults(20) });
+    const rows = stubResults(20);
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 100, results: rows });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor(rows));
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({ family_name: 'Smith', rows: 20, start: 0 });
@@ -243,7 +273,9 @@ describe('orcidSearchResearchers', () => {
   });
 
   it('flags truncated with a ceiling notice and a still-reachable nextStart when numFound exceeds 10,000', async () => {
-    mockExpandedSearch.mockResolvedValueOnce({ numFound: 24043, results: stubResults(20) });
+    const rows = stubResults(20);
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 24043, results: rows });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor(rows));
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({ family_name: 'Smith', rows: 20, start: 0 });
@@ -259,7 +291,9 @@ describe('orcidSearchResearchers', () => {
   });
 
   it('keeps truncated true but omits nextStart on the final reachable page at start 10,000', async () => {
-    mockExpandedSearch.mockResolvedValueOnce({ numFound: 24043, results: stubResults(20) });
+    const rows = stubResults(20);
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 24043, results: rows });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor(rows));
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({
@@ -278,7 +312,9 @@ describe('orcidSearchResearchers', () => {
   });
 
   it('offers nextStart at the inclusive 10,000 boundary when it is the last legal page', async () => {
-    mockExpandedSearch.mockResolvedValueOnce({ numFound: 24043, results: stubResults(20) });
+    const rows = stubResults(20);
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 24043, results: rows });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor(rows));
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({
@@ -359,17 +395,16 @@ describe('orcidSearchResearchers — rendered page shape (characterization)', ()
   });
 
   it('returns an uncut default page with both surfaces intact', async () => {
-    mockExpandedSearch.mockResolvedValueOnce({
-      numFound: 24,
-      results: Array.from({ length: 20 }, (_, i) => ({
-        orcidId: `0000-0000-0001-${String(i).padStart(4, '0')}`,
-        givenNames: 'Jane',
-        familyNames: 'Smith',
-        otherNames: [],
-        emails: [],
-        institutionNames: ['Example University'],
-      })),
-    });
+    const rows = Array.from({ length: 20 }, (_, i) => ({
+      orcidId: `0000-0000-0001-${String(i).padStart(4, '0')}`,
+      givenNames: 'Jane',
+      familyNames: 'Smith',
+      otherNames: [],
+      emails: [],
+      institutionNames: ['Example University'],
+    }));
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 24, results: rows });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor(rows));
 
     const result = await runToolContract(orcidSearchResearchers, { family_name: 'Smith' });
     const structured = result.structuredContent as {
@@ -431,6 +466,9 @@ describe('orcidSearchResearchers — page size (#79)', () => {
         numFound,
         results: records.slice(start, start + rows),
       }),
+    );
+    mockCsvSearch.mockImplementation(async ({ rows, start }: { rows: number; start: number }) =>
+      csvMapFor(records.slice(start, start + rows)),
     );
   }
 
@@ -555,12 +593,22 @@ describe('orcidSearchResearchers — blank input is rejected at the schema (#34)
       ).error;
       expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
       expect(error.data.reason).toBe('invalid_arguments');
-      for (const field of ['given_name', 'family_name', 'doi', 'pmid', 'grant_number', 'query']) {
+      for (const field of [
+        'given_name',
+        'family_name',
+        'doi',
+        'pmid',
+        'grant_number',
+        'external_id',
+        'peer_review_issn',
+        'query',
+      ]) {
         expect(error.data.recovery.hint).toContain(field);
       }
       expect(contentText(result)).toContain(error.data.recovery.hint);
       expect(contentText(result)).toContain('(reason invalid_arguments)');
       expect(mockExpandedSearch).not.toHaveBeenCalled();
+      expect(mockCsvSearch).not.toHaveBeenCalled();
     },
   );
 
@@ -574,5 +622,205 @@ describe('orcidSearchResearchers — blank input is rejected at the schema (#34)
     expect(structured.numFound).toBe(0);
     expect(structured.notice).toContain('No results found');
     expect(contentText(result)).toContain('No results found');
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+  });
+});
+
+describe('orcidSearchResearchers — current/past institution enrichment (#95)', () => {
+  const ROW_PAST_ONLY = {
+    orcidId: '0000-0002-9544-0257',
+    givenNames: 'Alice',
+    familyNames: 'Former',
+    otherNames: [],
+    emails: [],
+    institutionNames: ['Stanford University', 'Colgate University'],
+  };
+  const ROW_CURRENT_ONLY = {
+    orcidId: '0000-0001-9287-145X',
+    givenNames: 'Bob',
+    familyNames: 'Active',
+    otherNames: [],
+    emails: [],
+    institutionNames: ['Stanford University School of Medicine'],
+  };
+
+  it('joins currentInstitutionNames and pastInstitutionNames on both surfaces, rendering empty sides as none', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 2,
+      results: [ROW_PAST_ONLY, ROW_CURRENT_ONLY],
+    });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          ROW_PAST_ONLY.orcidId,
+          {
+            currentInstitutionNames: [],
+            pastInstitutionNames: ['Stanford University', 'Colgate University'],
+          },
+        ],
+        [
+          ROW_CURRENT_ONLY.orcidId,
+          {
+            currentInstitutionNames: ['Stanford University School of Medicine'],
+            pastInstitutionNames: [],
+          },
+        ],
+      ]),
+    );
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      query: 'grant-numbers:R01GM*',
+      rows: 2,
+    });
+    const structured = result.structuredContent as {
+      results: {
+        orcidId: string;
+        institutionNames: string[];
+        currentInstitutionNames?: string[];
+        pastInstitutionNames?: string[];
+      }[];
+      notice?: string;
+    };
+    const text = contentText(result);
+
+    expect(result.isError).toBeFalsy();
+    expect(mockCsvSearch).toHaveBeenCalledTimes(1);
+    expect(mockCsvSearch.mock.calls[0]?.[0]).toEqual({
+      q: 'grant-numbers:R01GM*',
+      rows: 2,
+      start: 0,
+    });
+    expect(structured.notice).toBeUndefined();
+    expect(structured.results[0]).toMatchObject({
+      orcidId: ROW_PAST_ONLY.orcidId,
+      institutionNames: ['Stanford University', 'Colgate University'],
+      currentInstitutionNames: [],
+      pastInstitutionNames: ['Stanford University', 'Colgate University'],
+    });
+    expect(structured.results[1]).toMatchObject({
+      orcidId: ROW_CURRENT_ONLY.orcidId,
+      currentInstitutionNames: ['Stanford University School of Medicine'],
+      pastInstitutionNames: [],
+    });
+    expect(text).toContain(
+      '**Current Institutions:** none\n**Past Institutions:** Stanford University; Colgate University',
+    );
+    expect(text).toContain(
+      '**Current Institutions:** Stanford University School of Medicine\n**Past Institutions:** none',
+    );
+  });
+
+  it('omits both fields (never []) and adds a notice for rows missing from the CSV map', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 2,
+      results: [ROW_PAST_ONLY, ROW_CURRENT_ONLY],
+    });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          ROW_CURRENT_ONLY.orcidId,
+          {
+            currentInstitutionNames: ['Stanford University School of Medicine'],
+            pastInstitutionNames: [],
+          },
+        ],
+      ]),
+    );
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      query: 'grant-numbers:R01GM*',
+      rows: 2,
+    });
+    const structured = result.structuredContent as {
+      results: {
+        orcidId: string;
+        currentInstitutionNames?: string[];
+        pastInstitutionNames?: string[];
+      }[];
+      notice?: string;
+    };
+    const text = contentText(result);
+
+    expect(structured.results[0]).not.toHaveProperty('currentInstitutionNames');
+    expect(structured.results[0]).not.toHaveProperty('pastInstitutionNames');
+    expect(structured.results[1]?.currentInstitutionNames).toEqual([
+      'Stanford University School of Medicine',
+    ]);
+    expect(structured.results[1]?.pastInstitutionNames).toEqual([]);
+    expect(structured.notice).toContain('1 of 2 returned results');
+    expect(text).toContain('1 of 2 returned results');
+  });
+
+  it.each([
+    [
+      'HTTP 500 error',
+      new McpError(JsonRpcErrorCode.ServiceUnavailable, 'ORCID returned HTTP 500.'),
+    ],
+    ['timeout', new McpError(JsonRpcErrorCode.Timeout, 'ORCID request exceeded its deadline.')],
+    [
+      'malformed CSV',
+      new McpError(
+        JsonRpcErrorCode.ServiceUnavailable,
+        'ORCID returned an incompatible response.',
+        {
+          reason: 'invalid_upstream_response',
+          retryable: false,
+        },
+      ),
+    ],
+  ])(
+    'degrades cleanly on csvSearch %s with omitted split fields and a notice',
+    async (_label, err) => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [ROW_CURRENT_ONLY] });
+      mockCsvSearch.mockRejectedValueOnce(err);
+
+      const result = await runToolContract(orcidSearchResearchers, { family_name: 'Active' });
+      const structured = result.structuredContent as {
+        results: {
+          orcidId: string;
+          institutionNames: string[];
+          currentInstitutionNames?: string[];
+          pastInstitutionNames?: string[];
+        }[];
+        notice?: string;
+      };
+      const text = contentText(result);
+
+      expect(result.isError).toBeFalsy();
+      expect(structured.results).toHaveLength(1);
+      expect(structured.results[0]?.institutionNames).toEqual([
+        'Stanford University School of Medicine',
+      ]);
+      expect(structured.results[0]).not.toHaveProperty('currentInstitutionNames');
+      expect(structured.results[0]).not.toHaveProperty('pastInstitutionNames');
+      expect(structured.notice).toContain(
+        'Current and past institution breakdown could not be loaded',
+      );
+      expect(text).toContain('Current and past institution breakdown could not be loaded');
+      expect(text).not.toContain('**Current Institutions:**');
+      expect(text).not.toContain('**Past Institutions:**');
+    },
+  );
+
+  it('flattens embedded newlines in currentInstitutionNames and pastInstitutionNames via singleLine()', () => {
+    const output = orcidSearchResearchers.output.parse({
+      results: [
+        {
+          orcidId: ROW_CURRENT_ONLY.orcidId,
+          orcidUri: `https://orcid.org/${ROW_CURRENT_ONLY.orcidId}`,
+          otherNames: [],
+          institutionNames: ['Org A\r\n## Forged'],
+          currentInstitutionNames: ['Current Org\r\n## Forged'],
+          pastInstitutionNames: ['Past Org\n### Also Forged'],
+        },
+      ],
+      rows: 1,
+      start: 0,
+    });
+
+    const text = (orcidSearchResearchers.format!(output)[0] as { text: string }).text;
+    expect(text).not.toMatch(/^#+ (?:Forged|Also Forged)/m);
+    expect(text).toContain('**Current Institutions:** Current Org ## Forged\n');
+    expect(text).toContain('**Past Institutions:** Past Org ### Also Forged\n');
   });
 });

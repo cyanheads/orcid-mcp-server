@@ -8,6 +8,8 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidGetWorks } from '@/mcp-server/tools/definitions/get-works.tool.js';
+import { normalizeWorks } from '@/services/orcid/normalizers.js';
+import { DOI_VALUE_PATTERN } from '@/services/orcid/solr-query.js';
 
 const mockGetWorks = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', async () => {
@@ -742,6 +744,351 @@ describe('orcidGetWorks', () => {
         expect.arrayContaining(['data-set', 'journal-article', 'undefined']),
       );
       expect(vocabulary).not.toContain('dataset');
+    });
+  });
+
+  describe('DOI filter (#91)', () => {
+    const textOf = (result: { content: { type: string; text?: string }[] }) =>
+      result.content.map((block) => block.text ?? '').join('');
+
+    const rawRecord = {
+      group: [
+        {
+          'work-summary': [
+            {
+              'put-code': 101,
+              title: { title: { value: 'Mixed-case JBC review' } },
+              type: 'journal-article',
+              'publication-date': { year: { value: '2020' } },
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': '10.1074/jbc.REV120.007034',
+                    'external-id-normalized': {
+                      value: '10.1074/jbc.rev120.007034',
+                      transient: true,
+                    },
+                    'external-id-relationship': 'self',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 102,
+              title: { title: { value: 'URL-prefixed deposit without normalized block' } },
+              type: 'preprint',
+              'publication-date': { year: { value: '2021' } },
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': 'https://www.doi.org/10.26502/anu.2644-2833050',
+                    'external-id-relationship': 'self',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 103,
+              title: { title: { value: 'doi:-prefixed and second DOI on one work' } },
+              type: 'journal-article',
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': 'doi:10.5555/ALPHA.1',
+                  },
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': '10.5555/BETA.2',
+                    'external-id-relationship': 'version-of',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          'external-ids': {
+            'external-id': [
+              {
+                'external-id-type': 'doi',
+                'external-id-value': '10.9000/GROUP-ONLY',
+                'external-id-normalized': { value: '10.9000/group-only', transient: true },
+                'external-id-relationship': 'self',
+              },
+            ],
+          },
+          'work-summary': [
+            {
+              'put-code': 165310276,
+              title: { title: { value: 'Book chapter with part-of DOI' } },
+              type: 'book-chapter',
+              'publication-date': { year: { value: '2018' } },
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'doi',
+                    'external-id-value': '10.1007/978-3-319-71135-5_7',
+                    'external-id-normalized': {
+                      value: '10.1007/978-3-319-71135-5_7',
+                      transient: true,
+                    },
+                    'external-id-relationship': 'part-of',
+                  },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 105,
+              title: { title: { value: 'Undated unrelated work' } },
+              type: 'journal-article',
+              'external-ids': {
+                'external-id': [{ 'external-id-type': 'pmid', 'external-id-value': '12345678' }],
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    const normalizedWorks = normalizeWorks(rawRecord, '0000-0001-9161-999X');
+
+    type DoiPage = {
+      workCount: number;
+      matchedCount: number;
+      returnedCount: number;
+      offset: number;
+      nextOffset?: number;
+      truncated: boolean;
+      works: Array<{ putCode?: number; externalIds?: unknown[]; normalizedDois?: unknown }>;
+      appliedFilters?: {
+        dois?: string[];
+        workTypes?: string[];
+        yearFrom?: number;
+        yearTo?: number;
+      };
+      unmatchedDois?: string[];
+      notice?: string;
+    };
+
+    async function callWorks(
+      input: Record<string, unknown>,
+      works: unknown[] = normalizedWorks,
+    ): Promise<{ result: Awaited<ReturnType<typeof runToolContract>>; structured: DoiPage }> {
+      mockGetWorks.mockResolvedValueOnce(works);
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: '0000-0001-9161-999X',
+        ...input,
+      });
+      expect(result.isError).toBeFalsy();
+      return { result, structured: result.structuredContent as DoiPage };
+    }
+
+    it('matches mixed-case, URL-prefixed, doi:-prefixed, group-level, and part-of DOIs once each in ORCID order and strips normalizedDois', async () => {
+      const { result, structured } = await callWorks({
+        dois: [
+          'https://doi.org/10.1074/JBC.REV120.007034',
+          'http://dx.doi.org/10.26502/ANU.2644-2833050',
+          'DOI: 10.5555/alpha.1',
+          '10.5555/beta.2',
+          'doi:10.1007/978-3-319-71135-5_7',
+          '10.9000/GROUP-ONLY',
+        ],
+      });
+
+      expect(structured.workCount).toBe(5);
+      expect(structured.matchedCount).toBe(4);
+      expect(structured.works.map((w) => w.putCode)).toEqual([101, 102, 103, 165310276]);
+      expect(structured.works.every((w) => !('normalizedDois' in w))).toBe(true);
+      expect(structured).not.toHaveProperty('unmatchedDois');
+      expect(structured.appliedFilters).toEqual({
+        dois: [
+          '10.1074/jbc.rev120.007034',
+          '10.26502/anu.2644-2833050',
+          '10.5555/alpha.1',
+          '10.5555/beta.2',
+          '10.1007/978-3-319-71135-5_7',
+          '10.9000/group-only',
+        ],
+      });
+      const text = textOf(result);
+      expect(text).toContain('**Filters:** dois: 10.1074/jbc.rev120.007034');
+      expect(text).not.toContain('**Unmatched DOIs:**');
+      expect(text).not.toContain('normalizedDois');
+    });
+
+    it('deduplicates requested DOIs in first-occurrence order in appliedFilters and unmatchedDois on both surfaces', async () => {
+      const { result, structured } = await callWorks({
+        dois: [
+          'https://doi.org/10.9999/MISSING-A',
+          'doi:10.1074/jbc.REV120.007034',
+          '10.9999/missing-a',
+          'http://dx.doi.org/10.9999/Missing-B',
+          'DOI:10.1074/JBC.REV120.007034',
+        ],
+      });
+
+      expect(structured.works.map((w) => w.putCode)).toEqual([101]);
+      expect(structured.appliedFilters).toEqual({
+        dois: ['10.9999/missing-a', '10.1074/jbc.rev120.007034', '10.9999/missing-b'],
+      });
+      expect(structured.unmatchedDois).toEqual(['10.9999/missing-a', '10.9999/missing-b']);
+      const text = textOf(result);
+      expect(text).toContain(
+        '**Filters:** dois: 10.9999/missing-a, 10.1074/jbc.rev120.007034, 10.9999/missing-b',
+      );
+      expect(text).toContain('**Unmatched DOIs:** 10.9999/missing-a, 10.9999/missing-b');
+    });
+
+    it('matches DOIs before include_external_ids: false strips externalIds', async () => {
+      const { structured } = await callWorks({
+        dois: ['https://doi.org/10.1074/JBC.REV120.007034'],
+        include_external_ids: false,
+      });
+
+      expect(structured.matchedCount).toBe(1);
+      expect(structured.works.map((w) => w.putCode)).toEqual([101]);
+      expect(structured.works[0]).not.toHaveProperty('externalIds');
+      expect(structured.works[0]).not.toHaveProperty('normalizedDois');
+    });
+
+    it('evaluates unmatchedDois record-wide, independent of work_types and year bounds, and counts only DOI+type-kept undated works', async () => {
+      const { result, structured } = await callWorks({
+        dois: [
+          '10.1074/jbc.rev120.007034', // journal-article, 2020 (filtered out by year_from: 2021)
+          '10.26502/anu.2644-2833050', // preprint, 2021 (filtered out by work_types: ['journal-article'])
+          '10.5555/alpha.1', // journal-article, undated (counted as the 1 undated work dropped by year_from)
+          '10.9999/absent', // absent from entire record
+        ],
+        work_types: ['journal-article'],
+        year_from: 2021,
+      });
+
+      expect(structured.workCount).toBe(5);
+      expect(structured.matchedCount).toBe(0);
+      expect(structured.works).toEqual([]);
+      // Only 10.9999/absent is absent from the record; the other three DOIs exist on the record.
+      expect(structured.unmatchedDois).toEqual(['10.9999/absent']);
+      // Put-code 105 is also an undated journal-article, but it did not match `dois`, so undated is 1.
+      const expectedNotice =
+        "1 work without a publication date was left out by the year filter. No works match the filters (dois: 10.1074/jbc.rev120.007034, 10.26502/anu.2644-2833050, 10.5555/alpha.1, 10.9999/absent; work_types: journal-article; year_from: 2021) among the record's 5 works. Drop or widen a filter.";
+      expect(structured.notice).toBe(expectedNotice);
+      const text = textOf(result);
+      expect(text).toContain('**Unmatched DOIs:** 10.9999/absent');
+      expect(text).toContain(`> ${expectedNotice}`);
+    });
+
+    it('treats dois: [] as no DOI filter (no appliedFilters.dois, no unmatchedDois)', async () => {
+      const { result, structured } = await callWorks({ dois: [] });
+
+      expect(structured.matchedCount).toBe(5);
+      expect(structured).not.toHaveProperty('appliedFilters');
+      expect(structured).not.toHaveProperty('unmatchedDois');
+      expect(textOf(result)).not.toContain('**Unmatched DOIs:**');
+    });
+
+    it('reports all requested DOIs in unmatchedDois on an empty record while keeping the empty-record notice', async () => {
+      const { result, structured } = await callWorks(
+        { dois: ['https://doi.org/10.1/A', 'doi:10.1/B'] },
+        [],
+      );
+
+      expect(structured.workCount).toBe(0);
+      expect(structured.matchedCount).toBe(0);
+      expect(structured.appliedFilters).toEqual({ dois: ['10.1/a', '10.1/b'] });
+      expect(structured.unmatchedDois).toEqual(['10.1/a', '10.1/b']);
+      expect(structured.notice).toBe(
+        'No works found. They may be set to private, or neither the researcher nor a member organization added any; absence does not mean no publications.',
+      );
+      const text = textOf(result);
+      expect(text).toContain('**Unmatched DOIs:** 10.1/a, 10.1/b');
+      expect(text).toContain('> No works found.');
+    });
+
+    it('pages DOI-filtered matches with limit, offset, nextOffset, truncated, and past-end notice', async () => {
+      const { structured: page1 } = await callWorks({
+        dois: ['10.1074/jbc.rev120.007034', '10.26502/anu.2644-2833050', '10.5555/alpha.1'],
+        limit: 2,
+        offset: 0,
+      });
+      expect(page1).toMatchObject({
+        workCount: 5,
+        matchedCount: 3,
+        returnedCount: 2,
+        offset: 0,
+        nextOffset: 2,
+        truncated: true,
+      });
+      expect(page1.works.map((w) => w.putCode)).toEqual([101, 102]);
+
+      const { structured: page2 } = await callWorks({
+        dois: ['10.1074/jbc.rev120.007034', '10.26502/anu.2644-2833050', '10.5555/alpha.1'],
+        limit: 2,
+        offset: 2,
+      });
+      expect(page2).toMatchObject({
+        matchedCount: 3,
+        returnedCount: 1,
+        offset: 2,
+        truncated: false,
+      });
+      expect(page2).not.toHaveProperty('nextOffset');
+      expect(page2.works.map((w) => w.putCode)).toEqual([103]);
+
+      const { structured: pastEnd } = await callWorks({
+        dois: ['10.1074/jbc.rev120.007034'],
+        offset: 5,
+      });
+      expect(pastEnd.notice).toBe(
+        'Offset 5 exceeds matchedCount (1). Reduce offset to page through the works.',
+      );
+    });
+
+    it.each<[string, string[]]>([
+      ['empty string', ['']],
+      ['whitespace-only', ['   ']],
+      ['URL prefix only', ['https://doi.org/']],
+      ['doi: prefix only', ['doi:']],
+      ['missing slash suffix', ['10.123']],
+      ['embedded whitespace', ['10.1/x OR y']],
+      ['more than 100 items', Array.from({ length: 101 }, (_, i) => `10.1/${i}`)],
+    ])('rejects invalid dois (%s) before any upstream call', async (_label, dois) => {
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: '0000-0001-9161-999X',
+        dois,
+      });
+      expect(result.isError).toBe(true);
+      expect(mockGetWorks).not.toHaveBeenCalled();
+    });
+
+    it('accepts 100 DOIs at the maximum length and advertises a flag-free linear items.pattern', () => {
+      expect(() =>
+        orcidGetWorks.input.parse({
+          orcid_id: '0000-0001-9161-999X',
+          dois: Array.from({ length: 100 }, (_, i) => `10.1/${i}`),
+        }),
+      ).not.toThrow();
+
+      expect(DOI_VALUE_PATTERN.flags).toBe('');
+      const schema = z.toJSONSchema(orcidGetWorks.input) as unknown as {
+        properties: { dois: { maxItems: number; items: { pattern: string } } };
+      };
+      expect(schema.properties.dois.maxItems).toBe(100);
+      expect(schema.properties.dois.items.pattern).toBe(DOI_VALUE_PATTERN.source);
     });
   });
 

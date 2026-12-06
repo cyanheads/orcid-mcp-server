@@ -12,6 +12,7 @@ import {
   deprecatedIdNotice,
   mergeCheckFailedNotice,
 } from '@/mcp-server/tools/deprecated-id-notice.js';
+import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { blockquote, fence, singleLine } from '@/mcp-server/tools/third-party-text.js';
@@ -150,12 +151,7 @@ function renderWorkDetail(work: WorkDetailRecord): string {
   if (work.journalTitle) lines.push(`**Journal:** ${singleLine(work.journalTitle)}`);
   if (work.url) lines.push(`**URL:** ${singleLine(work.url)}`);
   if (work.externalIds.length) {
-    const idParts = work.externalIds.map((id) => {
-      const rel = id.relationship ? ` [${id.relationship}]` : '';
-      const urlPart = id.url ? ` (${singleLine(id.url)})` : '';
-      return `${id.type}:${singleLine(id.value)}${urlPart}${rel}`;
-    });
-    lines.push(`**IDs:** ${idParts.join(', ')}`);
+    lines.push(`**IDs:** ${formatExternalIds(work.externalIds)}`);
   }
   const sources = sourcesText(work.sources);
   if (sources) lines.push(`**Sources:** ${sources}`);

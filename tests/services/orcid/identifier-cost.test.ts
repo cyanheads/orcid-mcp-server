@@ -1,9 +1,16 @@
 /**
- * @fileoverview CPU bounds for caller-sized DOI and PMID input patterns.
+ * @fileoverview CPU bounds for caller-sized DOI, PMID, and ISSN input patterns and DOI normalization.
  * @module tests/services/orcid/identifier-cost.test
  */
 import { describe, expect, it } from 'vitest';
-import { DOI_INPUT_PATTERN, PMID_INPUT_PATTERN } from '@/services/orcid/solr-query.js';
+import {
+  DOI_INPUT_PATTERN,
+  DOI_VALUE_PATTERN,
+  ISSN_INPUT_PATTERN,
+  normalizeDoi,
+  PMID_INPUT_PATTERN,
+} from '@/services/orcid/solr-query.js';
+import { expectLinearCpu } from '../../helpers/cpu-growth.js';
 
 describe('identifier grammar CPU bounds', { timeout: 30_000 }, () => {
   /** Thread CPU microseconds for repeated validation, excluding fixture allocation. */
@@ -35,5 +42,32 @@ describe('identifier grammar CPU bounds', { timeout: 30_000 }, () => {
     if (_label.includes('digit run')) {
       expect(times.get(320_000)! / Math.max(times.get(5_000)!, 1)).toBeLessThan(256);
     }
+  });
+
+  describe('DOI_VALUE_PATTERN and normalizeDoi linear CPU growth (#91)', () => {
+    const shapes: [string, (n: number) => string][] = [
+      ['digit run ending in mismatch', (n) => `10.${'1'.repeat(n)}x`],
+      ['leading whitespace ending in mismatch', (n) => `${' '.repeat(n)}x`],
+      ['prefix with whitespace and mismatch', (n) => `doi:${' '.repeat(n)}x`],
+      ['valid DOI with trailing whitespace and mismatch', (n) => `10.1/x${' '.repeat(n)}y`],
+      ['repeated DOI URL prefixes', (n) => 'https://doi.org/'.repeat(n / 16)],
+      ['one long line ending in a break', (n) => `${'§1 x'.repeat(n / 4)}\ny`],
+      ['breaks throughout', (n) => '  \r\n'.repeat(n / 4)],
+    ];
+
+    it.each(shapes)('DOI_VALUE_PATTERN grows linearly on %s', { timeout: 0 }, (_label, build) => {
+      expectLinearCpu((value) => DOI_VALUE_PATTERN.test(value), build, { microsPerChar: 1 });
+    });
+
+    it.each(shapes)('normalizeDoi grows linearly on %s', { timeout: 0 }, (_label, build) => {
+      expectLinearCpu(normalizeDoi, build, { microsPerChar: 1 });
+    });
+
+    it.each([
+      ['one long line ending in a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`],
+      ['breaks throughout', (n: number) => '  \r\n'.repeat(n / 4)],
+    ])('ISSN_INPUT_PATTERN grows linearly on %s', { timeout: 0 }, (_label, build) => {
+      expectLinearCpu((value) => ISSN_INPUT_PATTERN.test(value), build, { microsPerChar: 1 });
+    });
   });
 });

@@ -19,6 +19,7 @@ import {
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
+import { CSV_SEARCH_COLUMNS, CsvSearchParseError, parseCsvSearch } from './csv-search.js';
 import type { NormalizedPerson, NormalizedRecord } from './normalizers.js';
 import {
   normalizeActivities,
@@ -26,6 +27,7 @@ import {
   normalizeExpandedSearch,
   normalizeFundingDetail,
   normalizeFundings,
+  normalizePeerReviewDetail,
   normalizePeerReviews,
   normalizePerson,
   normalizeRecord,
@@ -37,6 +39,7 @@ import { isValidOrcidId, normalizeOrcidId } from './orcid-id.js';
 import type {
   Affiliation,
   BulkWorkResult,
+  CsvInstitutionSplit,
   ExpandedSearchResponse,
   FundingRecord,
   PeerReview,
@@ -63,6 +66,12 @@ const SOLR_QUERY_REJECTION = 'RemoteSolrException';
  * fits inside it, and the call ends inside a 60 s client timeout.
  */
 const CALL_DEADLINE_MS = 25_000;
+
+/** Default per-request ceiling for the secondary `/csv-search/` enrichment call (#95). */
+const CSV_SEARCH_MAX_WAIT_MS = 10_000;
+
+/** `fl` query parameter sent to `/csv-search/`, derived from the parser's column contract. */
+const CSV_SEARCH_FIELDS = CSV_SEARCH_COLUMNS.join(',');
 
 /** Re-exported from the shared ORCID iD parser/validator (`./orcid-id.js`). */
 export { normalizeOrcidId };
@@ -124,19 +133,19 @@ export class OrcidService {
   }
 
   /**
-   * Detect HTML error pages masquerading as JSON responses (rate-limit or maintenance pages).
-   * Neither the warning nor the client-facing error carries the upstream URL or body.
+   * Detect HTML error pages masquerading as JSON or CSV responses (rate-limit or maintenance
+   * pages). Neither the warning nor the client-facing error carries the upstream URL or body.
    */
-  private assertNotHtml(text: string, endpoint: string, ctx: Context): void {
+  private assertNotHtml(text: string, endpoint: string, ctx: Context, expected = 'JSON'): void {
     if (/^\s*<(!DOCTYPE\s+html|html[\s>])/i.test(text)) {
       ctx.log.warning(
-        'ORCID returned HTML instead of JSON — likely rate-limited or under maintenance.',
+        `ORCID returned HTML instead of ${expected} — likely rate-limited or under maintenance.`,
         {
           endpoint,
         },
       );
       throw serviceUnavailable(
-        'ORCID API returned HTML instead of JSON — likely rate-limited or under maintenance.',
+        `ORCID API returned HTML instead of ${expected} — likely rate-limited or under maintenance.`,
       );
     }
   }
@@ -188,6 +197,75 @@ export class OrcidService {
   }
 
   /**
+   * Compute the deadline for one request under the call's {@link CALL_DEADLINE_MS} budget,
+   * optionally capped at `maxWaitMs`. A bounded request with no time left fails immediately.
+   */
+  private resolveDeadlineMs(ctx: Context, maxWaitMs?: number): number {
+    let deadlineMs = this.remainingBudgetMs(ctx);
+    if (maxWaitMs !== undefined) {
+      deadlineMs = Math.min(deadlineMs, maxWaitMs);
+      if (deadlineMs === 0) {
+        throw timeout('ORCID request was not sent: no time was left of its deadline.', {
+          reason: 'retry_deadline_exceeded',
+          retryAttempts: 0,
+        });
+      }
+    }
+    return deadlineMs;
+  }
+
+  /**
+   * Fetch a URL with retry under what remains of the call's {@link CALL_DEADLINE_MS} budget,
+   * checking HTTP status and HTML error pages before running `parseAttempt`.
+   */
+  private async fetchWithRetry<T>(
+    url: string,
+    endpoint: string,
+    ctx: Context,
+    options: {
+      accept?: string;
+      expectedFormat?: string;
+      maxWaitMs?: number;
+      operation: string;
+      parseAttempt: (text: string, response: Response) => T;
+    },
+  ): Promise<T> {
+    const deadlineMs = this.resolveDeadlineMs(ctx, options.maxWaitMs);
+    // Create a RequestContext from the handler Context for withRetry's structured logging.
+    const reqCtx = requestContextService.createRequestContext({
+      operation: options.operation,
+      parentContext: { requestId: ctx.requestId, tenantId: ctx.tenantId, traceId: ctx.traceId },
+    });
+    const headers = options.accept ? { ...this.headers(), Accept: options.accept } : this.headers();
+    return await withRetry(
+      async ({ signal }) => {
+        const unreachable = (error: unknown): never => {
+          if (signal.aborted) throw error;
+          ctx.log.warning('ORCID request failed in transport.', { endpoint });
+          throw serviceUnavailable('The ORCID API could not be reached.', undefined, {
+            cause: error,
+          });
+        };
+        const response = await fetch(url, { headers, signal }).catch(unreachable);
+        if (!response.ok) {
+          throw await this.upstreamError(response, endpoint, ctx);
+        }
+        const text = await response.text().catch(unreachable);
+        this.assertNotHtml(text, endpoint, ctx, options.expectedFormat);
+        return options.parseAttempt(text, response);
+      },
+      {
+        // Embedded in the deadline-expiry message the client sees, so it names the upstream.
+        operation: 'ORCID request',
+        context: reqCtx,
+        baseDelayMs: 1000,
+        deadlineMs,
+        signal: ctx.signal,
+      },
+    );
+  }
+
+  /**
    * Fetch a URL with retry under what remains of the call's {@link CALL_DEADLINE_MS} budget,
    * returning parsed JSON.
    *
@@ -211,35 +289,10 @@ export class OrcidService {
     schema: z.ZodType<T>,
     options?: { maxWaitMs?: number },
   ): Promise<{ data: T; finalUrl?: string }> {
-    let deadlineMs = this.remainingBudgetMs(ctx);
-    if (options?.maxWaitMs !== undefined) {
-      deadlineMs = Math.min(deadlineMs, options.maxWaitMs);
-      if (deadlineMs === 0)
-        throw timeout('ORCID request was not sent: no time was left of its deadline.', {
-          reason: 'retry_deadline_exceeded',
-          retryAttempts: 0,
-        });
-    }
-    // Create a RequestContext from the handler Context for withRetry's structured logging.
-    const reqCtx = requestContextService.createRequestContext({
+    const { json, finalUrl } = await this.fetchWithRetry(url, endpoint, ctx, {
+      ...(options?.maxWaitMs !== undefined && { maxWaitMs: options.maxWaitMs }),
       operation: 'OrcidService.fetchJson',
-      parentContext: { requestId: ctx.requestId, tenantId: ctx.tenantId, traceId: ctx.traceId },
-    });
-    const { json, finalUrl } = await withRetry(
-      async ({ signal }) => {
-        const unreachable = (error: unknown): never => {
-          if (signal.aborted) throw error;
-          ctx.log.warning('ORCID request failed in transport.', { endpoint });
-          throw serviceUnavailable('The ORCID API could not be reached.', undefined, {
-            cause: error,
-          });
-        };
-        const response = await fetch(url, { headers: this.headers(), signal }).catch(unreachable);
-        if (!response.ok) {
-          throw await this.upstreamError(response, endpoint, ctx);
-        }
-        const text = await response.text().catch(unreachable);
-        this.assertNotHtml(text, endpoint, ctx);
+      parseAttempt: (text, response) => {
         try {
           return {
             json: JSON.parse(text) as unknown,
@@ -258,15 +311,7 @@ export class OrcidService {
           );
         }
       },
-      {
-        // Embedded in the deadline-expiry message the client sees, so it names the upstream.
-        operation: 'ORCID request',
-        context: reqCtx,
-        baseDelayMs: 1000,
-        deadlineMs,
-        signal: ctx.signal,
-      },
-    );
+    });
     const parsed = schema.safeParse(json);
     if (!parsed.success) throw incompatibleResponse();
     return { data: parsed.data, ...(finalUrl !== undefined && { finalUrl }) };
@@ -329,6 +374,43 @@ export class OrcidService {
       upstreamSchemas.search,
     );
     return normalizeExpandedSearch(raw);
+  }
+
+  /**
+   * Search the ORCID `/csv-search/` endpoint for current vs past institution names (#95).
+   * Bounded to `maxWaitMs` (10 s by default) inside the call's shared 25 s deadline so a
+   * slow secondary lookup degrades cleanly without exhausting the tool call.
+   */
+  async csvSearch(
+    params: SearchParams,
+    ctx: Context,
+    options?: { maxWaitMs?: number },
+  ): Promise<Map<string, CsvInstitutionSplit>> {
+    const qs = new URLSearchParams({ q: params.q });
+    if (params.rows != null) qs.set('rows', String(params.rows));
+    if (params.start != null) qs.set('start', String(params.start));
+    qs.set('fl', CSV_SEARCH_FIELDS);
+    const url = `${this.baseUrl}/csv-search/?${qs}`;
+    ctx.log.debug('ORCID csv-search', { q: params.q, rows: params.rows, start: params.start });
+    const text = await this.fetchWithRetry(url, 'csv-search', ctx, {
+      accept: 'text/csv',
+      expectedFormat: 'CSV',
+      maxWaitMs: options?.maxWaitMs ?? CSV_SEARCH_MAX_WAIT_MS,
+      operation: 'OrcidService.csvSearch',
+      parseAttempt: (body) => body,
+    });
+    try {
+      return parseCsvSearch(text);
+    } catch (error) {
+      if (error instanceof CsvSearchParseError) {
+        ctx.log.warning('ORCID returned malformed CSV.', {
+          endpoint: 'csv-search',
+          bodyBytes: text.length,
+        });
+        throw incompatibleResponse();
+      }
+      throw error;
+    }
   }
 
   /**
@@ -448,6 +530,24 @@ export class OrcidService {
       ctx,
       upstreamSchemas.peerReviews,
       normalizePeerReviews,
+    );
+  }
+
+  /** Fetch one deposited peer review under the shared call deadline. */
+  async getPeerReviewDetail(
+    orcidId: string,
+    putCode: number,
+    ctx: Context,
+  ): Promise<RecordResult<PeerReview>> {
+    const id = normalizeOrcidId(orcidId);
+    ctx.log.debug('ORCID getPeerReviewDetail', { orcidId: id, putCode });
+    return await this.fetchRecord(
+      id,
+      `peer-review/${putCode}`,
+      'peer-review-detail',
+      ctx,
+      upstreamSchemas.peerReviewDetail,
+      normalizePeerReviewDetail,
     );
   }
 

@@ -285,7 +285,7 @@ describe('allocation detail contract', () => {
     expect(text).toContain('resource_not_found');
   });
 
-  it('keeps resource_not_found without the disclosure when /person answers 404', async () => {
+  it('reports profile_not_found when /person answers 404 on detail 404 (#97)', async () => {
     status = 404;
     person = () => new Response('', { status: 404 });
     const before = http.calls.length;
@@ -294,13 +294,18 @@ describe('allocation detail contract', () => {
       'research-resource/5724',
       'person',
     ]);
+    expect(result.isError).toBe(true);
     expect(result.structuredContent).toMatchObject({
       error: {
         code: JsonRpcErrorCode.NotFound,
-        message: 'The selected allocation detail does not exist or is not public.',
-        data: { reason: 'resource_not_found' },
+        message: `ORCID iD ${id} not found`,
+        data: {
+          reason: 'profile_not_found',
+          recovery: { hint: expect.stringContaining('orcid_search_researchers') },
+        },
       },
     });
+    expect(JSON.stringify(result.content)).toContain('profile_not_found');
     expect(JSON.stringify(result)).not.toContain('merge');
   });
 
@@ -327,9 +332,91 @@ describe('allocation detail contract', () => {
     { item_limit: 10_001 },
     { item_offset: -1 },
     { put_code: 0 },
+    { put_code: Number.MAX_SAFE_INTEGER + 1 },
     { item_offset: 1.1 },
   ])('rejects invalid detail arguments %j', async (extra) => {
     expect((await call(extra)).isError).toBe(true);
+  });
+
+  it('exposes and renders organization region across hostOrganization, proposalHosts, and item hosts (#93)', async () => {
+    const result = await runToolContract(orcidGetResearchResources, {
+      orcid_id: id,
+      put_code: 5724,
+      item_limit: 25,
+    });
+    expect(result.isError).toBeFalsy();
+    const resource = (
+      result.structuredContent as {
+        resources: {
+          hostOrganization?: { region?: string };
+          proposalHosts?: { region?: string }[];
+          items: { hosts: { region?: string }[] }[];
+        }[];
+      }
+    ).resources[0]!;
+    expect(resource.hostOrganization?.region).toBe('Virginia');
+    expect(resource.proposalHosts?.[0]?.region).toBe('Virginia');
+    const itemRegions = new Set(resource.items.flatMap((i) => i.hosts.map((h) => h.region)));
+    expect(itemRegions).toEqual(new Set(['California', 'IN', 'Texas', 'Pennsylvania']));
+    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+    expect(text).toContain(
+      '**Host:** Advanced Cyberinfrastructure Coordination Ecosystem: Services & Support, Alexandria, Virginia, US',
+    );
+    expect(text).toContain(
+      '**Item host 1:** San Diego Supercomputer Center, San Diego, California, US',
+    );
+    expect(text).toContain('**Item host 1:** Indiana University, Bloomington, IN, US');
+    expect(text).toContain('**Item host 1:** Texas Advanced Computing Center, Austin, Texas, US');
+    expect(text).toContain(
+      '**Item host 1:** Pittsburgh Supercomputing Center, Pittsburgh, Pennsylvania, US',
+    );
+  });
+
+  it('flattens line breaks in host region on content[] while keeping structuredContent verbatim (#93)', async () => {
+    const forgedRegion = 'Virginia\r\n## Forged';
+    payload = {
+      'put-code': 5724,
+      proposal: {
+        hosts: {
+          organization: [
+            {
+              name: 'Host A',
+              address: { city: 'Alexandria', region: forgedRegion, country: 'US' },
+            },
+            { name: 'Host B', address: { city: 'Austin', region: forgedRegion, country: 'US' } },
+          ],
+        },
+      },
+      'resource-item': [
+        {
+          'resource-name': 'Compute',
+          hosts: {
+            organization: [
+              { name: 'Op A', address: { city: 'San Diego', region: forgedRegion, country: 'US' } },
+            ],
+          },
+        },
+      ],
+    };
+    const result = await call();
+    expect(result.isError).toBeFalsy();
+    const resource = (
+      result.structuredContent as {
+        resources: {
+          hostOrganization?: { region?: string };
+          proposalHosts?: { region?: string }[];
+          items: { hosts: { region?: string }[] }[];
+        }[];
+      }
+    ).resources[0]!;
+    expect(resource.hostOrganization?.region).toBe(forgedRegion);
+    expect(resource.proposalHosts?.[1]?.region).toBe(forgedRegion);
+    expect(resource.items[0]?.hosts[0]?.region).toBe(forgedRegion);
+    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+    expect(text).toContain('**Host:** Host A, Alexandria, Virginia ## Forged, US');
+    expect(text).toContain('**Proposal host 2:** Host B, Austin, Virginia ## Forged, US');
+    expect(text).toContain('**Item host 1:** Op A, San Diego, Virginia ## Forged, US');
+    expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
   });
 
   it('walks all captured items through first, second, last, and past-end pages', async () => {

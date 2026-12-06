@@ -1,7 +1,7 @@
 /**
  * @fileoverview Shared Solr/Lucene query-value preparation for ORCID search clauses.
  * Both query builders (search-researchers, resolve-researcher) interpolate structured
- * values (names, affiliations, DOIs, PMIDs, ROR IDs, grant numbers) into Solr field
+ * values (names, affiliations, DOIs, PMIDs, ROR IDs, ISSNs, grant numbers) into Solr field
  * clauses. Unescaped reserved characters break phrase scoping or produce a malformed
  * upstream request (ORCID 500), and an identifier in a form ORCID does not index matches
  * nothing: PMIDs are indexed bare, ROR IDs only as `https://ror.org/<lowercase>`, and a DOI
@@ -49,6 +49,12 @@ const IDENTIFIER_PREFIXES = {
   pmid: /^(?:(?:https?:\/\/)?(?:(?:www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/)|pmid:)/i,
 } as const;
 
+/**
+ * Leading URL or label prefixes stripped when normalizing a DOI to a canonical comparison key,
+ * including `www.doi.org/` which appears on some deposited ORCID work identifiers.
+ */
+const DOI_NORMALIZE_PREFIX = /^(?:(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\/|doi:)/i;
+
 /** Case-insensitive fixed prefixes expressed without flags for JSON Schema consumers. */
 function advertisedPrefix(pattern: RegExp): string {
   return pattern.source
@@ -56,15 +62,30 @@ function advertisedPrefix(pattern: RegExp): string {
     .replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
 }
 
+/** Flag-free body of a complete bare or prefixed DOI (shared by required and optional patterns). */
+const DOI_VALUE_BODY = `(?:${advertisedPrefix(IDENTIFIER_PREFIXES.doi)}\\s*)?10\\.[0-9]+/\\S+`;
+
+/** Required non-blank DOI input: a complete bare or prefixed DOI, with optional padding. */
+export const DOI_VALUE_PATTERN = new RegExp(`^\\s*${DOI_VALUE_BODY}\\s*$`);
+
 /** Optional DOI input: blank or a complete bare/prefixed DOI, preserving body case. */
-export const DOI_INPUT_PATTERN = new RegExp(
-  `^(?:\\s*|\\s*(?:${advertisedPrefix(IDENTIFIER_PREFIXES.doi)}\\s*)?10\\.[0-9]+/\\S+\\s*)$`,
-);
+export const DOI_INPUT_PATTERN = new RegExp(`^(?:\\s*|\\s*${DOI_VALUE_BODY}\\s*)$`);
 
 /** Optional PMID input, including the existing PubMed URL tail normalization. */
 export const PMID_INPUT_PATTERN = new RegExp(
   `^(?:\\s*|\\s*(?:${advertisedPrefix(IDENTIFIER_PREFIXES.pmid)}\\s*)?[0-9]+\\s*(?:/(?:[?#][\\s\\S]*|\\s*)|[?#][\\s\\S]*|$))$`,
 );
+
+/**
+ * Normalize a DOI to its bare lowercase comparison key: trim, strip one leading `doi:` or
+ * `http(s)://(dx.|www.)?doi.org/` prefix, trim any intervening space, and lowercase.
+ *
+ * @param raw - A raw DOI value from caller input or an ORCID work identifier.
+ * @returns The bare lowercase DOI, or `''` when nothing remains.
+ */
+export function normalizeDoi(raw: string): string {
+  return raw.trim().replace(DOI_NORMALIZE_PREFIX, '').trim().toLowerCase();
+}
 
 /**
  * Reduce a DOI or PMID to the bare identifier: trim, strip one leading URL, `doi:`, or
@@ -260,4 +281,59 @@ export function isValidRorId(value: string): boolean {
   let n = 0;
   for (const char of id.slice(1, 7)) n = n * 32 + CROCKFORD_BASE32.indexOf(char);
   return String(98 - ((n * 100) % 97)).padStart(2, '0') === id.slice(7);
+}
+
+/**
+ * Every caller form of an ISSN: an optional case-insensitive `issn:` prefix followed by
+ * `XXXX-XXXX` or `XXXXXXXX`, where the check digit may be `0`–`9`, `X`, or `x`. Carries no
+ * regex flags, because Zod drops flags from the emitted JSON Schema. Check digits are
+ * verified separately by {@link isValidIssn}.
+ */
+export const ISSN_PATTERN = /^(?:[iI][sS][sS][nN]:)?(?:[0-9]{4}-[0-9]{3}[0-9Xx]|[0-9]{7}[0-9Xx])$/;
+
+/**
+ * The `peer_review_issn` input grammar: blank/whitespace or an {@link ISSN_PATTERN} form
+ * with surrounding whitespace. Split into two branches (`\s*` vs `\s*<body>\s*`) so
+ * whitespace-only failures never trigger quadratic backtracking across adjacent `\s*` groups.
+ */
+export const ISSN_INPUT_PATTERN = new RegExp(
+  `^(?:\\s*|\\s*${ISSN_PATTERN.source.slice(1, -1)}\\s*)$`,
+);
+
+/** The optional `issn:` prefix a caller may wrap an ISSN in. */
+const ISSN_PREFIX = /^issn:/i;
+
+/** The canonical prefix ORCID's `peer-review-group-id` index holds for journal ISSNs. */
+const CANONICAL_ISSN_PREFIX = 'issn:';
+
+/**
+ * Reduce an accepted ISSN form to the canonical form ORCID indexes in `peer-review-group-id`:
+ * trim, strip any `issn:` prefix, insert the hyphen, uppercase any trailing `X`, and prefix
+ * lowercase `issn:`.
+ *
+ * @param value - An ISSN that matches {@link ISSN_PATTERN} after trimming.
+ * @returns The canonical `issn:XXXX-XXXX` identifier.
+ */
+export function normalizeIssn(value: string): string {
+  const bare = value.trim().replace(ISSN_PREFIX, '').replace('-', '').toUpperCase();
+  return `${CANONICAL_ISSN_PREFIX}${bare.slice(0, 4)}-${bare.slice(4)}`;
+}
+
+/**
+ * True when `value` is a well-shaped ISSN in any accepted caller form whose ISO 3297 check
+ * digit matches: weights 8..2 over the first seven digits, remainder `(11 - (sum mod 11)) mod 11`
+ * (`10` rendered as `'X'`).
+ *
+ * @param value - The raw `peer_review_issn` input.
+ */
+export function isValidIssn(value: string): boolean {
+  if (!ISSN_PATTERN.test(value.trim())) return false;
+  const digits = normalizeIssn(value).slice(CANONICAL_ISSN_PREFIX.length).replace('-', '');
+  let sum = 0;
+  for (let i = 0; i < 7; i++) {
+    sum += Number(digits[i]) * (8 - i);
+  }
+  const remainder = (11 - (sum % 11)) % 11;
+  const expected = remainder === 10 ? 'X' : String(remainder);
+  return digits[7] === expected;
 }

@@ -7,6 +7,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { deprecatedIdNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
+import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
@@ -29,10 +30,22 @@ const AFFILIATION_TYPES = [
   'all',
 ] as const;
 
+const ExternalIdSchema = z
+  .object({
+    type: z.string().describe('Identifier type (e.g. issn, uri, doi).'),
+    value: z.string().describe('Identifier value.'),
+    url: z.string().optional().describe('Resolver URL for this identifier, if available.'),
+    relationship: z
+      .string()
+      .optional()
+      .describe('Relationship to the affiliation (self or part-of).'),
+  })
+  .describe('External identifier for the affiliation.');
+
 export const orcidGetAffiliations = tool('orcid_get_affiliations', {
   title: 'Get ORCID Researcher Affiliations',
   description:
-    'Fetch affiliation records for an ORCID researcher. The `types` parameter controls which affiliation sections to return: employment, education, invited-positions, distinctions, memberships, qualifications, services, or all. Default is employment and education. Returns organization names, disambiguated organization identifiers (ROR/GRID/Ringgold), departments, roles, date ranges, and sources. Affiliations come from the researcher or from member organizations such as a university research information system; sources names who added each, and selfAsserted tells the two apart. Absence does not mean no affiliation.',
+    'Fetch affiliation records for an ORCID researcher. The `types` parameter controls which affiliation sections to return: employment, education, invited-positions, distinctions, memberships, qualifications, services, or all. Default is employment and education. Returns organization names, addresses (including region), disambiguated organization identifiers (ROR/GRID/Ringgold), departments, roles, date ranges, deposited external identifiers (such as journal ISSNs on editorial service entries), and sources. Affiliations come from the researcher or from member organizations such as a university research information system; sources names who added each, and selfAsserted tells the two apart. Absence does not mean no affiliation.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -71,6 +84,10 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
               .object({
                 name: z.string().optional().describe('Organization name.'),
                 city: z.string().optional().describe('City of the organization.'),
+                region: z
+                  .string()
+                  .optional()
+                  .describe('State, province, or region of the organization.'),
                 country: z.string().optional().describe('Country of the organization.'),
                 disambiguatedId: z
                   .string()
@@ -96,6 +113,11 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
               .optional()
               .describe('End date (YYYY, YYYY-MM, or YYYY-MM-DD). Absent if current.'),
             url: z.string().optional().describe('URL for the affiliation record, if provided.'),
+            externalIds: z
+              .array(ExternalIdSchema)
+              .describe(
+                'External identifiers deposited on this affiliation (e.g. journal ISSN on an editorial service entry). Empty when none was deposited.',
+              ),
             sources: z
               .array(SourceSchema)
               .describe(
@@ -205,6 +227,7 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
         const dateRange = a.startDate ? `${a.startDate} – ${a.endDate ?? 'present'}` : a.endDate;
         if (dateRange) lines.push(`  Dates: ${dateRange}`);
         if (a.organization?.city) lines.push(`  City: ${singleLine(a.organization.city)}`);
+        if (a.organization?.region) lines.push(`  Region: ${singleLine(a.organization.region)}`);
         if (a.organization?.country) lines.push(`  Country: ${a.organization.country}`);
         if (a.organization?.disambiguatedId) {
           lines.push(
@@ -212,6 +235,9 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
           );
         }
         if (a.url) lines.push(`  URL: ${singleLine(a.url)}`);
+        if (a.externalIds.length) {
+          lines.push(`  IDs: ${formatExternalIds(a.externalIds)}`);
+        }
         const sources = sourcesText(a.sources);
         if (sources) lines.push(`  Sources: ${sources}`);
         lines.push('');

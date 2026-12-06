@@ -34,20 +34,55 @@ afterAll(() => {
 toolContractSuite(orcidSearchResearchers, {
   success: [
     {
-      name: 'returns matches with pagination and enrichment',
+      name: 'returns matches with pagination, enrichment, and current/past institution split',
       input: { given_name: 'Jennifer', rows: 2 },
       expected: { rows: 2, start: 0 },
       assert: (result) => {
         const structured = result.structuredContent as {
-          results: { orcidId: string }[];
+          results: {
+            orcidId: string;
+            currentInstitutionNames?: string[];
+            pastInstitutionNames?: string[];
+          }[];
           numFound: number;
           effectiveQuery: string;
           truncated: boolean;
         };
-        expect(structured.results[0]?.orcidId).toBe(RESEARCHER_ID);
+        const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+        expect(structured.results[0]).toMatchObject({
+          orcidId: RESEARCHER_ID,
+          currentInstitutionNames: ['University of California, Berkeley'],
+          pastInstitutionNames: ['Harvard Medical School'],
+        });
+        expect(structured.results[1]).toMatchObject({
+          orcidId: '0000-0001-7777-2226',
+          currentInstitutionNames: [],
+          pastInstitutionNames: ['Broad Institute'],
+        });
+        expect(text).toContain(
+          '**Current Institutions:** University of California, Berkeley\n**Past Institutions:** Harvard Medical School',
+        );
+        expect(text).toContain(
+          '**Current Institutions:** none\n**Past Institutions:** Broad Institute',
+        );
         expect(structured.effectiveQuery).toBe('given-names:"Jennifer"');
         expect(structured.numFound).toBe(2);
         expect(structured.truncated).toBe(false);
+      },
+    },
+    {
+      name: 'compiles external_id and peer_review_issn filters through the production contract',
+      input: { external_id: 'K-7015-2017', peer_review_issn: '2050-084x', rows: 2 },
+      expected: { rows: 2, start: 0 },
+      assert: (result) => {
+        const structured = result.structuredContent as {
+          effectiveQuery: string;
+          numFound: number;
+        };
+        expect(structured.effectiveQuery).toBe(
+          'external-id-reference:"K\\-7015\\-2017" AND peer-review-group-id:"issn\\:2050\\-084X"',
+        );
+        expect(structured.numFound).toBe(2);
       },
     },
   ],

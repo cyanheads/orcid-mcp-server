@@ -5,7 +5,11 @@
 import { readFileSync } from 'node:fs';
 import { config } from '@cyanheads/mcp-ts-core/config';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { createInMemoryStorage, runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import {
+  createInMemoryStorage,
+  createMockContext,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidGetFunding } from '@/mcp-server/tools/definitions/get-funding.tool.js';
 import { initOrcidService } from '@/services/orcid/orcid-service.js';
@@ -96,26 +100,148 @@ describe('selected funding detail', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([404, 403])(
-    'maps selected %s to actionable funding errors on both surfaces',
-    async (status) => {
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async () => new Response('', { status })),
-      );
-      const result = await runToolContract(orcidGetFunding, { orcid_id: id, put_code: 1 });
+  it('maps selected 404 on a known iD to funding_not_found after probing /person (#97)', async () => {
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/person')) return Response.json({ name: null });
+      return new Response('', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await runToolContract(orcidGetFunding, { orcid_id: id, put_code: 1 });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.NotFound,
+        data: {
+          reason: 'funding_not_found',
+          recovery: { hint: expect.stringContaining('put_code') },
+        },
+      },
+    });
+    expect(text(result)).toContain('put_code');
+    expect(text(result)).not.toContain('profile_not_found');
+    expect(fetchMock.mock.calls.map(([u]) => String(u).split(`/${id}/`)[1])).toEqual([
+      'funding/1',
+      'person',
+    ]);
+  });
+
+  it('maps selected 403 to funding_inaccessible without probing /person (#97)', async () => {
+    const fetchMock = vi.fn(async (_url: unknown) => new Response('', { status: 403 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await runToolContract(orcidGetFunding, { orcid_id: id, put_code: 1 });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.Forbidden,
+        data: {
+          reason: 'funding_inaccessible',
+          recovery: { hint: expect.stringContaining('put_code') },
+        },
+      },
+    });
+    expect(text(result)).toContain('put_code');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/funding/1');
+  });
+
+  it('maps selected 404 on an unknown iD to profile_not_found via /person 404 (#97)', async () => {
+    const unknownId = '0009-0009-9999-9996';
+    const fetchMock = vi.fn(async (_url: unknown) => new Response('', { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await runToolContract(orcidGetFunding, { orcid_id: unknownId, put_code: 12345 });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.NotFound,
+        message: `ORCID iD ${unknownId} not found`,
+        data: {
+          reason: 'profile_not_found',
+          recovery: { hint: expect.stringContaining('orcid_search_researchers') },
+        },
+      },
+    });
+    expect(text(result)).toContain('profile_not_found');
+    expect(fetchMock.mock.calls.map(([u]) => String(u).split(`/${unknownId}/`)[1])).toEqual([
+      'funding/12345',
+      'person',
+    ]);
+  });
+
+  it('maps a deprecated iD with an absent funding put_code to funding_not_found (#97)', async () => {
+    const deprecatedId = '0000-0002-7759-8499';
+    const primaryId = '0000-0001-8143-9338';
+    const fetchMock = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).endsWith('/person')) {
+        const res = Response.json({ name: null });
+        Object.defineProperties(res, {
+          redirected: { value: true },
+          url: { value: `https://pub.orcid.org/v3.0/${primaryId}/person` },
+        });
+        return res;
+      }
+      return new Response('', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await runToolContract(orcidGetFunding, {
+      orcid_id: deprecatedId,
+      put_code: 12345,
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.NotFound,
+        data: { reason: 'funding_not_found' },
+      },
+    });
+    expect(text(result)).not.toContain('profile_not_found');
+  });
+
+  it.each([
+    ['a non-transient HTTP error', () => new Response('', { status: 400 })],
+    ['an incompatible body', () => Response.json([])],
+  ])(
+    'keeps funding_not_found with an unconfirmed-existence disclosure when /person fails with %s (#97)',
+    async (_label, respond) => {
+      const fetchMock = vi.fn(async (url: string | URL | Request) => {
+        if (String(url).endsWith('/person')) return respond();
+        return new Response('', { status: 404 });
+      });
+      vi.stubGlobal('fetch', fetchMock);
+      const result = await runToolContract(orcidGetFunding, { orcid_id: id, put_code: 42 });
+      const message = `Funding deposit 42 was not found. Whether ORCID iD ${id} exists could not be confirmed, so this not-found answer is unconfirmed; call again before relying on this answer.`;
+      expect(result.isError).toBe(true);
       expect(result.structuredContent).toMatchObject({
         error: {
+          code: JsonRpcErrorCode.NotFound,
+          message,
           data: {
-            reason: status === 404 ? 'funding_not_found' : 'funding_inaccessible',
+            reason: 'funding_not_found',
             recovery: { hint: expect.stringContaining('put_code') },
           },
         },
       });
-      expect(text(result)).toContain('put_code');
-      expect(text(result)).not.toContain('profile_not_found');
+      expect(text(result)).toContain(message);
+      expect(text(result)).not.toContain('merge');
     },
   );
+
+  it('rethrows caller cancellation that lands during the funding /person probe (#97)', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (String(url).endsWith('/person')) {
+        controller.abort();
+        init?.signal?.throwIfAborted();
+        return Response.json({ name: null });
+      }
+      return new Response('', { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const ctx = createMockContext({ errors: orcidGetFunding.errors, signal: controller.signal });
+    const input = orcidGetFunding.input.parse({ orcid_id: id, put_code: 42 });
+    await expect(orcidGetFunding.handler(input, ctx)).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
 
   it('returns a 5,000-code-point description whole, CRLF included, on both surfaces', async () => {
     // ORCID's schema caps short-description at 5,000 characters; four-byte code points and
@@ -141,6 +267,7 @@ describe('selected funding detail', () => {
       amount: { value: '0.0000000000000000001', currency: 'USD' },
       contributors: [],
       grantNumbers: [],
+      externalIds: [],
       sources: [],
     });
     expect(text(result)).toContain(`**Description (JSON string):** ${JSON.stringify(description)}`);
@@ -417,5 +544,53 @@ describe('selected funding detail: contributors and funding subtype (#86)', () =
     expect(text).toContain('- Anabela Pereira — lead\n');
     expect(text).toContain('**Funding subtype:** BRIDGE Grant Program\n');
     expect(text).not.toMatch(/^(Pereira|Grant|Program)/m);
+  });
+
+  it('returns externalIds (grant DOIs, URLs, relationships) and funder region on both surfaces, flattening line breaks (#90, #93)', async () => {
+    const forgedRegion = 'GA\r\n## Forged';
+    const forgedType = 'doi\r\n## Forged';
+    const forgedValue = '10.53354/pc.gr.153695\r\n## Forged';
+    const forgedUrl = 'https://doi.org/10.53354/pc.gr.153695\r\n## Forged';
+    const forgedRel = 'self\r\n## Forged';
+    const { record, text } = await select('0000-0002-5567-3347', 1901341, {
+      'put-code': 1901341,
+      title: { title: { value: 'ACS Grant' } },
+      organization: {
+        name: 'American Cancer Society',
+        address: { city: 'Atlanta', region: forgedRegion, country: 'US' },
+      },
+      'external-ids': {
+        'external-id': [
+          {
+            'external-id-type': 'grant_number',
+            'external-id-value': 'RSG-22-070-01-TBE',
+            'external-id-url': null,
+            'external-id-relationship': 'self',
+          },
+          {
+            'external-id-type': forgedType,
+            'external-id-value': forgedValue,
+            'external-id-url': { value: forgedUrl },
+            'external-id-relationship': forgedRel,
+          },
+        ],
+      },
+    });
+    expect(record?.funder).toEqual({
+      name: 'American Cancer Society',
+      city: 'Atlanta',
+      region: forgedRegion,
+      country: 'US',
+    });
+    expect(record?.grantNumbers).toEqual(['RSG-22-070-01-TBE']);
+    expect(record?.externalIds).toEqual([
+      { type: 'grant_number', value: 'RSG-22-070-01-TBE', relationship: 'self' },
+      { type: forgedType, value: forgedValue, url: forgedUrl, relationship: forgedRel },
+    ]);
+    expect(text).toContain('**Funder Region:** GA ## Forged\n');
+    expect(text).toContain(
+      '**IDs:** grant_number:RSG-22-070-01-TBE [self], doi ## Forged:10.53354/pc.gr.153695 ## Forged (https://doi.org/10.53354/pc.gr.153695 ## Forged) [self ## Forged]\n',
+    );
+    expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
   });
 });

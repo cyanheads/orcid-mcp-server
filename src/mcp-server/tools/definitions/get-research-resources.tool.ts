@@ -11,13 +11,13 @@ import {
   deprecatedIdNotice,
   mergeCheckFailedNotice,
 } from '@/mcp-server/tools/deprecated-id-notice.js';
+import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
 import { orcidIdSchema } from '@/services/orcid/orcid-id.js';
 import { getOrcidService, normalizeOrcidId } from '@/services/orcid/orcid-service.js';
 import type {
-  ExternalIdentifier,
   Organization,
   ResearchResource,
   ResearchResourceItem,
@@ -36,6 +36,7 @@ const OrgSchema = z
   .object({
     name: z.string().optional().describe('Organization name.'),
     city: z.string().optional().describe('City of the organization.'),
+    region: z.string().optional().describe('State, province, or region of the organization.'),
     country: z.string().optional().describe('Country code of the organization.'),
     disambiguatedId: z
       .string()
@@ -65,6 +66,7 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
       .number()
       .int()
       .positive()
+      .safe()
       .optional()
       .describe('Proposal put-code from summary mode; selects the full allocation detail.'),
     item_offset: z
@@ -208,6 +210,8 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
       throw ctx.fail('detail_required');
     }
     const requestedId = normalizeOrcidId(input.orcid_id);
+    const profileNotFound = () =>
+      ctx.fail('profile_not_found', `ORCID iD ${requestedId} not found`);
     if (input.put_code !== undefined) {
       const putCode = input.put_code;
       const fetchDetail = async (orcidId: string) => {
@@ -218,13 +222,14 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
           throw error;
         }
       };
-      // ORCID answers allocation detail for a deprecated iD with 404 instead of redirecting it.
-      // On a 404, /person (which does redirect) names the primary iD; a differing one gets the
-      // request again. A /person 404 (the iD itself is unknown) leaves the answer at
-      // resource_not_found; a check that could not run keeps that answer and says so.
+      // ORCID answers allocation detail for a deprecated iD with 404 instead of redirecting it,
+      // and answers an unknown iD with the same 404. On a 404, /person separates the cases:
+      // 404 means the iD itself is unknown (profile_not_found), a redirect names the primary
+      // iD to re-fetch, and a check that could not run keeps resource_not_found and says so.
       let record = await fetchDetail(input.orcid_id);
       if (!record) {
         const check = await checkMerge(service, requestedId, ctx);
+        if (check.status === 'not_found') throw profileNotFound();
         if (check.status === 'failed')
           throw ctx.fail(
             'resource_not_found',
@@ -267,8 +272,6 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
       };
     }
 
-    const profileNotFound = () =>
-      ctx.fail('profile_not_found', `ORCID iD ${requestedId} not found`);
     const fetchSummary = async (orcidId: string) => {
       try {
         return await service.getResearchResources(orcidId, ctx);
@@ -368,6 +371,7 @@ function renderResources(result: ResourceResult): { type: 'text'; text: string }
       const parts: string[] = [];
       if (org.name) parts.push(singleLine(org.name));
       if (org.city) parts.push(singleLine(org.city));
+      if (org.region) parts.push(singleLine(org.region));
       if (org.country) parts.push(org.country);
       if (parts.length) lines.push(`**Host:** ${parts.join(', ')}`);
       if (org.disambiguatedId) {
@@ -382,12 +386,7 @@ function renderResources(result: ResourceResult): { type: 'text'; text: string }
     }
     if (r.url) lines.push(`**URL:** ${singleLine(r.url)}`);
     if (r.externalIds.length) {
-      const idParts = r.externalIds.map((id) => {
-        const rel = id.relationship ? ` [${id.relationship}]` : '';
-        const urlPart = id.url ? ` (${singleLine(id.url)})` : '';
-        return `${id.type}:${singleLine(id.value)}${urlPart}${rel}`;
-      });
-      lines.push(`**IDs:** ${idParts.join(', ')}`);
+      lines.push(`**IDs:** ${formatExternalIds(r.externalIds)}`);
     }
     const sources = sourcesText(r.sources);
     if (sources) lines.push(`**Sources:** ${sources}`);
@@ -416,7 +415,7 @@ function renderResources(result: ResourceResult): { type: 'text'; text: string }
           lines.push(...renderOrganization(org, `Item host ${index + 1}`));
         });
         if (item.externalIds.length)
-          lines.push(`**Item IDs:** ${renderIdentifiers(item.externalIds)}`);
+          lines.push(`**Item IDs:** ${formatExternalIds(item.externalIds)}`);
         if (item.url) lines.push(`**Item URL:** ${singleLine(item.url)}`);
       }
     }
@@ -428,7 +427,7 @@ function renderResources(result: ResourceResult): { type: 'text'; text: string }
 
 /** Render every known organization field; an empty organization stays explicitly unknown. */
 function renderOrganization(org: Organization, label: string): string[] {
-  const parts = [org.name, org.city, org.country]
+  const parts = [org.name, org.city, org.region, org.country]
     .filter((value) => value !== undefined)
     .map(singleLine);
   const lines = [`**${label}:** ${parts.length ? parts.join(', ') : '(not recorded)'}`];
@@ -436,14 +435,4 @@ function renderOrganization(org: Organization, label: string): string[] {
   if (org.disambiguationSource)
     lines.push(`**${label} ID source:** ${singleLine(org.disambiguationSource)}`);
   return lines;
-}
-
-/** Render complete deposited identifiers without allowing values to introduce new lines. */
-function renderIdentifiers(ids: ExternalIdentifier[]): string {
-  return ids
-    .map(
-      (id) =>
-        `${singleLine(id.type)}:${singleLine(id.value)}${id.url ? ` (${singleLine(id.url)})` : ''}${id.relationship ? ` [${singleLine(id.relationship)}]` : ''}`,
-    )
-    .join(', ');
 }

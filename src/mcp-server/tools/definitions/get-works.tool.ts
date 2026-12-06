@@ -11,6 +11,7 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { deprecatedIdNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
+import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { clampNotice, joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
@@ -20,6 +21,7 @@ import {
   normalizeOrcidId,
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
+import { DOI_VALUE_PATTERN, normalizeDoi } from '@/services/orcid/solr-query.js';
 import type { Work } from '@/services/orcid/types.js';
 
 /** Most works one page returns; a larger `limit` is clamped to it with a notice. */
@@ -94,6 +96,10 @@ const WORK_TYPES = [
 /** The filters a call applied, as echoed back; absent keys were not set. */
 const AppliedFiltersSchema = z
   .object({
+    dois: z
+      .array(z.string().describe('Normalized bare lowercase DOI.'))
+      .optional()
+      .describe('DOIs kept (dois), normalized to bare lowercase in first-occurrence order.'),
     workTypes: z.array(z.string()).optional().describe('Work types kept (work_types).'),
     yearFrom: z.number().optional().describe('Earliest publication year kept (year_from).'),
     yearTo: z.number().optional().describe('Latest publication year kept (year_to).'),
@@ -105,12 +111,25 @@ type AppliedFilters = z.infer<typeof AppliedFiltersSchema>;
 /** The filters in one line, named by their input keys, for the echo and the no-match notice. */
 function filtersText(f: AppliedFilters): string {
   return [
+    f.dois && `dois: ${f.dois.map(singleLine).join(', ')}`,
     f.workTypes && `work_types: ${f.workTypes.join(', ')}`,
     f.yearFrom !== undefined && `year_from: ${f.yearFrom}`,
     f.yearTo !== undefined && `year_to: ${f.yearTo}`,
   ]
     .filter(Boolean)
     .join('; ');
+}
+
+/** Normalized bare lowercase DOI keys for one work, falling back to `externalIds` when absent. */
+function workDoiKeys(work: Work): string[] {
+  if (work.normalizedDois !== undefined) return work.normalizedDois;
+  const keys: string[] = [];
+  for (const id of work.externalIds) {
+    if (id.type !== 'doi') continue;
+    const key = normalizeDoi(id.value);
+    if (key) keys.push(key);
+  }
+  return keys;
 }
 
 /** Publication year from the leading four digits of `publicationDate`; undefined when undated. */
@@ -172,12 +191,7 @@ function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
   if (w.journalTitle) lines.push(`**Journal:** ${singleLine(w.journalTitle)}`);
   if (w.url) lines.push(`**URL:** ${singleLine(w.url)}`);
   if (w.externalIds?.length) {
-    const idParts = w.externalIds.map((id) => {
-      const rel = id.relationship ? ` [${id.relationship}]` : '';
-      const urlPart = id.url ? ` (${singleLine(id.url)})` : '';
-      return `${id.type}:${singleLine(id.value)}${urlPart}${rel}`;
-    });
-    lines.push(`**IDs:** ${idParts.join(', ')}`);
+    lines.push(`**IDs:** ${formatExternalIds(w.externalIds)}`);
   }
   const sources = sourcesText(w.sources);
   if (sources) lines.push(`**Sources:** ${sources}`);
@@ -188,12 +202,29 @@ function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
 export const orcidGetWorks = tool('orcid_get_works', {
   title: 'Get ORCID Researcher Works',
   description:
-    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles, types, publication dates, journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs). Narrow the list with work_types and year_from/year_to; the filters run over the whole record before paging, so matchedCount counts every match and workCount the whole record. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
+    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles, types, publication dates, journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs). Narrow the list with dois, work_types, and year_from/year_to; the filters run over the whole record before paging, so matchedCount counts every match and workCount the whole record. Requested DOIs absent from every work on the record are reported in unmatchedDois regardless of work_types or year bounds. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z
     .object({
       orcid_id: orcidIdSchema,
+      dois: z
+        .array(
+          z
+            .string()
+            .regex(
+              DOI_VALUE_PATTERN,
+              'Each DOI must be a complete bare DOI (10.1126/science.1225829), optionally prefixed by doi: or a doi.org URL.',
+            )
+            .describe(
+              'Complete DOI, bare (10.1126/science.1225829) or as a https://doi.org/, https://dx.doi.org/, or doi: form.',
+            ),
+        )
+        .max(100, 'Filter by at most 100 DOIs per call.')
+        .optional()
+        .describe(
+          "Keep only works holding at least one of these DOIs (at most 100), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds. Accepts bare, doi:, or doi.org/dx.doi.org URL forms; duplicates differing only by case or prefix deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.",
+        ),
       work_types: z
         .array(z.enum(WORK_TYPES).describe("A work type in ORCID's vocabulary."))
         .optional()
@@ -257,7 +288,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
     matchedCount: z
       .number()
       .describe(
-        'Works matching work_types and the year range, before offset and limit; equals workCount when no filter is set.',
+        'Works matching dois, work_types, and the year range, before offset and limit; equals workCount when no filter is set.',
       ),
     returnedCount: z.number().describe('Number of works returned in this response.'),
     offset: z
@@ -277,12 +308,18 @@ export const orcidGetWorks = tool('orcid_get_works', {
       .describe('Matching works in ORCID order, sliced to the requested offset and limit.'),
   }),
 
-  // Agent-facing context: notices and the filter echo reach structuredContent and content[]
-  // without occupying the domain return.
+  // Agent-facing context: notices, unmatched DOIs, and the filter echo reach structuredContent
+  // and content[] without occupying the domain return.
   enrichment: {
     appliedFilters: AppliedFiltersSchema.optional().describe(
       'The filters applied before paging, present only when one is set.',
     ),
+    unmatchedDois: z
+      .array(z.string().describe('Normalized bare lowercase DOI absent from the record.'))
+      .optional()
+      .describe(
+        'Requested DOIs (normalized bare lowercase, in request order) that no work on the record holds, evaluated record-wide regardless of work_types or year_from/year_to. Omitted when empty or when dois is unset or empty.',
+      ),
     notice: z
       .string()
       .optional()
@@ -294,6 +331,9 @@ export const orcidGetWorks = tool('orcid_get_works', {
   enrichmentTrailer: {
     // Rendered only when the handler set the field.
     appliedFilters: { render: (filters: AppliedFilters) => `**Filters:** ${filtersText(filters)}` },
+    unmatchedDois: {
+      render: (dois: string[]) => `**Unmatched DOIs:** ${dois.map(singleLine).join(', ')}`,
+    },
   },
 
   errors: [
@@ -310,6 +350,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
     const service = getOrcidService();
     ctx.log.info('orcid_get_works', {
       orcidId: input.orcid_id,
+      dois: input.dois,
       workTypes: input.work_types,
       yearFrom: input.year_from,
       yearTo: input.year_to,
@@ -333,21 +374,39 @@ export const orcidGetWorks = tool('orcid_get_works', {
     const workCount = allWorks.length;
     const limit = Math.min(input.limit, MAX_LIMIT);
 
-    // An empty work_types list from a form client means no type filter.
+    // An empty dois or work_types list from a form client means no filter.
+    const requestedDois = input.dois?.length
+      ? [...new Set(input.dois.map(normalizeDoi))]
+      : undefined;
+    const doiSet = requestedDois ? new Set(requestedDois) : undefined;
     const types = input.work_types?.length ? new Set<string>(input.work_types) : undefined;
     const yearFiltered = input.year_from !== undefined || input.year_to !== undefined;
     const filters: AppliedFilters = {
+      ...(requestedDois && { dois: requestedDois }),
       ...(types && { workTypes: [...types] }),
       ...(input.year_from !== undefined && { yearFrom: input.year_from }),
       ...(input.year_to !== undefined && { yearTo: input.year_to }),
     };
     // Filter the whole record before the slice, so offset, nextOffset, and truncated run over
-    // the matches. Undated works a year bound drops are counted only among those the type
-    // filter keeps.
+    // the matches. Record-wide DOI hits are tracked before work_types and year bounds so
+    // unmatchedDois reports only DOIs absent from every work on the record, while undated
+    // works a year bound drops are counted only among works kept by both dois and work_types.
+    const recordMatchedDois = new Set<string>();
     let undated = 0;
     const matched =
-      types || yearFiltered
+      doiSet || types || yearFiltered
         ? allWorks.filter((w) => {
+            let matchesDoi = true;
+            if (doiSet) {
+              matchesDoi = false;
+              for (const key of workDoiKeys(w)) {
+                if (doiSet.has(key)) {
+                  recordMatchedDois.add(key);
+                  matchesDoi = true;
+                }
+              }
+            }
+            if (!matchesDoi) return false;
             if (types && !types.has(w.workType ?? '')) return false;
             if (!yearFiltered) return true;
             const year = publicationYear(w);
@@ -361,10 +420,11 @@ export const orcidGetWorks = tool('orcid_get_works', {
             );
           })
         : allWorks;
+    const unmatchedDois = requestedDois?.filter((doi) => !recordMatchedDois.has(doi));
     const matchedCount = matched.length;
 
     const works = matched.slice(input.offset, input.offset + limit).map((w) => {
-      const { externalIds, ...rest } = w;
+      const { externalIds, normalizedDois: _normalizedDois, ...rest } = w;
       return input.include_external_ids ? { ...rest, externalIds } : rest;
     });
     const returnedCount = works.length;
@@ -396,6 +456,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
     });
 
     if (Object.keys(filters).length > 0) ctx.enrich({ appliedFilters: filters });
+    if (unmatchedDois?.length) ctx.enrich({ unmatchedDois });
     if (notice) ctx.enrich.notice(notice);
 
     return {

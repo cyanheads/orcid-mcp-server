@@ -12,8 +12,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 
 const mockExpandedSearch = vi.fn();
+const mockCsvSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
-  getOrcidService: () => ({ expandedSearch: mockExpandedSearch }),
+  getOrcidService: () => ({ expandedSearch: mockExpandedSearch, csvSearch: mockCsvSearch }),
   normalizeOrcidId: (id: string) => id.replace(/^https?:\/\/orcid\.org\//, '').trim(),
 }));
 
@@ -21,6 +22,8 @@ vi.mock('@/services/orcid/orcid-service.js', () => ({
 beforeEach(() => {
   mockExpandedSearch.mockReset();
   mockExpandedSearch.mockRejectedValue(new Error('unmocked fetch'));
+  mockCsvSearch.mockReset();
+  mockCsvSearch.mockRejectedValue(new Error('unmocked csvSearch'));
 });
 
 /** Run the handler for `raw` input against an empty upstream and return the compiled query. */
@@ -144,6 +147,9 @@ describe('orcidSearchResearchers — Solr clause building', () => {
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
     const input = orcidSearchResearchers.input.parse({
       query: 'email:*berkeley.edu',
+      peer_review_issn: '1476-4687',
+      external_id: 'K-7015-2017',
+      grant_number: 'R01GM123456',
       pmid: '22745249',
       doi: '10.1126/science.1225829',
       ror_id: 'https://ror.org/01an7q238',
@@ -156,7 +162,7 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(callParams.q).toBe(
-      `given-names:"Jennifer" AND family-name:"Doudna" AND affiliation-org-name:"UC Berkeley" AND keyword:"CRISPR" AND ror-org-id:"https\\:\\/\\/ror.org\\/01an7q238" AND ${SCIENCE_DOI} AND pmid-self:"22745249" AND (email:*berkeley.edu)`,
+      `given-names:"Jennifer" AND family-name:"Doudna" AND affiliation-org-name:"UC Berkeley" AND keyword:"CRISPR" AND ror-org-id:"https\\:\\/\\/ror.org\\/01an7q238" AND ${SCIENCE_DOI} AND pmid-self:"22745249" AND grant-numbers:"R01GM123456" AND external-id-reference:"K\\-7015\\-2017" AND peer-review-group-id:"issn\\:1476\\-4687" AND (email:*berkeley.edu)`,
     );
   });
 
@@ -483,7 +489,7 @@ describe('orcidSearchResearchers — ror_id forms (#55)', () => {
 
   it('still rejects a blank ror_id supplied alone with the non-blank-field message', () => {
     expect(issueMessages({ ror_id: '' })).toEqual([
-      'Provide at least one non-blank search field: given_name, family_name, affiliation, keyword, ror_id, doi, pmid, grant_number, or query.',
+      'Provide at least one non-blank search field: given_name, family_name, affiliation, keyword, ror_id, doi, pmid, grant_number, external_id, peer_review_issn, or query.',
     ]);
   });
 
@@ -620,6 +626,12 @@ describe('orcidSearchResearchers — initials-only given_name (#53)', () => {
         },
       ],
     });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        ['0000-0001-9161-999X', { currentInstitutionNames: [], pastInstitutionNames: [] }],
+        ['0000-0003-0697-2030', { currentInstitutionNames: [], pastInstitutionNames: [] }],
+      ]),
+    );
 
     const result = await runToolContract(orcidSearchResearchers, {
       given_name: 'J.',
@@ -774,5 +786,187 @@ describe('orcidSearchResearchers — query_failed contract (#31)', () => {
     );
 
     expect(err).toBe(upstream);
+  });
+
+  it('rethrows caller cancellation (AbortError) from expandedSearch untouched instead of wrapping as query_failed', async () => {
+    const controller = new AbortController();
+    const abortError = new DOMException('The operation was aborted.', 'AbortError');
+    mockExpandedSearch.mockImplementationOnce(async () => {
+      controller.abort(abortError);
+      throw abortError;
+    });
+
+    const ctx = createMockContext({
+      errors: orcidSearchResearchers.errors,
+      signal: controller.signal,
+    });
+    const input = orcidSearchResearchers.input.parse({ family_name: 'Doudna' });
+    const err = await Promise.resolve(orcidSearchResearchers.handler(input, ctx)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBe(abortError);
+    expect(err).not.toBeInstanceOf(McpError);
+    expect((err as Error).name).toBe('AbortError');
+  });
+
+  it('rethrows caller cancellation (AbortError) from csvSearch untouched instead of degrading', async () => {
+    const controller = new AbortController();
+    const abortError = new DOMException('The operation was aborted.', 'AbortError');
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 1,
+      results: [
+        {
+          orcidId: '0000-0002-1825-0097',
+          givenNames: 'Josiah',
+          familyNames: 'Carberry',
+          otherNames: [],
+          emails: [],
+          institutionNames: ['Brown University'],
+        },
+      ],
+    });
+    mockCsvSearch.mockImplementationOnce(async () => {
+      controller.abort(abortError);
+      throw abortError;
+    });
+
+    const ctx = createMockContext({
+      errors: orcidSearchResearchers.errors,
+      signal: controller.signal,
+    });
+    const input = orcidSearchResearchers.input.parse({ family_name: 'Carberry' });
+    const err = await Promise.resolve(orcidSearchResearchers.handler(input, ctx)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBe(abortError);
+    expect(err).not.toBeInstanceOf(McpError);
+    expect((err as Error).name).toBe('AbortError');
+  });
+});
+
+describe('orcidSearchResearchers — external_id filter (#92)', () => {
+  it('compiles a numeric Scopus Author ID to a phrase-quoted external-id-reference clause', async () => {
+    expect(await compiledQuery({ external_id: '56573181000' })).toBe(
+      'external-id-reference:"56573181000"',
+    );
+  });
+
+  it('trims and escapes hyphens in a ResearcherID inside phrase quotes', async () => {
+    expect(await compiledQuery({ external_id: ' K-7015-2017 ' })).toBe(
+      'external-id-reference:"K\\-7015\\-2017"',
+    );
+  });
+
+  it('escapes Lucene reserved characters inside the external-id-reference phrase', async () => {
+    expect(await compiledQuery({ external_id: 'ID" OR *:* (x)' })).toBe(
+      'external-id-reference:"ID\\" OR \\*\\:\\* \\(x\\)"',
+    );
+  });
+
+  it('compiles after grant_number and ahead of peer_review_issn and raw query', async () => {
+    expect(
+      await compiledQuery({
+        query: 'email:*berkeley.edu',
+        peer_review_issn: '1476-4687',
+        external_id: '56573181000',
+        grant_number: 'R01GM123456',
+      }),
+    ).toBe(
+      'grant-numbers:"R01GM123456" AND external-id-reference:"56573181000" AND peer-review-group-id:"issn\\:1476\\-4687" AND (email:*berkeley.edu)',
+    );
+  });
+
+  it.each(['', '   '])('ignores blank external_id %j beside another field', async (externalId) => {
+    expect(await compiledQuery({ external_id: externalId, family_name: 'Doudna' })).toBe(
+      'family-name:"Doudna"',
+    );
+  });
+
+  it('rejects a blank external_id supplied alone', () => {
+    const parsed = orcidSearchResearchers.input.safeParse({ external_id: '  ' });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues[0]?.message).toContain('external_id');
+  });
+});
+
+describe('orcidSearchResearchers — peer_review_issn filter (#99)', () => {
+  function issueMessages(raw: Record<string, unknown>): string[] {
+    const result = orcidSearchResearchers.input.safeParse(raw);
+    return result.success ? [] : result.error.issues.map((issue) => issue.message);
+  }
+
+  it.each([
+    ['1476-4687', 'peer-review-group-id:"issn\\:1476\\-4687"'],
+    ['14764687', 'peer-review-group-id:"issn\\:1476\\-4687"'],
+    ['ISSN:1476-4687', 'peer-review-group-id:"issn\\:1476\\-4687"'],
+    ['issn:14764687', 'peer-review-group-id:"issn\\:1476\\-4687"'],
+    [' 2050-084x ', 'peer-review-group-id:"issn\\:2050\\-084X"'],
+    ['ISSN:2050084x', 'peer-review-group-id:"issn\\:2050\\-084X"'],
+  ])('compiles %j to %s', async (issn, expected) => {
+    expect(await compiledQuery({ peer_review_issn: issn })).toBe(expected);
+  });
+
+  it('rejects a shape-valid ISSN with a wrong check digit with only the check-digit error', async () => {
+    expect(issueMessages({ peer_review_issn: '1476-4688' })).toEqual([
+      'The ISSN is invalid — its ISO 3297 check digit does not match. Verify the ISSN and try again.',
+    ]);
+    const result = await runToolContract(orcidSearchResearchers, { peer_review_issn: '1476-4688' });
+    expect(result.isError).toBe(true);
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+  });
+
+  it.each(['Nature', 'issn:', '1476-468', '1476 4687', 'issn:1476-4687 OR *:*'])(
+    'rejects bad shape %j with only the shape error',
+    (issn) => {
+      expect(issueMessages({ peer_review_issn: issn })).toEqual([
+        'Must be an ISSN: 1476-4687, 14764687, or issn:1476-4687.',
+      ]);
+    },
+  );
+
+  it.each(['', '   '])(
+    'treats blank peer_review_issn %j beside another field as unset',
+    async (issn) => {
+      expect(await compiledQuery({ peer_review_issn: issn, family_name: 'Doudna' })).toBe(
+        'family-name:"Doudna"',
+      );
+    },
+  );
+
+  it('rejects a blank peer_review_issn supplied alone with the non-blank-field message', () => {
+    expect(issueMessages({ peer_review_issn: '' })).toEqual([
+      'Provide at least one non-blank search field: given_name, family_name, affiliation, keyword, ror_id, doi, pmid, grant_number, external_id, peer_review_issn, or query.',
+    ]);
+  });
+
+  it('advertises a flag-free peer_review_issn JSON Schema pattern matching every server-accepted value', () => {
+    const inputSchema = z.toJSONSchema(orcidSearchResearchers.input) as unknown as {
+      properties: { peer_review_issn: { type: string; pattern: string; anyOf?: unknown } };
+    };
+    const { peer_review_issn: advertised } = inputSchema.properties;
+    expect(advertised.type).toBe('string');
+    expect(advertised.anyOf).toBeUndefined();
+    const pattern = new RegExp(advertised.pattern);
+
+    for (const value of ['', '   ', ' 2050-084x ', '1476-4687', '14764687', 'ISSN:1476-4687']) {
+      expect(pattern.test(value), value).toBe(true);
+      expect(
+        orcidSearchResearchers.input.safeParse({ peer_review_issn: value, family_name: 'Doudna' })
+          .success,
+      ).toBe(true);
+    }
+    for (const value of ['Nature', 'issn:', '1476-468', '1476 4687', 'issn:1476-4687 OR *:*']) {
+      expect(pattern.test(value), value).toBe(false);
+    }
+  });
+
+  it('documents separate print/electronic ISSN filters and the OR raw-query workaround', () => {
+    const description = orcidSearchResearchers.input.shape.peer_review_issn.description ?? '';
+    expect(description).toMatch(/print and electronic/i);
+    expect(description).toContain(
+      'peer-review-group-id:"issn:0028-0836" OR peer-review-group-id:"issn:1476-4687"',
+    );
   });
 });
