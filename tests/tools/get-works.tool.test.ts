@@ -954,6 +954,31 @@ describe('orcidGetWorks', () => {
       expect(text).toContain('**Unmatched DOIs:** 10.9999/missing-a, 10.9999/missing-b');
     });
 
+    it('matches DOIs via the externalIds fallback when normalizedDois is absent on a work', async () => {
+      const worksWithoutNormalized = [
+        {
+          putCode: 201,
+          title: 'Fallback DOI normalization',
+          workType: 'journal-article',
+          externalIds: [
+            { type: 'pmid', value: '12345678' },
+            { type: 'doi', value: 'https://www.doi.org/10.5555/FALLBACK.1', relationship: 'self' },
+            { type: 'doi', value: 'doi:10.5555/FALLBACK.2', relationship: 'part-of' },
+          ],
+          sources: [],
+        },
+      ];
+
+      const { structured } = await callWorks(
+        { dois: ['10.5555/fallback.1', '10.5555/missing'] },
+        worksWithoutNormalized,
+      );
+
+      expect(structured.matchedCount).toBe(1);
+      expect(structured.works.map((w) => w.putCode)).toEqual([201]);
+      expect(structured.unmatchedDois).toEqual(['10.5555/missing']);
+    });
+
     it('matches DOIs before include_external_ids: false strips externalIds', async () => {
       const { structured } = await callWorks({
         dois: ['https://doi.org/10.1074/JBC.REV120.007034'],

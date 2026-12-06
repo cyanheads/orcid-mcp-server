@@ -1150,6 +1150,7 @@ describe('OrcidService — csvSearch (#95)', () => {
       expect(err).toBeInstanceOf(McpError);
       expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
       const wire = JSON.stringify([err.message, err.data]);
+      expect(wire).not.toContain('Rate limited');
       expect(wire).not.toContain('Tomcat');
       expect(wire).not.toContain('pub.orcid.org');
     }
