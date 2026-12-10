@@ -46,6 +46,39 @@ describe('orcidSearchResearchers', () => {
     vi.clearAllMocks();
   });
 
+  it.each([
+    ['J.-L.', 'given-names:J* AND given-names:L*'],
+    ['J.‑L.', 'given-names:J* AND given-names:L*'],
+    ['Jean-Laurent', String.raw`given-names:"Jean\-Laurent"`],
+  ])('searches for given name %j (#100)', async (givenName, givenClause) => {
+    const hits = [
+      {
+        orcidId: '0000-0003-1321-0843',
+        givenNames: 'Jean-Laurent',
+        familyNames: 'Picard',
+        otherNames: [],
+        emails: [],
+        institutionNames: [],
+      },
+    ];
+    const query = `${givenClause} AND family-name:"Picard"`;
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      q === query ? { numFound: 1, results: hits } : { numFound: 0, results: [] },
+    );
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor(hits));
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      given_name: givenName,
+      family_name: 'Picard',
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      effectiveQuery: query,
+      results: [{ orcidId: '0000-0003-1321-0843', givenNames: 'Jean-Laurent' }],
+    });
+    expect(contentText(result)).toContain('Jean-Laurent Picard');
+  });
+
   it('returns matching researchers for a name search', async () => {
     const rows = [
       {

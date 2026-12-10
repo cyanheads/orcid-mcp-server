@@ -36,7 +36,7 @@ async function compiledQuery(raw: Record<string, unknown>): Promise<string> {
 }
 
 /** The group a `doi-self` clause opens with: its URL and label prefixes, in any letter case. */
-const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
+const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
 /** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
 const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
 
@@ -319,6 +319,59 @@ describe('orcidSearchResearchers — input validation bounds', () => {
 });
 
 describe('orcidSearchResearchers — grant_number filter (#42)', () => {
+  it('compiles a trimmed grant prefix as one query term (#107)', async () => {
+    expect(await compiledQuery({ grant_number: '  R01gM*  ' })).toBe('grant-numbers:R01gM*');
+    expect(
+      await compiledQuery({
+        grant_number: '5F31MH0105*',
+        family_name: 'Doudna',
+        query: 'keyword:x OR keyword:y',
+      }),
+    ).toBe('family-name:"Doudna" AND grant-numbers:5F31MH0105* AND (keyword:x OR keyword:y)');
+  });
+
+  it.each([
+    { count: 0, start: 0, notice: 'No results found', truncated: false },
+    { count: 2, start: 2, notice: 'Offset 2 exceeds numFound (2)', truncated: false },
+    { count: 10001, start: 10000, notice: 'cannot page beyond offset 10,000', truncated: true },
+  ])('renders a grant-prefix boundary with $count hits at offset $start', async (probe) => {
+    const hits = probe.truncated
+      ? [{ orcidId: '0000-0002-1665-4768', otherNames: [], emails: [], institutionNames: [] }]
+      : [];
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: probe.count, results: hits });
+    if (hits.length > 0) mockCsvSearch.mockResolvedValueOnce(new Map());
+    const result = await runToolContract(orcidSearchResearchers, {
+      grant_number: 'R01GM*',
+      rows: 1001,
+      start: probe.start,
+    });
+
+    expect(mockExpandedSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ q: 'grant-numbers:R01GM*', rows: 1000, start: probe.start }),
+      expect.anything(),
+    );
+    expect(result.structuredContent).toMatchObject({
+      effectiveQuery: 'grant-numbers:R01GM*',
+      notice: expect.stringContaining(probe.notice),
+      numFound: probe.count,
+      truncated: probe.truncated,
+    });
+    const text = result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
+    expect(text).toContain('`grant-numbers:R01GM*`');
+    expect(text).toContain(probe.notice);
+  });
+
+  it.each([
+    ['5F31MH010500-0*', String.raw`grant-numbers:"5F31MH010500\-0\*"`],
+    ['NE/000393*', String.raw`grant-numbers:"NE\/000393\*"`],
+    ['R01 GM*', String.raw`grant-numbers:"R01 GM\*"`],
+    ['R01*GM', String.raw`grant-numbers:"R01\*GM"`],
+    ['R01GM**', String.raw`grant-numbers:"R01GM\*\*"`],
+    ['*', String.raw`grant-numbers:"\*"`],
+    ['R01GM:*', String.raw`grant-numbers:"R01GM\:\*"`],
+  ])('keeps nonqualifying starred grants phrase-escaped (%s)', async (grant_number, expected) => {
+    expect(await compiledQuery({ grant_number })).toBe(expected);
+  });
   it('compiles a phrase-quoted, escaped grant-numbers clause', async () => {
     expect(await compiledQuery({ grant_number: '5F31MH010500-03' })).toBe(
       'grant-numbers:"5F31MH010500\\-03"',
@@ -374,6 +427,7 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
     'https://doi.org/10.5555/12345680',
     'http://doi.org/10.5555/12345680',
     'https://dx.doi.org/10.5555/12345680',
+    'HTTPS://WWW.DOI.ORG/10.5555/12345680',
     'doi:10.5555/12345680',
     'DOI:10.5555/12345680',
     'HTTPS://DOI.ORG/10.5555/12345680',
@@ -382,6 +436,13 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
     '  https://doi.org/10.5555/12345680  ',
   ])('compiles %s to the same doi-self clause as the bare DOI', async (doi) => {
     expect(await compiledQuery({ doi })).toBe(await compiledQuery({ doi: '10.5555/12345680' }));
+  });
+
+  it('rejects a www DOI URL with no identifier before calling ORCID', async () => {
+    const result = await runToolContract(orcidSearchResearchers, { doi: 'https://www.doi.org/' });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toMatchObject({ text: expect.stringContaining('complete DOI') });
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
   });
 
   it('reaches the mixed-case deposit after stripping an uppercase prefix', async () => {

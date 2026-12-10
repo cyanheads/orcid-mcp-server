@@ -21,7 +21,7 @@ type Response = { numFound: number; results: ExpandedSearchResult[] };
 const NONE: Response = { numFound: 0, results: [] };
 
 /** The `doi-self` regex clause for the DOI 10.1/x, in any letter case (#84). */
-const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1\/[xX]/`;
+const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1\/[xX]/`;
 const found = (...results: ExpandedSearchResult[]): Response => ({
   numFound: results.length,
   results,
@@ -95,7 +95,7 @@ describe('orcidResolveResearcher — names that resolve as a phrase are unchange
   ])(
     '"%s" sends one query, the exact phrase, and returns its candidates',
     async (name, records) => {
-      const phrase = `given-and-family-names:"${name}"`;
+      const phrase = `(given-and-family-names:"${name}" OR credit-name:"${name}")`;
       route({ [phrase]: found(...records) });
 
       const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
@@ -118,9 +118,9 @@ describe('orcidResolveResearcher — names that resolve as a phrase are unchange
 
 describe('orcidResolveResearcher — byline initials (#53)', () => {
   it('"J. Doudna" falls through the phrase to the one-word byline clause', async () => {
-    const byline = 'given-and-family-names:("Doudna" AND J*)';
+    const byline = '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))';
     route({
-      'given-and-family-names:"J. Doudna"': NONE,
+      '(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")': NONE,
       [byline]: found(jenniferDoudna, johnDoudna),
     });
 
@@ -135,7 +135,10 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     };
 
     expect(result.isError).toBeFalsy();
-    expect(queriesSent()).toEqual(['given-and-family-names:"J. Doudna"', byline]);
+    expect(queriesSent()).toEqual([
+      '(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")',
+      byline,
+    ]);
     expect(structured.candidates.map((c) => [c.orcidId, c.nameMatchType])).toEqual([
       ['0000-0001-9161-999X', 'partial'],
       ['0000-0003-0697-2030', 'partial'],
@@ -144,20 +147,28 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
       queryUsed: byline,
       relaxedQuery: byline,
       totalFound: 2,
-      primaryQuery: 'given-and-family-names:"J. Doudna"',
+      primaryQuery: '(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")',
       primaryTotalFound: 0,
     });
     const text = contentText(result);
     // Trailer strings render as code spans, which CommonMark reads back verbatim.
-    expect(text).toContain('**Query Used:** `given-and-family-names:("Doudna" AND J*)`');
-    expect(text).toContain('**Primary Query:** `given-and-family-names:"J. Doudna"`');
+    expect(text).toContain(
+      '**Query Used:** `(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))`',
+    );
+    expect(text).toContain(
+      '**Primary Query:** `(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")`',
+    );
     expect(text).toContain('**Name Match:** partial');
     expect(text).not.toContain('**Name Match:** exact');
   });
 
   it('"Jennifer A. Doudna" drops the initial into the phrase slop', async () => {
-    const byline = 'given-and-family-names:"Jennifer Doudna"~1';
-    route({ 'given-and-family-names:"Jennifer A. Doudna"': NONE, [byline]: found(jenniferDoudna) });
+    const byline =
+      '(given-and-family-names:"Jennifer Doudna"~1 OR credit-name:"Jennifer Doudna"~1)';
+    route({
+      '(given-and-family-names:"Jennifer A. Doudna" OR credit-name:"Jennifer A. Doudna")': NONE,
+      [byline]: found(jenniferDoudna),
+    });
 
     const result = await runToolContract(orcidResolveResearcher, { name: 'Jennifer A. Doudna' });
     const structured = result.structuredContent as {
@@ -165,43 +176,58 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
       queryUsed: string;
     };
 
-    expect(queriesSent()).toEqual(['given-and-family-names:"Jennifer A. Doudna"', byline]);
+    expect(queriesSent()).toEqual([
+      '(given-and-family-names:"Jennifer A. Doudna" OR credit-name:"Jennifer A. Doudna")',
+      byline,
+    ]);
     expect(structured.candidates.map((c) => [c.orcidId, c.nameMatchType])).toEqual([
       ['0000-0001-9161-999X', 'partial'],
     ]);
     expect(structured.queryUsed).toBe(byline);
     expect(contentText(result)).toContain(
-      '**Query Used:** `given-and-family-names:"Jennifer Doudna"~1`',
+      '**Query Used:** `(given-and-family-names:"Jennifer Doudna"~1 OR credit-name:"Jennifer Doudna"~1)`',
     );
   });
 
   it.each([
-    ['Jennifer A. B. Doudna', 'given-and-family-names:"Jennifer Doudna"~2'],
-    ['J. A. Doudna', 'given-and-family-names:("Doudna" AND J*)'],
-    ['J.A. Doudna', 'given-and-family-names:("Doudna" AND J*)'],
-    ['J Doudna', 'given-and-family-names:("Doudna" AND J*)'],
-    ['j. doudna', 'given-and-family-names:("doudna" AND j*)'],
-    ['Doudna J.', 'given-and-family-names:("Doudna" AND J*)'],
-    ['Mary A. Ann Smith', 'given-and-family-names:"Mary Ann Smith"~1'],
+    [
+      'Jennifer A. B. Doudna',
+      '(given-and-family-names:"Jennifer Doudna"~2 OR credit-name:"Jennifer Doudna"~2)',
+    ],
+    ['J. A. Doudna', '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))'],
+    ['J.A. Doudna', '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))'],
+    ['J Doudna', '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))'],
+    ['j. doudna', '(given-and-family-names:("doudna" AND j*) OR credit-name:("doudna" AND j*))'],
+    ['Doudna J.', '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))'],
+    [
+      'Mary A. Ann Smith',
+      '(given-and-family-names:"Mary Ann Smith"~1 OR credit-name:"Mary Ann Smith"~1)',
+    ],
     // A decomposed accented initial is sent in its composed form.
-    ['É. Durand', 'given-and-family-names:("Durand" AND É*)'],
+    ['É. Durand', '(given-and-family-names:("Durand" AND É*) OR credit-name:("Durand" AND É*))'],
   ])('"%s" compiles the byline stage %s', async (name, byline) => {
-    route({ [`given-and-family-names:"${name}"`]: NONE, [byline]: found(jenniferDoudna) });
+    route({
+      [`(given-and-family-names:"${name}" OR credit-name:"${name}")`]: NONE,
+      [byline]: found(jenniferDoudna),
+    });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     await orcidResolveResearcher.handler(orcidResolveResearcher.input.parse({ name }), ctx);
 
-    expect(queriesSent()).toEqual([`given-and-family-names:"${name}"`, byline]);
+    expect(queriesSent()).toEqual([
+      `(given-and-family-names:"${name}" OR credit-name:"${name}")`,
+      byline,
+    ]);
   });
 
   it('runs the byline with the affiliation before dropping the affiliation', async () => {
     const affiliation = 'affiliation-org-name:"University of Cambridge"';
-    const bylineWithAffiliation = `given-and-family-names:("Smith" AND J*) AND ${affiliation}`;
+    const bylineWithAffiliation = `(given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) AND ${affiliation}`;
     const smith = researcher('0000-0002-0000-0003', 'John', 'Smith', {
       institutionNames: ['University of Cambridge'],
     });
     route({
-      [`given-and-family-names:"J. Smith" AND ${affiliation}`]: NONE,
+      [`(given-and-family-names:"J. Smith" OR credit-name:"J. Smith") AND ${affiliation}`]: NONE,
       [bylineWithAffiliation]: found(smith),
     });
 
@@ -216,7 +242,7 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     const enrichment = getEnrichment(ctx);
 
     expect(queriesSent()).toEqual([
-      `given-and-family-names:"J. Smith" AND ${affiliation}`,
+      `(given-and-family-names:"J. Smith" OR credit-name:"J. Smith") AND ${affiliation}`,
       bylineWithAffiliation,
     ]);
     expect(result.candidates[0]).toMatchObject({
@@ -229,9 +255,10 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
 
   it('builds no byline when every word is an initial or none is', async () => {
     route({
-      'given-and-family-names:"J. D."': NONE,
+      '(given-and-family-names:"J. D." OR credit-name:"J. D.")': NONE,
       'other-names:"J. D."': NONE,
-      'given-and-family-names:"Jennifer Doudna Smith"': NONE,
+      '(given-and-family-names:"Jennifer Doudna Smith" OR credit-name:"Jennifer Doudna Smith")':
+        NONE,
       'other-names:"Jennifer Doudna Smith"': NONE,
     });
 
@@ -241,15 +268,18 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     }
 
     expect(queriesSent()).toEqual([
-      'given-and-family-names:"J. D."',
+      '(given-and-family-names:"J. D." OR credit-name:"J. D.")',
       'other-names:"J. D."',
-      'given-and-family-names:"Jennifer Doudna Smith"',
+      '(given-and-family-names:"Jennifer Doudna Smith" OR credit-name:"Jennifer Doudna Smith")',
       'other-names:"Jennifer Doudna Smith"',
     ]);
   });
 
   it('treats a one-character CJK given name as a word, not an initial', async () => {
-    route({ 'given-and-family-names:"山中 伸"': NONE, 'other-names:"山中 伸"': NONE });
+    route({
+      '(given-and-family-names:"山中 伸" OR credit-name:"山中 伸")': NONE,
+      'other-names:"山中 伸"': NONE,
+    });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     await orcidResolveResearcher.handler(
@@ -257,13 +287,19 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
       ctx,
     );
 
-    expect(queriesSent()).toEqual(['given-and-family-names:"山中 伸"', 'other-names:"山中 伸"']);
+    expect(queriesSent()).toEqual([
+      '(given-and-family-names:"山中 伸" OR credit-name:"山中 伸")',
+      'other-names:"山中 伸"',
+    ]);
   });
 });
 
 describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
   it('reorders "Doudna, Jennifer" before the first query and matches it exactly', async () => {
-    route({ 'given-and-family-names:"Jennifer Doudna"': found(jenniferDoudna) });
+    route({
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")':
+        found(jenniferDoudna),
+    });
 
     const result = await runToolContract(orcidResolveResearcher, { name: 'Doudna, Jennifer' });
     const structured = result.structuredContent as {
@@ -272,18 +308,23 @@ describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
       primaryQuery: string;
     };
 
-    expect(queriesSent()).toEqual(['given-and-family-names:"Jennifer Doudna"']);
+    expect(queriesSent()).toEqual([
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+    ]);
     expect(structured.candidates.map((c) => [c.orcidId, c.nameMatchType])).toEqual([
       ['0000-0001-9161-999X', 'exact'],
     ]);
-    expect(structured.primaryQuery).toBe('given-and-family-names:"Jennifer Doudna"');
+    expect(structured.primaryQuery).toBe(
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+    );
     expect(contentText(result)).toContain('**Name Match:** exact');
   });
 
   it('reorders a byline comma form before building the byline clause', async () => {
     route({
-      'given-and-family-names:"J. Doudna"': NONE,
-      'given-and-family-names:("Doudna" AND J*)': found(jenniferDoudna),
+      '(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")': NONE,
+      '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))':
+        found(jenniferDoudna),
     });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
@@ -293,17 +334,23 @@ describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
     );
 
     expect(queriesSent()).toEqual([
-      'given-and-family-names:"J. Doudna"',
-      'given-and-family-names:("Doudna" AND J*)',
+      '(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")',
+      '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))',
     ]);
     expect(result.candidates[0]!.nameMatchType).toBe('partial');
   });
 
   it.each([
-    ['  Doudna ,  Jennifer  ', 'given-and-family-names:"Jennifer Doudna"'],
-    ['Smith, John, Jr.', 'given-and-family-names:"Smith, John, Jr."'],
-    [', Jennifer', 'given-and-family-names:", Jennifer"'],
-    ['Doudna,', 'given-and-family-names:"Doudna,"'],
+    [
+      '  Doudna ,  Jennifer  ',
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+    ],
+    [
+      'Smith, John, Jr.',
+      '(given-and-family-names:"Smith, John, Jr." OR credit-name:"Smith, John, Jr.")',
+    ],
+    [', Jennifer', '(given-and-family-names:", Jennifer" OR credit-name:", Jennifer")'],
+    ['Doudna,', '(given-and-family-names:"Doudna," OR credit-name:"Doudna,")'],
   ])('compiles %j to the first query %s', async (name, phrase) => {
     route({ [phrase]: found(jenniferDoudna) });
 
@@ -315,7 +362,7 @@ describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
 
   it('echoes the name as the caller wrote it in the empty-result notice', async () => {
     route({
-      'given-and-family-names:"Jennifer Doudna"': NONE,
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")': NONE,
       'other-names:"Jennifer Doudna"': NONE,
     });
 
@@ -347,7 +394,11 @@ describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
 describe('orcidResolveResearcher — other-names aliases (#53)', () => {
   it('"Josiah Stinkney Carberry" resolves through the other-names stage', async () => {
     const alias = 'other-names:"Josiah Stinkney Carberry"';
-    route({ 'given-and-family-names:"Josiah Stinkney Carberry"': NONE, [alias]: found(carberry) });
+    route({
+      '(given-and-family-names:"Josiah Stinkney Carberry" OR credit-name:"Josiah Stinkney Carberry")':
+        NONE,
+      [alias]: found(carberry),
+    });
 
     const result = await runToolContract(orcidResolveResearcher, {
       name: 'Josiah Stinkney Carberry',
@@ -359,7 +410,10 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
       totalFound: number;
     };
 
-    expect(queriesSent()).toEqual(['given-and-family-names:"Josiah Stinkney Carberry"', alias]);
+    expect(queriesSent()).toEqual([
+      '(given-and-family-names:"Josiah Stinkney Carberry" OR credit-name:"Josiah Stinkney Carberry")',
+      alias,
+    ]);
     // Given and family names overlap two input words, so the tier is partial, not other-name;
     // the other names that matched are relayed beside it (#85).
     expect(structured.candidates.map((c) => [c.orcidId, c.nameMatchType, c.otherNames])).toEqual([
@@ -380,8 +434,10 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
     const anchors = `${DOI_CLAUSE} AND pmid-self:"123"`;
     const affiliation = 'affiliation-org-name:"Wesleyan University"';
     route({
-      [`given-and-family-names:"Josiah Stinkney Carberry" AND ${anchors} AND ${affiliation}`]: NONE,
-      [`given-and-family-names:"Josiah Stinkney Carberry" AND ${anchors}`]: NONE,
+      [`(given-and-family-names:"Josiah Stinkney Carberry" OR credit-name:"Josiah Stinkney Carberry") AND ${anchors} AND ${affiliation}`]:
+        NONE,
+      [`(given-and-family-names:"Josiah Stinkney Carberry" OR credit-name:"Josiah Stinkney Carberry") AND ${anchors}`]:
+        NONE,
       [`other-names:"Josiah Stinkney Carberry" AND ${anchors}`]: found(carberry),
     });
 
@@ -403,7 +459,7 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
 
   it('escapes the name inside the other-names phrase', async () => {
     route({
-      'given-and-family-names:"Jean \\"Bob\\" Smith"': NONE,
+      '(given-and-family-names:"Jean \\"Bob\\" Smith" OR credit-name:"Jean \\"Bob\\" Smith")': NONE,
       'other-names:"Jean \\"Bob\\" Smith"': NONE,
     });
 
@@ -414,7 +470,7 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
     );
 
     expect(queriesSent()).toEqual([
-      'given-and-family-names:"Jean \\"Bob\\" Smith"',
+      '(given-and-family-names:"Jean \\"Bob\\" Smith" OR credit-name:"Jean \\"Bob\\" Smith")',
       'other-names:"Jean \\"Bob\\" Smith"',
     ]);
   });
@@ -425,12 +481,12 @@ describe('orcidResolveResearcher — the full stage chain (#53, #88)', () => {
     const anchors = `${DOI_CLAUSE} AND pmid-self:"123"`;
     const affiliation = 'affiliation-org-name:"MIT"';
     const nameUnion =
-      '(given-and-family-names:"J. Smith" OR given-and-family-names:("Smith" AND J*) OR other-names:"J. Smith")';
+      '((given-and-family-names:"J. Smith" OR credit-name:"J. Smith") OR (given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) OR other-names:"J. Smith")';
     const stages = [
-      `given-and-family-names:"J. Smith" AND ${anchors} AND ${affiliation}`,
-      `given-and-family-names:("Smith" AND J*) AND ${anchors} AND ${affiliation}`,
-      `given-and-family-names:"J. Smith" AND ${anchors}`,
-      `given-and-family-names:("Smith" AND J*) AND ${anchors}`,
+      `(given-and-family-names:"J. Smith" OR credit-name:"J. Smith") AND ${anchors} AND ${affiliation}`,
+      `(given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) AND ${anchors} AND ${affiliation}`,
+      `(given-and-family-names:"J. Smith" OR credit-name:"J. Smith") AND ${anchors}`,
+      `(given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) AND ${anchors}`,
       `other-names:"J. Smith" AND ${anchors}`,
       `${nameUnion} AND ${DOI_CLAUSE}`,
       `${nameUnion} AND pmid-self:"123"`,
@@ -469,9 +525,13 @@ describe('orcidResolveResearcher — the full stage chain (#53, #88)', () => {
   it('stops at the first stage that finds a record', async () => {
     const affiliation = 'affiliation-org-name:"MIT"';
     route({
-      [`given-and-family-names:"J. Smith" AND ${affiliation}`]: NONE,
-      [`given-and-family-names:("Smith" AND J*) AND ${affiliation}`]: NONE,
-      'given-and-family-names:"J. Smith"': { numFound: 87, results: [johnDoudna] },
+      [`(given-and-family-names:"J. Smith" OR credit-name:"J. Smith") AND ${affiliation}`]: NONE,
+      [`(given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) AND ${affiliation}`]:
+        NONE,
+      '(given-and-family-names:"J. Smith" OR credit-name:"J. Smith")': {
+        numFound: 87,
+        results: [johnDoudna],
+      },
     });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
@@ -483,15 +543,15 @@ describe('orcidResolveResearcher — the full stage chain (#53, #88)', () => {
 
     expect(queriesSent()).toHaveLength(3);
     expect(enrichment).toMatchObject({
-      queryUsed: 'given-and-family-names:"J. Smith"',
-      relaxedQuery: 'given-and-family-names:"J. Smith"',
+      queryUsed: '(given-and-family-names:"J. Smith" OR credit-name:"J. Smith")',
+      relaxedQuery: '(given-and-family-names:"J. Smith" OR credit-name:"J. Smith")',
       totalFound: 87,
     });
   });
 
   it('reports the other-names stage as the last query when nothing matches anywhere', async () => {
     route({
-      'given-and-family-names:"Extremely Rare Name"': NONE,
+      '(given-and-family-names:"Extremely Rare Name" OR credit-name:"Extremely Rare Name")': NONE,
       'other-names:"Extremely Rare Name"': NONE,
     });
 
@@ -506,7 +566,7 @@ describe('orcidResolveResearcher — the full stage chain (#53, #88)', () => {
     };
 
     expect(queriesSent()).toEqual([
-      'given-and-family-names:"Extremely Rare Name"',
+      '(given-and-family-names:"Extremely Rare Name" OR credit-name:"Extremely Rare Name")',
       'other-names:"Extremely Rare Name"',
     ]);
     expect(structured.candidates).toEqual([]);
@@ -634,8 +694,10 @@ describe('orcidResolveResearcher — an initial in nameMatchType (#53)', () => {
   it('grades a middle-initial collision as none across structuredContent and content[] (#96)', async () => {
     const steinegger = researcher('0000-0001-8781-9753', 'Martin', 'Steinegger');
     route({
-      [`given-and-family-names:"Alice M. Steinegger" AND ${DOI_CLAUSE}`]: NONE,
-      [`given-and-family-names:"Alice Steinegger"~1 AND ${DOI_CLAUSE}`]: NONE,
+      [`(given-and-family-names:"Alice M. Steinegger" OR credit-name:"Alice M. Steinegger") AND ${DOI_CLAUSE}`]:
+        NONE,
+      [`(given-and-family-names:"Alice Steinegger"~1 OR credit-name:"Alice Steinegger"~1) AND ${DOI_CLAUSE}`]:
+        NONE,
       [`other-names:"Alice M. Steinegger" AND ${DOI_CLAUSE}`]: NONE,
       [DOI_CLAUSE]: found(steinegger),
     });

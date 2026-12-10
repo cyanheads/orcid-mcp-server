@@ -954,6 +954,25 @@ describe('orcidGetWorks', () => {
       expect(text).toContain('**Unmatched DOIs:** 10.9999/missing-a, 10.9999/missing-b');
     });
 
+    it('round-trips a deposited www DOI with its spelling intact on both surfaces (#102)', async () => {
+      const { result, structured } = await callWorks({
+        dois: ['HTTPS://WWW.DOI.ORG/10.26502/ANU.2644-2833050', '10.26502/anu.2644-2833050'],
+      });
+
+      expect(structured.appliedFilters).toEqual({ dois: ['10.26502/anu.2644-2833050'] });
+      expect(structured.works.map((work) => work.putCode)).toEqual([102]);
+      expect(structured.works[0]?.externalIds).toEqual([
+        {
+          type: 'doi',
+          value: 'https://www.doi.org/10.26502/anu.2644-2833050',
+          relationship: 'self',
+        },
+      ]);
+      const text = textOf(result);
+      expect(text).toContain('https://www.doi.org/10.26502/anu.2644-2833050');
+      expect(text).toContain('**Filters:** dois: 10.26502/anu.2644-2833050');
+    });
+
     it('matches DOIs via the externalIds fallback when normalizedDois is absent on a work', async () => {
       const worksWithoutNormalized = [
         {

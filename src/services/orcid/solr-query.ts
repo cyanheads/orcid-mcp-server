@@ -45,15 +45,9 @@ export function escapeSolrValue(value: string): string {
  * can eat part of a real identifier.
  */
 const IDENTIFIER_PREFIXES = {
-  doi: /^(?:(?:https?:\/\/)?(?:dx\.)?doi\.org\/|doi:)/i,
+  doi: /^(?:(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\/|doi:)/i,
   pmid: /^(?:(?:https?:\/\/)?(?:(?:www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/)|pmid:)/i,
 } as const;
-
-/**
- * Leading URL or label prefixes stripped when normalizing a DOI to a canonical comparison key,
- * including `www.doi.org/` which appears on some deposited ORCID work identifiers.
- */
-const DOI_NORMALIZE_PREFIX = /^(?:(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\/|doi:)/i;
 
 /** Case-insensitive fixed prefixes expressed without flags for JSON Schema consumers. */
 function advertisedPrefix(pattern: RegExp): string {
@@ -84,7 +78,7 @@ export const PMID_INPUT_PATTERN = new RegExp(
  * @returns The bare lowercase DOI, or `''` when nothing remains.
  */
 export function normalizeDoi(raw: string): string {
-  return raw.trim().replace(DOI_NORMALIZE_PREFIX, '').trim().toLowerCase();
+  return stripIdentifierPrefix('doi', raw).toLowerCase();
 }
 
 /**
@@ -145,13 +139,23 @@ export function doiSelfClause(doi: string): string {
 
 /**
  * The words of a name, split on whitespace and periods so byline initials stand alone
- * ("J.A. Doudna" → J, A, Doudna). Other punctuation stays inside its word.
+ * ("J.A. Doudna" → J, A, Doudna). A dash also separates a run of Latin initials
+ * ("J.-L. Picard" → J, L, Picard). Hyphenated full names stay whole.
  *
  * @param name - A name value as the caller supplied it.
  * @returns The non-empty words, in order.
  */
 export function splitNameWords(name: string): string[] {
-  return name.split(/[\s.]+/).filter(Boolean);
+  if (!/\p{Pd}/u.test(name)) return name.split(/[\s.]+/).filter(Boolean);
+
+  return name.split(/\s+/).flatMap((word) => {
+    const parts = word.split(/\p{Pd}/u);
+    if (parts.length > 1) {
+      const initials = parts.map((part) => part.replace(/\.$/, ''));
+      if (initials.every(isInitial)) return initials;
+    }
+    return word.split('.').filter(Boolean);
+  });
 }
 
 /** One Latin-script letter followed only by combining marks. */

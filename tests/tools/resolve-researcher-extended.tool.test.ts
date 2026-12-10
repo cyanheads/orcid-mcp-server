@@ -23,7 +23,7 @@ beforeEach(() => {
 });
 
 /** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
-const SCIENCE_DOI = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+const SCIENCE_DOI = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
 
 const baseCandidate = {
   orcidId: '0000-0001-9522-8779',
@@ -166,7 +166,9 @@ describe('orcidResolveResearcher — name match types', () => {
     );
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('given-and-family-names:"Jennifer Doudna"');
+    expect(callParams.q).toBe(
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+    );
     expect(result.candidates[0]!.nameMatchType).toBe('exact');
   });
 
@@ -321,7 +323,9 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     // Embedded quotes are escaped so they cannot break out of the phrase into a raw clause.
-    expect(callParams.q).toBe('given-and-family-names:"Jean \\"Bob\\" Smith"');
+    expect(callParams.q).toBe(
+      '(given-and-family-names:"Jean \\"Bob\\" Smith" OR credit-name:"Jean \\"Bob\\" Smith")',
+    );
   });
 
   it('escapes reserved characters in the affiliation phrase clause', async () => {
@@ -356,7 +360,9 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe(`given-and-family-names:"Jennifer Doudna" AND ${SCIENCE_DOI}`);
+    expect(callParams.q).toBe(
+      `(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND ${SCIENCE_DOI}`,
+    );
   });
 });
 
@@ -1077,4 +1083,184 @@ describe('orcidResolveResearcher — generic institution words in other language
   it('keeps the contiguous-run rule: "Universidad de Chile" does not overlap "Universidad de Buenos Aires"', async () => {
     expect(await overlapFor('Universidad de Chile', 'Universidad de Buenos Aires')).toBe(false);
   });
+});
+
+describe('orcidResolveResearcher — short institution names (#104)', () => {
+  it.each([
+    ['University of', 'University of'],
+    ['Universidad de', 'Universidad de'],
+    ['Università di', 'Università di'],
+    ['Institut', 'Institut'],
+    ['Institut für', 'INSTITUT FÜR'],
+    ['MIT', 'MIT Lincoln Laboratory'],
+    ['University of Ulm', 'University of Pau'],
+    [' - ', ' - '],
+  ])('preserves no overlap for "%s" against "%s"', async (affiliation, institution) => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 1,
+      results: [{ ...baseCandidate, institutionNames: [institution] }],
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      affiliation,
+    });
+
+    expect(result.structuredContent).toMatchObject({ candidates: [{ institutionOverlap: false }] });
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('**Institution Overlap:** No') }),
+    );
+  });
+
+  it.each([
+    ['MIT', 'MIT'],
+    ['ETH', 'ETH'],
+    ['UC', 'UC'],
+    ['University of Ulm', 'University of Ulm'],
+    ['UNIVERSITÉ—DE   PAU', 'Université de Pau'],
+  ])('matches folded exact names "%s" and "%s"', async (affiliation, institution) => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 1,
+      results: [{ ...baseCandidate, institutionNames: ['Other Institution', institution] }],
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      affiliation,
+    });
+
+    expect(result.structuredContent).toMatchObject({ candidates: [{ institutionOverlap: true }] });
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('**Institution Overlap:** Yes') }),
+    );
+  });
+});
+
+describe('orcidResolveResearcher — published credit names (#103)', () => {
+  const weiZhang = {
+    ...baseCandidate,
+    orcidId: '0000-0002-5651-6706',
+    givenNames: 'Vera',
+    familyNames: 'Zhang',
+    creditName: 'Wei Zhang',
+    institutionNames: ['Xinjiang University'],
+  };
+
+  it('returns given/family and credit-name candidates through one exact stage', async () => {
+    const q =
+      '(given-and-family-names:"Wei Zhang" OR credit-name:"Wei Zhang") AND affiliation-org-name:"Xinjiang University"';
+    mockExpandedSearch.mockImplementation(async (params: { q: string }) =>
+      params.q === q
+        ? {
+            numFound: 2,
+            results: [
+              {
+                ...weiZhang,
+                orcidId: '0000-0001-9522-8779',
+                givenNames: 'Wei',
+                creditName: undefined,
+              },
+              weiZhang,
+            ],
+          }
+        : {
+            numFound: 1,
+            results: [
+              {
+                ...weiZhang,
+                orcidId: '0000-0001-9522-8779',
+                givenNames: 'Wei',
+                creditName: undefined,
+              },
+            ],
+          },
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Wei Zhang',
+      affiliation: 'Xinjiang University',
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: q,
+      totalFound: 2,
+      candidates: [
+        { orcidId: '0000-0001-9522-8779', nameMatchType: 'exact' },
+        { orcidId: '0000-0002-5651-6706', nameMatchType: 'exact', creditName: 'Wei Zhang' },
+      ],
+    });
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('**Credit Name:** Wei Zhang') }),
+    );
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the identifier outside each name group and grades the matching credit byline', async () => {
+    mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 1, results: [weiZhang] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'W. Zhang',
+      pmid: '32747819',
+    });
+
+    const exact =
+      '(given-and-family-names:"W. Zhang" OR credit-name:"W. Zhang") AND pmid-self:"32747819"';
+    const byline =
+      '(given-and-family-names:("Zhang" AND W*) OR credit-name:("Zhang" AND W*)) AND pmid-self:"32747819"';
+    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([exact, byline]);
+    expect(result.structuredContent).toMatchObject({
+      primaryQuery: exact,
+      primaryTotalFound: 0,
+      queryUsed: byline,
+      totalFound: 1,
+      candidates: [
+        { orcidId: '0000-0002-5651-6706', nameMatchType: 'partial', anchorType: 'pmid' },
+      ],
+    });
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(result.content).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('**Name Match:** partial') }),
+    );
+  });
+
+  it('preserves the middle-initial guard when the candidate has a credit name', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 1,
+      results: [{ ...weiZhang, creditName: 'Martin M. Steinegger' }],
+    });
+    const result = await runToolContract(orcidResolveResearcher, { name: 'Alice M. Steinegger' });
+    expect(result.structuredContent).toMatchObject({ candidates: [{ nameMatchType: 'none' }] });
+  });
+});
+
+describe('orcidResolveResearcher — hyphenated initials (#100)', () => {
+  it.each([
+    ['J.-L. Picard', 'Picard', 'J', 'Jean-Laurent'],
+    ['Picard, J.‑L.', 'Picard', 'J', 'Jean-Laurent'],
+    ['C.-H. Wang', 'Wang', 'C', 'Chih-Hung'],
+  ])(
+    'finds a byline match for %j after the exact phrase misses',
+    async (name, surname, initial, givenNames) => {
+      const expression = `("${surname}" AND ${initial}*)`;
+      const query = `(given-and-family-names:${expression} OR credit-name:${expression})`;
+      const researcher = { ...baseCandidate, givenNames, familyNames: surname };
+      mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+        q === query ? { numFound: 1, results: [researcher] } : { numFound: 0, results: [] },
+      );
+
+      const result = await runToolContract(orcidResolveResearcher, { name });
+
+      expect(result.structuredContent).toMatchObject({
+        primaryTotalFound: 0,
+        queryUsed: query,
+        candidates: [{ givenNames, familyNames: surname, nameMatchType: 'partial' }],
+      });
+      expect(result.content).toContainEqual(
+        expect.objectContaining({ text: expect.stringContaining('**Name Match:** partial') }),
+      );
+      expect(mockExpandedSearch).toHaveBeenCalledTimes(2);
+    },
+  );
 });

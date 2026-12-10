@@ -130,13 +130,11 @@ function buildSolrQuery(input: {
   const doi = input.doi && stripIdentifierPrefix('doi', input.doi);
   const pmid = input.pmid && stripIdentifierPrefix('pmid', input.pmid);
 
-  // Every structured value is escaped and phrase-quoted so reserved characters (quotes, ROR
-  // colons/slashes) stay literal and whitespace cannot split a value into extra query terms
-  // (#47); a DOI is one regex term whose characters are all literals (#84). The raw `query`
-  // passthrough below is deliberately left unescaped.
+  // Escape and quote phrase values so reserved characters stay literal and whitespace cannot
+  // split them into extra terms. DOI regex and prefix terms have their own constrained grammars.
   const givenName = input.given_name?.trim();
   if (givenName) {
-    // A given name of only initials ("J.", "J. A.") becomes one prefix term per initial, since
+    // A given name of only initials ("J.", "J. A.", "J.-L.") becomes one prefix term per initial, since
     // the phrase would match only a literal "J." (#53). A bare letter carries no reserved char.
     const words = splitNameWords(givenName);
     clauses.push(
@@ -162,8 +160,12 @@ function buildSolrQuery(input: {
   if (pmid) {
     clauses.push(`pmid-self:"${escapeSolrValue(pmid)}"`);
   }
-  // `grant-numbers` is a tokenized text field: only the phrase-quoted clause matches narrowly.
-  pushPhrase('grant-numbers', input.grant_number);
+  const grant = input.grant_number?.trim();
+  if (grant && /^[A-Za-z0-9]+\*$/.test(grant)) {
+    clauses.push(`grant-numbers:${grant}`);
+  } else {
+    pushPhrase('grant-numbers', grant);
+  }
   pushPhrase('external-id-reference', input.external_id);
   if (input.peer_review_issn) {
     clauses.push(
@@ -193,7 +195,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          "Researcher's given (first) name. Phrase match; a value of only initials (J. or J. A.) matches given names starting with each letter.",
+          "Researcher's given name. Matches a phrase or, for initials such as J. A. and J.-L., matches one given-name prefix per letter.",
         ),
       family_name: z.string().optional().describe("Researcher's family (last) name."),
       affiliation: z.string().optional().describe('Organization name to filter by. Phrase match.'),
@@ -227,7 +229,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         )
         .optional()
         .describe(
-          'Complete DOI to anchor the search, bare (10.1126/science.1225829) or as a https://doi.org/, https://dx.doi.org/, or doi: form. Requires 10., digits, a slash, and a non-whitespace suffix; blank means unset. Returns researchers who have linked this DOI to their ORCID record, matched in any letter case and whether the record holds it bare or as one of those forms.',
+          'Complete DOI to anchor the search, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Requires 10., digits, a slash, and a non-whitespace suffix; blank means unset. Returns researchers who have linked this DOI to their ORCID record, matched in any letter case and whether the record holds it bare or as one of those forms.',
         ),
       pmid: z
         .string()
@@ -243,7 +245,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          'Grant or award number on a funding item in the researcher record (e.g. 5F31MH010500-03). Matched as a case-insensitive phrase over the parts between separators such as hyphens and slashes: 5F31MH010500 also matches 5F31MH010500-03, but a number cut mid-part (5F31MH0105) matches nothing. Not an exact identifier lookup.',
+          'Grant or award number on a funding item in the researcher record. Case-insensitive phrase match over whole parts split at separators such as hyphens or slashes: 5F31MH010500 also matches 5F31MH010500-03. For a prefix match within one part, use ASCII letters and digits followed by one star (R01GM* or 5F31MH0105*). Other forms keep phrase matching. Not an exact identifier lookup.',
         ),
       external_id: z
         .string()

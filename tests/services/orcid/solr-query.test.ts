@@ -8,6 +8,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DOI_INPUT_PATTERN,
+  DOI_VALUE_PATTERN,
   doiSelfClause,
   escapeSolrValue,
   ISSN_INPUT_PATTERN,
@@ -16,6 +17,7 @@ import {
   isInitial,
   isValidIssn,
   isValidRorId,
+  normalizeDoi,
   normalizeIssn,
   normalizeRorId,
   ROR_ID_PATTERN,
@@ -187,7 +189,7 @@ describe('stripIdentifierPrefix', () => {
 
 describe('doiSelfClause (#84)', () => {
   /** The prefix group: every form `stripIdentifierPrefix` strips, in any letter case, or none. */
-  const PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
+  const PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
 
   /** The Lucene regex between the slashes of a `doi-self:/…/` clause. */
   function regexBody(clause: string): string {
@@ -204,6 +206,20 @@ describe('doiSelfClause (#84)', () => {
    */
   const matches = (clause: string, deposit: string) =>
     new RegExp(`^(?:${regexBody(clause)})$`).test(deposit);
+
+  it.each(['https://www.doi.org/', 'http://www.doi.org/', 'www.doi.org/', 'HTTPS://WWW.DOI.ORG/'])(
+    'round-trips a deposited DOI through %s (#102)',
+    (prefix) => {
+      const doi = '10.26502/ANU.2644-2833050';
+      const deposit = `${prefix}${doi}`;
+      expect(DOI_INPUT_PATTERN.test(deposit)).toBe(true);
+      expect(DOI_VALUE_PATTERN.test(deposit)).toBe(true);
+      expect(stripIdentifierPrefix('doi', deposit)).toBe(doi);
+      expect(normalizeDoi(deposit)).toBe('10.26502/anu.2644-2833050');
+      expect(matches(doiSelfClause(doi), deposit)).toBe(true);
+      expect(matches(doiSelfClause(doi), `${deposit}.v1`)).toBe(false);
+    },
+  );
 
   /**
    * Whether `token`, from its opening `/` through a closing one, is one regex term under the
@@ -266,7 +282,7 @@ describe('doiSelfClause (#84)', () => {
     '10.1088/1361-648X/aab19',
     '10.1088/1361-648Y/aab193',
     // Wrappers outside the prefixes the input strips.
-    'www.doi.org/10.1088/1361-648X/aab193',
+    'www.dx.doi.org/10.1088/1361-648X/aab193',
     'ftp://doi.org/10.1088/1361-648X/aab193',
     'doi: 10.1088/1361-648X/aab193',
     '{10.1088/1361-648X/aab193}',
@@ -622,6 +638,18 @@ describe('name words and initials (#53)', () => {
     ['.', []],
     ['', []],
   ])('splits %j on whitespace and periods into %j', (name, words) => {
+    expect(splitNameWords(name)).toEqual(words);
+  });
+
+  it.each([
+    ['J.-L. Picard', ['J', 'L', 'Picard']],
+    ['C-H Wang', ['C', 'H', 'Wang']],
+    ['É.‑L. Durand', ['É', 'L', 'Durand']],
+    ['J.-A.-B. Smith', ['J', 'A', 'B', 'Smith']],
+    ['Jean-Laurent Picard', ['Jean-Laurent', 'Picard']],
+    ['J. Jean-Laurent Picard', ['J', 'Jean-Laurent', 'Picard']],
+    ['伸-誠 山中', ['伸-誠', '山中']],
+  ])('splits only hyphenated Latin initials in %j', (name, words) => {
     expect(splitNameWords(name)).toEqual(words);
   });
 

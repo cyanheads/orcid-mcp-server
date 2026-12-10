@@ -217,13 +217,13 @@ export const orcidGetWorks = tool('orcid_get_works', {
               'Each DOI must be a complete bare DOI (10.1126/science.1225829), optionally prefixed by doi: or a doi.org URL.',
             )
             .describe(
-              'Complete DOI, bare (10.1126/science.1225829) or as a https://doi.org/, https://dx.doi.org/, or doi: form.',
+              'Complete DOI, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label.',
             ),
         )
         .max(100, 'Filter by at most 100 DOIs per call.')
         .optional()
         .describe(
-          "Keep only works holding at least one of these DOIs (at most 100), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds. Accepts bare, doi:, or doi.org/dx.doi.org URL forms; duplicates differing only by case or prefix deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.",
+          "Keep only works holding at least one of these DOIs (at most 100), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds. Accepts bare, doi:, or doi.org, dx.doi.org, or www.doi.org URL forms. Duplicates differing only by case or prefix deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.",
         ),
       work_types: z
         .array(z.enum(WORK_TYPES).describe("A work type in ORCID's vocabulary."))

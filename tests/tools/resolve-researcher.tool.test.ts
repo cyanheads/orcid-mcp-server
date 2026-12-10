@@ -21,7 +21,7 @@ beforeEach(() => {
 });
 
 /** The group a `doi-self` clause opens with: its URL and label prefixes, in any letter case. */
-const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
+const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
 /** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
 const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
 
@@ -94,7 +94,7 @@ describe('orcidResolveResearcher', () => {
 
     expect(result.candidates[0]!.anchorType).toBe('doi');
     expect(enrichment.queryUsed).toBe(
-      `given-and-family-names:"Jennifer Doudna" AND ${SCIENCE_DOI}`,
+      `(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND ${SCIENCE_DOI}`,
     );
   });
 
@@ -183,7 +183,9 @@ describe('orcidResolveResearcher', () => {
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     // Name must be phrase-quoted so Solr matches the full name, not individual tokens
-    expect(callParams.q).toContain('given-and-family-names:"Jennifer Doudna"');
+    expect(callParams.q).toContain(
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+    );
     expect(callParams.q).not.toContain('given-and-family-names:Jennifer Doudna');
   });
 
@@ -196,7 +198,9 @@ describe('orcidResolveResearcher', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('given-and-family-names:"Mary Ann Smith"');
+    expect(callParams.q).toBe(
+      '(given-and-family-names:"Mary Ann Smith" OR credit-name:"Mary Ann Smith")',
+    );
   });
 
   it('surfaces a service error as the query_failed contract, keeping the original as cause', async () => {
@@ -320,8 +324,8 @@ describe('orcidResolveResearcher — count/query pairing (#15)', () => {
 
     // Four upstream calls: primary, drop-affiliation, other names, anchor-only.
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
-      `given-and-family-names:"Jennifer Doudna" AND ${SCIENCE_DOI} AND affiliation-org-name:"University of California Berkeley"`,
-      `given-and-family-names:"Jennifer Doudna" AND ${SCIENCE_DOI}`,
+      `(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND ${SCIENCE_DOI} AND affiliation-org-name:"University of California Berkeley"`,
+      `(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND ${SCIENCE_DOI}`,
       `other-names:"Jennifer Doudna" AND ${SCIENCE_DOI}`,
       SCIENCE_DOI,
     ]);
@@ -473,7 +477,7 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
     '10.1126/SCIENCE.1225829',
   ])('anchors %s exactly like the bare DOI', async (doi) => {
     expect(await primaryQuery({ name: 'Jennifer Doudna', doi })).toBe(
-      `given-and-family-names:"Jennifer Doudna" AND ${SCIENCE_DOI}`,
+      `(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND ${SCIENCE_DOI}`,
     );
   });
 
@@ -485,7 +489,7 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
       familyNames: 'Beilsten-Edmands',
       institutionNames: [],
     };
-    const primary = String.raw`given-and-family-names:"James Beilsten\-Edmands" AND doi-self:/${DOI_PREFIX}10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`;
+    const primary = String.raw`(given-and-family-names:"James Beilsten\-Edmands" OR credit-name:"James Beilsten\-Edmands") AND doi-self:/${DOI_PREFIX}10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
       if (q !== primary) throw new Error(`unmocked query: ${q}`);
       return { numFound: 1, results: [jamesBeilstenEdmands] };
@@ -514,13 +518,13 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
     'PMID: 22745249',
   ])('anchors %s exactly like the bare PMID', async (pmid) => {
     expect(await primaryQuery({ name: 'Jennifer Doudna', pmid })).toBe(
-      'given-and-family-names:"Jennifer Doudna" AND pmid-self:"22745249"',
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND pmid-self:"22745249"',
     );
   });
 
   it('keeps a valid PMID anchor inside its own phrase clause (#47)', async () => {
     expect(await primaryQuery({ name: 'Jennifer Doudna', pmid: '22745249' })).toBe(
-      'given-and-family-names:"Jennifer Doudna" AND pmid-self:"22745249"',
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND pmid-self:"22745249"',
     );
   });
 
@@ -532,7 +536,9 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
       ctx,
     );
 
-    expect(getEnrichment(ctx).primaryQuery).toBe('given-and-family-names:"Jennifer Doudna"');
+    expect(getEnrichment(ctx).primaryQuery).toBe(
+      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+    );
     expect(result.candidates[0]!.anchorType).toBe('none');
   });
 });

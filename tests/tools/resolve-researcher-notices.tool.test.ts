@@ -26,12 +26,12 @@ beforeEach(() => {
   csvSearch.mockResolvedValue(new Map());
 });
 
-const PHRASE = 'given-and-family-names:"Jennifer Doudna"';
+const PHRASE = '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")';
 const OTHER_NAMES = 'other-names:"Jennifer Doudna"';
 /** The `doi-self` regex clause for 10.1088/1361-648x/aab193, in any letter case (#84). */
-const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`;
+const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`;
 /** The `doi-self` regex clause for 10.0000/wrong. */
-const WRONG_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000\/[wW][rR][oO][nN][gG]/`;
+const WRONG_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000\/[wW][rR][oO][nN][gG]/`;
 const PMID_CLAUSE = 'pmid-self:"22745249"';
 
 /** `count` distinct records, every one named `given family`, in ORCID's relevance order. */
@@ -78,11 +78,8 @@ async function resolve(input: z.input<typeof orcidResolveResearcher.input>) {
 describe('orcidResolveResearcher — ranking notice (#85)', () => {
   it('names 5 of 18 and rows: 18 for Wei Wang at Tsinghua, with no paging step', async () => {
     serve({
-      'given-and-family-names:"Wei Wang" AND affiliation-org-name:"Tsinghua University"': records(
-        18,
-        'Wei',
-        'Wang',
-      ),
+      '(given-and-family-names:"Wei Wang" OR credit-name:"Wei Wang") AND affiliation-org-name:"Tsinghua University"':
+        records(18, 'Wei', 'Wang'),
     });
 
     const { structured, text } = await resolve({
@@ -100,11 +97,8 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
 
   it('carries no ranking notice once rows covers every match (rows: 20, 18 returned)', async () => {
     serve({
-      'given-and-family-names:"Wei Wang" AND affiliation-org-name:"Tsinghua University"': records(
-        18,
-        'Wei',
-        'Wang',
-      ),
+      '(given-and-family-names:"Wei Wang" OR credit-name:"Wei Wang") AND affiliation-org-name:"Tsinghua University"':
+        records(18, 'Wei', 'Wang'),
     });
 
     const { structured, text } = await resolve({
@@ -397,7 +391,8 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
       emails: [],
       institutionNames: [],
     };
-    const jamesPhrase = 'given-and-family-names:"James Beilsten\\-Edmands"';
+    const jamesPhrase =
+      '(given-and-family-names:"James Beilsten\\-Edmands" OR credit-name:"James Beilsten\\-Edmands")';
     const jamesOther = 'other-names:"James Beilsten\\-Edmands"';
     const jamesUnion = `(${jamesPhrase} OR ${jamesOther})`;
     serve({
@@ -432,8 +427,8 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
 
   it('includes the byline clause in the single-anchor name union for byline inputs', async () => {
     const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
-    const bylinePhrase = 'given-and-family-names:"J. Doudna"';
-    const byline = 'given-and-family-names:("Doudna" AND J*)';
+    const bylinePhrase = '(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")';
+    const byline = '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))';
     const bylineOther = 'other-names:"J. Doudna"';
     const bylineUnion = `(${bylinePhrase} OR ${byline} OR ${bylineOther})`;
     serve({

@@ -105,7 +105,7 @@ beforeEach(() => {
 
 describe('security: injection attempts are forwarded as query strings, not executed', () => {
   /** The `doi-self` regex clause for the DOI 10.1000/x"OR*:* (#84). */
-  const HOSTILE_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1000\/[xX]\"[oO][rR]\*\:\*/`;
+  const HOSTILE_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1000\/[xX]\"[oO][rR]\*\:\*/`;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -171,15 +171,24 @@ describe('security: injection attempts are forwarded as query strings, not execu
     // The injected string is wrapped in a Solr field clause on every stage, and its embedded
     // quote is escaped, so the DELETE suffix stays inside the phrase literal.
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
-      'given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"',
+      '(given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-" OR credit-name:"Jennifer Doudna\\"; DELETE FROM records \\-\\-")',
       'other-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"',
     ]);
   });
 
   it.each([
-    ['J. Smith" OR *:*', 'given-and-family-names:"Smith\\" OR \\*\\:\\*"~1'],
-    ['J. Smith" OR (x:*)', 'given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~1'],
-    ['J. Smith"', 'given-and-family-names:("Smith\\"" AND J*)'],
+    [
+      'J. Smith" OR *:*',
+      '(given-and-family-names:"Smith\\" OR \\*\\:\\*"~1 OR credit-name:"Smith\\" OR \\*\\:\\*"~1)',
+    ],
+    [
+      'J. Smith" OR (x:*)',
+      '(given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~1 OR credit-name:"Smith\\" OR \\(x\\:\\*\\)"~1)',
+    ],
+    [
+      'J. Smith"',
+      '(given-and-family-names:("Smith\\"" AND J*) OR credit-name:("Smith\\"" AND J*))',
+    ],
   ])(
     'resolve_researcher: injection in byline words %j is escaped inside the byline phrase (#53)',
     async (name, byline) => {
@@ -291,7 +300,9 @@ describe('security: injection attempts are forwarded as query strings, not execu
     await orcidResolveResearcher.handler(input, ctx);
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('given-and-family-names:"Jane Roe" AND pmid-self:"123"');
+    expect(callParams.q).toBe(
+      '(given-and-family-names:"Jane Roe" OR credit-name:"Jane Roe") AND pmid-self:"123"',
+    );
   });
 
   it('resolve_researcher: valid hostile DOI punctuation stays escaped at every fallback (#47, #84)', async () => {
@@ -305,7 +316,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
     await orcidResolveResearcher.handler(input, ctx);
 
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
-      `given-and-family-names:"Jane Roe" AND ${HOSTILE_DOI_CLAUSE}`,
+      `(given-and-family-names:"Jane Roe" OR credit-name:"Jane Roe") AND ${HOSTILE_DOI_CLAUSE}`,
       `other-names:"Jane Roe" AND ${HOSTILE_DOI_CLAUSE}`,
       HOSTILE_DOI_CLAUSE,
     ]);

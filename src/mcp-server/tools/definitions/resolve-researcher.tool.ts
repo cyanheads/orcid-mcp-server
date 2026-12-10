@@ -29,11 +29,10 @@ import type { ExpandedSearchResult } from '@/services/orcid/types.js';
  * a bare "university"/"institute" never marks unrelated institutions as overlapping (#20),
  * in English or in the other languages ORCID affiliations commonly use (#46).
  *
- * Entries are compared against `contentTokens` output, so they are folded (no accents,
- * lowercase), and a word of 3 characters or fewer ("de", "di", "und", "för") never needs
- * listing — it is already dropped. The non-English entries are the same concepts as the
- * English ones, taken from live ORCID `affiliation-org-name` values; a word that names a
- * specific place or institution stays out even when it is also a common word ("para" is
+ * Entries are folded (no accents, lowercase). Short connectives are included for exact
+ * name comparisons, where short tokens are retained. The non-English entries are the same
+ * concepts as the English ones, taken from live ORCID `affiliation-org-name` values. A word
+ * that names a specific place or institution stays out even when it is also common ("para" is
  * the Brazilian state Pará, as in "Universidade Federal do Pará"; "dell" is the Italian
  * "dell'" but also "Dell Medical School").
  */
@@ -118,7 +117,41 @@ const ORG_STOPWORDS = new Set([
   'nationale',
   'nationaal',
   'estadual',
-  // Connectives long enough to survive the length filter ("Università degli Studi di").
+  // Connectives and articles retained in exact matches ("Università degli Studi di").
+  'a',
+  'af',
+  'al',
+  'at',
+  'av',
+  'da',
+  'das',
+  'de',
+  'del',
+  'den',
+  'der',
+  'des',
+  'di',
+  'do',
+  'dos',
+  'du',
+  'e',
+  'en',
+  'et',
+  'fur',
+  'i',
+  'in',
+  'la',
+  'las',
+  'le',
+  'les',
+  'los',
+  'och',
+  'og',
+  'til',
+  'und',
+  'van',
+  'von',
+  'y',
   'degli',
   'della',
   'delle',
@@ -209,13 +242,18 @@ function reorderCommaName(name: string): string {
   return name.trim();
 }
 
+/** Keep affiliation and work anchors outside the two equivalent name fields. */
+function nameFieldGroup(expression: string): string {
+  return `(given-and-family-names:${expression} OR credit-name:${expression})`;
+}
+
 /**
  * The byline clause for a name with initials (#53); undefined when the name has no initial or
  * nothing but initials. Two or more other words form a phrase whose slop absorbs the dropped
  * initials ("Jennifer A. Doudna" → `"Jennifer Doudna"~1`), which keeps phrase precision where
  * an AND of the words would rank repeated-word names ("Wei Wei Wang") above exact ones. One
- * other word pairs with the first initial as a prefix term ("J. Doudna" → `("Doudna" AND J*)`);
- * prefix terms on this field are case- and accent-folded, and a bare letter needs no escaping.
+ * other word pairs with the first initial as a prefix term ("J. Doudna" → `("Doudna" AND J*)`).
+ * A bare initial needs no escaping.
  */
 function bylineClause(name: string): string | undefined {
   const words = splitNameWords(name);
@@ -224,9 +262,11 @@ function bylineClause(name: string): string | undefined {
   const [firstInitial] = initials;
   if (!firstInitial || others.length === 0) return undefined;
   const phrase = escapeSolrValue(others.join(' '));
-  return others.length > 1
-    ? `given-and-family-names:"${phrase}"~${initials.length}`
-    : `given-and-family-names:("${phrase}" AND ${firstInitial.normalize('NFC')}*)`;
+  return nameFieldGroup(
+    others.length > 1
+      ? `"${phrase}"~${initials.length}`
+      : `("${phrase}" AND ${firstInitial.normalize('NFC')}*)`,
+  );
 }
 
 /**
@@ -306,7 +346,10 @@ function computeNameMatch(candidate: ExpandedSearchResult, inputName: string): N
     );
   };
 
-  if (covers(fullName, matchTokens(candidate.givenNames ?? '')[0])) {
+  if (
+    covers(fullName, matchTokens(candidate.givenNames ?? '')[0]) ||
+    (creditName && covers(creditName, matchTokens(creditName)[0]))
+  ) {
     return 'partial';
   }
 
@@ -320,17 +363,14 @@ function computeNameMatch(candidate: ExpandedSearchResult, inputName: string): N
 }
 
 /**
- * Content words of an institution name, in order. Punctuation separates words
+ * Fold an institution name and keep its word order. Punctuation separates words
  * ("Max-Planck-Institute" → max, planck, institute) before the accent-insensitive fold
  * (#35), so "Université de Montréal" and "Universite de Montreal" produce the same words.
- * Tokens of 3 characters or fewer carry too little identity to match on. Generic org words
- * are deliberately *kept* — they position the distinctive words within the name, which is
- * what separates "University of Washington" from "Washington University".
  */
-function contentTokens(name: string): string[] {
+function normalizeInstitutionName(name: string): string {
   return foldForMatching(name.replace(/[^\p{L}\p{M}\p{N}]+/gu, ' '))
-    .split(' ')
-    .filter((t) => t.length > 3);
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 /**
@@ -362,24 +402,35 @@ function sharesWholeRun(a: string[], b: string[]): boolean {
   return false;
 }
 
-function computeInstitutionOverlap(
-  candidate: ExpandedSearchResult,
-  inputAffiliation: string | undefined,
-): boolean {
-  if (!inputAffiliation?.trim()) return false;
-  const inputTokens = contentTokens(inputAffiliation);
-  // An affiliation of nothing but generic org words carries no disambiguating signal (#20).
-  if (!inputTokens.some((t) => !ORG_STOPWORDS.has(t))) return false;
+/** Prepare the input affiliation once for all candidates in the ranking. */
+function institutionOverlapMatcher(
+  affiliation: string | undefined,
+): (candidate: ExpandedSearchResult) => boolean {
+  if (!affiliation) return () => false;
+  const normalized = normalizeInstitutionName(affiliation);
+  const words = normalized.split(' ');
+  if (!normalized || words.every((word) => ORG_STOPWORDS.has(word))) return () => false;
 
-  return candidate.institutionNames.some((inst) =>
-    sharesWholeRun(inputTokens, contentTokens(inst)),
-  );
+  // Short words carry identity in an exact name (MIT, University of Ulm). For a partial
+  // match keep the length filter, so UC Berkeley still overlaps University of California, Berkeley.
+  const contentWords = words.filter((word) => word.length > 3);
+  return (candidate) =>
+    candidate.institutionNames.some((institution) => {
+      const candidateName = normalizeInstitutionName(institution);
+      return (
+        candidateName === normalized ||
+        sharesWholeRun(
+          contentWords,
+          candidateName.split(' ').filter((word) => word.length > 3),
+        )
+      );
+    });
 }
 
 export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
   title: 'Resolve ORCID Researcher',
   description:
-    'Disambiguate an author name to a verified ORCID iD. Returns ranked candidates (5 by default, at most 20 per search stage) with transparent disambiguation signals — name match type (exact/partial/other-name/none), institution overlap flag, and whether a DOI or PMID anchor was used in the query — plus the other names listed on each record. The name is searched as an exact phrase first; when that finds nothing, byline initials (J. Doudna, Jennifer A. Doudna) and then the other names listed on ORCID records are tried. A DOI or PMID anchor is near-deterministic — it filters to researchers who have linked that specific work to their ORCID record; when both are supplied and no name stage matches both together, each anchor is tried with the name (DOI then PMID) before falling back to each anchor alone, and the notice says which anchor matched or answered alone. The ranking covers only the candidates returned: when totalFound is larger, the notice gives the rows value that ranks more and the orcid_search_researchers call that lists the rest, without match signals. Use this tool (not orcid_search_researchers) when the input is an ambiguous name that needs ranked disambiguation. No synthetic scores are used — raw signals only.',
+    'Disambiguate an author name to a verified ORCID iD. Returns ranked candidates (5 by default, at most 20 per search stage) with transparent disambiguation signals — name match type (exact/partial/other-name/none), institution overlap flag, and whether a DOI or PMID anchor was used in the query — plus the other names listed on each record. Searches given and family names and published credit names as exact phrases first, then with byline initials (J. Doudna, Jennifer A. Doudna). Other names are a later fallback. A DOI or PMID anchor is near-deterministic — it filters to researchers who have linked that specific work to their ORCID record; when both are supplied and no name stage matches both together, each anchor is tried with the name (DOI then PMID) before falling back to each anchor alone, and the notice says which anchor matched or answered alone. The ranking covers only the candidates returned: when totalFound is larger, the notice gives the rows value that ranks more and the orcid_search_researchers call that lists the rest, without match signals. Use this tool (not orcid_search_researchers) when the input is an ambiguous name that needs ranked disambiguation. No synthetic scores are used — raw signals only.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -388,7 +439,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       .min(1, { message: BLANK_NAME_MESSAGE, abort: true })
       .refine((name) => name.trim().length > 0, { message: BLANK_NAME_MESSAGE })
       .describe(
-        'Author name to disambiguate: a full name ("Jennifer Doudna"), a byline with initials ("J. Doudna", "Jennifer A. Doudna"), or "Family, Given" ("Doudna, Jennifer", read as Jennifer Doudna). The exact phrase is tried first; initials and other names listed on a record are fallbacks, so a full name gives the most precise candidates.',
+        'Author name to disambiguate: a full name ("Jennifer Doudna"), a byline with initials ("J. Doudna", "J.-L. Picard"), or "Family, Given" ("Doudna, Jennifer", read as Jennifer Doudna). Exact phrases across full and credit names precede byline and other-name fallbacks.',
       ),
     affiliation: z
       .string()
@@ -404,7 +455,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       )
       .optional()
       .describe(
-        'Complete DOI of a work authored by this researcher, bare (10.1126/science.1225829) or as a https://doi.org/, https://dx.doi.org/, or doi: form. Requires 10., digits, a slash, and a non-whitespace suffix; blank means unset. Acts as a near-deterministic anchor — filters to researchers who linked this DOI to their ORCID record, matched in any letter case and whether the record holds it bare or as one of those forms.',
+        'Complete DOI of a work authored by this researcher, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Requires 10., digits, a slash, and a non-whitespace suffix; blank means unset. Acts as a near-deterministic anchor — filters to researchers who linked this DOI to their ORCID record, matched in any letter case and whether the record holds it bare or as one of those forms.',
       ),
     pmid: z
       .string()
@@ -446,12 +497,12 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
             nameMatchType: z
               .enum(['exact', 'partial', 'other-name', 'none'])
               .describe(
-                'How closely the candidate name matches the input name, compared case- and accent-insensitively (José = Jose): exact (full match), partial (token overlap, where a leading or single-surname initial such as J. matches a first given name starting with J, while middle and secondary initials are ignored), other-name (match on alternate name), or none.',
+                'How closely the candidate matches the input name, compared case- and accent-insensitively (José = Jose): exact (the full or credit name matches), partial (name token overlap, with the first-name prefix for eligible leading or single-surname initials), other-name (match on an alternate name), or none.',
               ),
             institutionOverlap: z
               .boolean()
               .describe(
-                "True when the provided affiliation and one of the candidate's institutions are the same name, or one appears inside the other as a contiguous run of words (so an abbreviated form still matches its full name). A single shared word such as a city or surname is not enough.",
+                "True for a folded exact institution name, including a short acronym, or a contiguous run of the full name's content words. Generic-only names and runs carry no overlap signal.",
               ),
             anchorType: z
               .enum(['doi', 'pmid', 'none'])
@@ -603,9 +654,10 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     // without it, then the other names listed on records. Folding other-names into the first
     // query was rejected — a hyphenated other name ("Chih-Wei Wang") contains a common name's
     // phrase and crowds exact matches out of the candidate pool.
-    const phrase = `given-and-family-names:"${escapeSolrValue(name)}"`;
+    const quotedName = `"${escapeSolrValue(name)}"`;
+    const phrase = nameFieldGroup(quotedName);
     const byline = bylineClause(name);
-    const otherNames = `other-names:"${escapeSolrValue(name)}"`;
+    const otherNames = `other-names:${quotedName}`;
     const primaryQuery = stage(phrase, true);
     const fallbackQueries = [
       ...(byline && affiliationClause ? [stage(byline, true)] : []),
@@ -667,11 +719,11 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       candidateCount: finalResponse.results.length,
     });
 
-    // Score and sort candidates
+    const matchesInstitution = institutionOverlapMatcher(input.affiliation);
     const scored = finalResponse.results.map((r) => ({
       candidate: r,
       nameMatch: computeNameMatch(r, name),
-      instOverlap: computeInstitutionOverlap(r, input.affiliation),
+      instOverlap: matchesInstitution(r),
     }));
 
     // Sort: exact > partial > other-name > none, then institution overlap within each tier
