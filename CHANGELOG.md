@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.3](changelog/0.4.x/0.4.3.md) — 2026-12-10
+
+Match published credit names, hyphenated initials, and www.doi.org URLs, and support grant-number prefix searches.
+
 ## [0.4.2](changelog/0.4.x/0.4.2.md) — 2026-12-06
 
 Add external_id and peer_review_issn search filters, CSV current/past institution split, works DOI filtering, peer-review put_code detail, unhyphenated ORCID iDs, activity externalIds and region, opt-in usage reports, and resolver and detail-404 fixes.
