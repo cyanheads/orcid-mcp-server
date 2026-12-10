@@ -8,6 +8,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { deprecatedIdNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
+import { formatDateRange } from '@/mcp-server/tools/format-date-range.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
@@ -224,7 +225,10 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
         if (a.role) lines.push(`  Role: ${singleLine(a.role)}`);
         // `present` is an open end, not a standalone claim — it renders only when a
         // start date anchors it. With neither date, ORCID stated nothing; render nothing.
-        const dateRange = a.startDate ? `${a.startDate} – ${a.endDate ?? 'present'}` : a.endDate;
+        const dateRange =
+          a.startDate && !a.endDate
+            ? `${a.startDate} – present`
+            : formatDateRange(a.startDate, a.endDate);
         if (dateRange) lines.push(`  Dates: ${dateRange}`);
         if (a.organization?.city) lines.push(`  City: ${singleLine(a.organization.city)}`);
         if (a.organization?.region) lines.push(`  Region: ${singleLine(a.organization.region)}`);

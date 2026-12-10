@@ -21,6 +21,11 @@ let status = 200;
 const http = createFetchMock([
   {
     method: 'GET',
+    match: (r) => r.url.endsWith(`/${id}/research-resources`),
+    respond: () => Response.json({ group: [{ 'research-resource-summary': [payload] }] }),
+  },
+  {
+    method: 'GET',
     match: (r) => r.url.endsWith(`/${id}/research-resource/5724`),
     respond: (request) => {
       request.signal.throwIfAborted();
@@ -139,6 +144,8 @@ describe('allocation detail contract', () => {
       resources: [{ returnedItemCount: 25, nextItemOffset: 25, itemsTruncated: true }],
     });
     expect(normal.structuredContent).not.toHaveProperty('itemLimitNotice');
+    expect(normal.structuredContent).not.toHaveProperty('notice');
+    expect(JSON.stringify(normal.content)).not.toContain('Reduce item_offset');
     const full = await call({ item_limit: 100 });
     expect(full.structuredContent).toMatchObject({
       truncated: true,
@@ -161,20 +168,56 @@ describe('allocation detail contract', () => {
     });
     for (const offset of [150, 151]) {
       const result = await call({ item_offset: offset });
+      const notice = `Item offset ${offset} is at or beyond itemCount (150). Reduce item_offset to page through the allocation items.`;
       expect(result.structuredContent).toMatchObject({
+        notice,
         truncated: false,
-        resources: [{ items: [], returnedItemCount: 0, itemsTruncated: false }],
+        resources: [
+          {
+            items: [],
+            itemCount: 150,
+            itemOffset: offset,
+            returnedItemCount: 0,
+            itemsTruncated: false,
+          },
+        ],
       });
+      expect(JSON.stringify(result.content)).toContain(notice);
       expect(
         (result.structuredContent as { resources: { nextItemOffset?: number }[] }).resources[0],
       ).not.toHaveProperty('nextItemOffset');
       expect(JSON.stringify(result.content)).not.toContain('Next item offset');
     }
     payload = { 'put-code': 5724 };
-    expect((await call()).structuredContent).toMatchObject({
+    const empty = await call({ item_offset: 1 });
+    expect(empty.structuredContent).toMatchObject({
       resources: [{ items: [], itemCount: 0, itemsTruncated: false }],
     });
+    expect(empty.structuredContent).not.toHaveProperty('notice');
+    expect(JSON.stringify(empty.content)).not.toContain('Reduce item_offset');
+    expect(JSON.stringify(empty.content)).not.toContain('**Period:**');
   });
+
+  it.each([
+    ['Start', 'start-date', 'startDate', 'endDate'],
+    ['End', 'end-date', 'endDate', 'startDate'],
+  ] as const)(
+    'renders a proposal date with only its %s endpoint',
+    async (label, rawKey, key, absent) => {
+      payload = {
+        'put-code': 5724,
+        proposal: { [rawKey]: { year: { value: '2020' }, month: { value: '05' } } },
+      };
+      for (const args of [{ orcid_id: id }, { orcid_id: id, put_code: 5724 }]) {
+        const result = await runToolContract(orcidGetResearchResources, args);
+        expect(result.isError).toBeFalsy();
+        const [resource] = (result.structuredContent as { resources: object[] }).resources;
+        expect(resource).toHaveProperty(key, '2020-05');
+        expect(resource).not.toHaveProperty(absent);
+        expect(JSON.stringify(result.content)).toContain(`**Period:** ${label}: 2020-05`);
+      }
+    },
+  );
 
   it('pages large items by count alone, repeating proposal metadata on every page', async () => {
     const title = 'Metadata '.repeat(500);

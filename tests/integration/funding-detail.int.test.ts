@@ -32,7 +32,7 @@ describe('selected funding detail', () => {
                 source: { 'source-name': { value: 'First' } },
               },
               {
-                'start-date': { year: { value: '2021' } },
+                'end-date': { year: { value: '2020' } },
                 source: {
                   'source-name': { value: 'Second' },
                   'source-client-id': { path: 'APP-2' },
@@ -49,14 +49,36 @@ describe('selected funding detail', () => {
       fundingCount: 1,
       funding: [
         {
-          periods: [{ startDate: '2020' }, { startDate: '2021' }],
+          periods: [{ startDate: '2020' }, { endDate: '2020' }],
           sources: [{ name: 'First' }, { name: 'Second' }],
         },
       ],
     });
-    expect(text(result)).toContain('2020; 2021');
+    expect(text(result)).toContain('**Period:** Start: 2020');
+    expect(text(result)).toContain('**Periods:** Start: 2020; End: 2020');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['Start', 'start-date', 'startDate', 'endDate'],
+    ['End', 'end-date', 'endDate', 'startDate'],
+  ] as const)(
+    'labels a detail date with only its %s endpoint',
+    async (label, rawKey, key, absent) => {
+      vi.stubGlobal('fetch', async () =>
+        Response.json({
+          'put-code': 2329252,
+          [rawKey]: { year: { value: '2020' }, month: { value: '05' }, day: { value: '12' } },
+        }),
+      );
+      const result = await runToolContract(orcidGetFunding, { orcid_id: id, put_code: 2329252 });
+      expect(result.isError).toBeFalsy();
+      const [record] = (result.structuredContent as { funding: object[] }).funding;
+      expect(record).toHaveProperty(key, '2020-05-12');
+      expect(record).not.toHaveProperty(absent);
+      expect(text(result)).toContain(`**Period:** ${label}: 2020-05-12`);
+    },
+  );
 
   it('selects only the captured deposit and preserves decimal text and source', async () => {
     const award = JSON.parse(

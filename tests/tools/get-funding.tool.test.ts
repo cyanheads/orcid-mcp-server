@@ -218,7 +218,7 @@ describe('orcidGetFunding', () => {
     ]);
     expect(structured.funding[1]?.periods).toBeUndefined();
     const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-    expect(text).toContain('**Periods:** 1985-01; 1991-08 – 1994-07; 1994-08 – 1998-07');
+    expect(text).toContain('**Periods:** Start: 1985-01; 1991-08 – 1994-07; 1994-08 – 1998-07');
     expect(text.match(/\*\*Periods:\*\*/g)).toHaveLength(1);
   });
 

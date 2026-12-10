@@ -12,6 +12,7 @@ import {
   mergeCheckFailedNotice,
 } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
+import { formatDateRange } from '@/mcp-server/tools/format-date-range.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
@@ -173,7 +174,7 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
       .string()
       .optional()
       .describe(
-        'Notes on this answer, in order: that the iD could not be checked for a merge into another iD (an empty result is then unconfirmed; call again), that a deprecated iD was served from its primary iD, and that no research resources were found — this section is sparsely populated across ORCID profiles.',
+        'Notes on this answer, in order: that the iD could not be checked for a merge into another iD (an empty result is then unconfirmed; call again), that a deprecated iD was served from its primary iD, that no research resources were found (this section is sparsely populated across ORCID profiles), or that a detail offset is at or beyond the end of a nonempty allocation (reduce item_offset).',
       ),
   },
 
@@ -240,11 +241,16 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
       }
       if (!record) throw ctx.fail('resource_not_found');
       const { orcidId: bareId, data: detail } = record;
-      const notice = deprecatedIdNotice(requestedId, bareId);
-      if (notice) ctx.enrich.notice(notice);
       const offset = input.item_offset ?? 0;
       const requestedLimit = input.item_limit ?? DEFAULT_ITEM_LIMIT;
       const { items, ...proposal } = detail;
+      const notice = joinNotices(
+        deprecatedIdNotice(requestedId, bareId),
+        items.length > 0 &&
+          offset >= items.length &&
+          `Item offset ${offset} is at or beyond itemCount (${items.length}). Reduce item_offset to page through the allocation items.`,
+      );
+      if (notice) ctx.enrich.notice(notice);
       const page = items.slice(offset, offset + Math.min(requestedLimit, MAX_ITEM_LIMIT));
       const next = offset + page.length;
       const more = next < items.length;
@@ -380,10 +386,8 @@ function renderResources(result: ResourceResult): { type: 'text'; text: string }
         );
       }
     }
-    if (r.startDate || r.endDate) {
-      const period = [r.startDate, r.endDate].filter(Boolean).join(' – ');
-      lines.push(`**Period:** ${period}`);
-    }
+    const period = formatDateRange(r.startDate, r.endDate);
+    if (period) lines.push(`**Period:** ${period}`);
     if (r.url) lines.push(`**URL:** ${singleLine(r.url)}`);
     if (r.externalIds.length) {
       lines.push(`**IDs:** ${formatExternalIds(r.externalIds)}`);

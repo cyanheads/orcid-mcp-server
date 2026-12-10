@@ -387,6 +387,40 @@ describe('orcidGetAffiliations', () => {
     expect(text).not.toContain('present');
   });
 
+  it('labels an end date when no start date was deposited', async () => {
+    const id = '0000-0002-1825-0097';
+    mockGetAffiliations.mockResolvedValueOnce(
+      normalizeActivities(
+        {
+          employments: {
+            'affiliation-group': [
+              {
+                summaries: [
+                  {
+                    'employment-summary': {
+                      'end-date': { year: { value: '2020' }, month: { value: '05' } },
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        ['employment'],
+        id,
+      ),
+    );
+    const result = await runToolContract(orcidGetAffiliations, {
+      orcid_id: id,
+      types: ['employment'],
+    });
+    expect(result.isError).toBeFalsy();
+    const [affiliation] = (result.structuredContent as { affiliations: object[] }).affiliations;
+    expect(affiliation).toHaveProperty('endDate', '2020-05');
+    expect(affiliation).not.toHaveProperty('startDate');
+    expect(JSON.stringify(result.content)).toContain('Dates: End: 2020-05');
+  });
+
   it('formats empty affiliations', () => {
     const output = orcidGetAffiliations.output.parse({
       orcidId: '0000-0002-1825-0097',

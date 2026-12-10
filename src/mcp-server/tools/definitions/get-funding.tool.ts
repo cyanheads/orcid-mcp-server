@@ -13,6 +13,7 @@ import {
   existenceCheckFailedNotice,
 } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
+import { formatDateRange } from '@/mcp-server/tools/format-date-range.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
@@ -339,10 +340,10 @@ function renderFunding(result: FundingResult): { type: 'text'; text: string }[] 
     if (f.externalIds.length) {
       lines.push(`**IDs:** ${formatExternalIds(f.externalIds)}`);
     }
-    const dateRange = [f.startDate, f.endDate].filter(Boolean).join(' – ');
+    const dateRange = formatDateRange(f.startDate, f.endDate);
     if (dateRange) lines.push(`**Period:** ${dateRange}`);
     if (f.periods) {
-      const periods = f.periods.map((p) => [p.startDate, p.endDate].filter(Boolean).join(' – '));
+      const periods = f.periods.map((p) => formatDateRange(p.startDate, p.endDate));
       lines.push(`**Periods:** ${periods.join('; ')}`);
     }
     if (f.url) lines.push(`**URL:** ${singleLine(f.url)}`);

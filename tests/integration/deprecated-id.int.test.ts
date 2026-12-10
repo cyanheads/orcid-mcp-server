@@ -387,6 +387,28 @@ describe('a deprecated ORCID iD on the endpoints that never redirect', () => {
       `/${PRIMARY}/research-resource/${ALLOCATION_PUT_CODE}`,
     ]);
   });
+
+  it('keeps merge and cap notices when allocation paging exhausts the primary record', async () => {
+    const result = await runToolContract(orcidGetResearchResources, {
+      orcid_id: DEPRECATED,
+      put_code: ALLOCATION_PUT_CODE,
+      item_offset: 14,
+      item_limit: 101,
+    });
+    const exhausted =
+      'Item offset 14 is at or beyond itemCount (14). Reduce item_offset to page through the allocation items.';
+    const capped = 'Requested item_limit 101; effective maximum is 100 items per page.';
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      orcidId: PRIMARY,
+      notice: `${NOTICE} ${exhausted}`,
+      itemLimitNotice: capped,
+      resources: [{ items: [], returnedItemCount: 0, itemsTruncated: false }],
+    });
+    const text = JSON.stringify(result.content);
+    expect(text).toContain(`${NOTICE} ${exhausted}`);
+    expect(text).toContain(capped);
+  });
 });
 
 describe('a deprecated ORCID iD whose primary record lacks what was asked', () => {
