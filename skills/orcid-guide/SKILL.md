@@ -4,7 +4,7 @@ description: Gates, identifier chains, and Solr query syntax for the orcid_* too
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -39,7 +39,7 @@ Put-codes belong to one record. A work put-code sent with another researcher's i
 - **Absence is not evidence.** An empty or short works, funding, affiliation, or peer-review list means nothing public was added. Never report "no publications", "no grants", or "never worked at X" from ORCID, and a name with no ORCID record may still be a real, published researcher.
 - **Weigh who asserted it.** On every item, a source with `selfAsserted: true` is the researcher's own claim (a search-and-link tool acting for them included); `false` means a member organization (or another ORCID user) asserted it. To check a disputed affiliation or authorship, an item the organization concerned asserted is evidence from outside the researcher; a self-asserted one is their word alone.
 - **Institutions span past and present.** The `affiliation` search field and `institutionNames` on search and resolver rows include former institutions. On non-empty pages, `orcid_search_researchers` also runs `/csv-search/` to attach `currentInstitutionNames` and `pastInstitutionNames` per row (empty arrays mean none listed; both fields are omitted with a notice when CSV enrichment fails or misses a row; `orcid_resolve_researcher` does not split them). To filter search results to current or former institutions only, use the raw fields in the query table below. An affiliation without `endDate` is open-ended as deposited, not proof of a current post.
-- **Confirm a grant-number hit.** `grant_number` matches the number's parts as a phrase, not as an exact identifier. Read each hit's `orcid_get_funding` summary and check `grantNumbers` holds the exact number. Several people (PI and co-investigators) can list one award; a deposit's detail-view `contributors` can say who led it (`lead`, `co-lead`) and who was `supported-by`, but is often empty.
+- **Confirm a grant-number hit.** `grant_number` phrase-matches whole parts. Use a single alphanumeric part followed by `*` for a prefix search (`R01GM*`). Read each hit's `orcid_get_funding` summary and check `grantNumbers` holds the exact number. Several people (PI and co-investigators) can list one award; a deposit's detail-view `contributors` can say who led it (`lead`, `co-lead`) and who was `supported-by`, but is often empty.
 - **Take the DOI with `relationship: self`.** A work's `externalIds` can also carry `part-of` identifiers that name its container, such as the journal's ISSN or the book's ISBN.
 - **Work detail is one version.** The put-code `orcid_get_works` returns is the group's preferred version, so `orcid_get_work_detail` shows that source's record: its `externalIds` and `sources` can be fewer than the work list shows (keep the list's), and `abstract` and `contributors` appear only when that source deposited them. Empty `contributors` does not mean a sole author. Missing abstract or byline: take the DOI or PMID to Crossref or PubMed.
 - **Ask for the put-codes you need.** Large-collaboration records are big, so a full batch of 100 can run past a megabyte; send the subset the task uses.
@@ -62,7 +62,7 @@ Put-codes belong to one record. A work put-code sent with another researcher's i
 
 ### Slice a works list
 
-`dois` keeps works holding at least one of up to 100 DOIs (bare, `doi:`, or `doi.org`/`dx.doi.org` URL forms; matched case- and prefix-insensitively across every `doi` entry on each work group regardless of relationship, even when `include_external_ids: false`). It composes with `work_types` and `year_from`/`year_to`, and requested DOIs absent from every work on the record are reported record-wide in `unmatchedDois` (`**Unmatched DOIs:**`). `work_types` takes ORCID's work-type vocabulary, which the schema lists: `journal-article`, `preprint`, `conference-paper`, `book-chapter`, `dissertation-thesis`, `software`, and `data-set` (never `dataset`), among others. It matches the preferred version's type, and a preprint and its journal article can appear as two works. `year_from` and `year_to` read the leading year of `publicationDate`; dates carry whatever precision was deposited (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`), so never pad a missing month or day. Undated works drop out under a year filter and the notice counts them; when completeness matters, run the type filter alone and check them. `workCount` is the whole record, `matchedCount` the filtered set; page with `nextOffset` and the same filters until it is absent.
+`dois` keeps works holding at least one of up to 100 DOIs (bare, `doi:`, or `doi.org`, `dx.doi.org`, or `www.doi.org` URL forms; matched case- and prefix-insensitively across every `doi` entry on each work group regardless of relationship, even when `include_external_ids: false`). It composes with `work_types` and `year_from`/`year_to`, and requested DOIs absent from every work on the record are reported record-wide in `unmatchedDois` (`**Unmatched DOIs:**`). `work_types` takes ORCID's work-type vocabulary, which the schema lists: `journal-article`, `preprint`, `conference-paper`, `book-chapter`, `dissertation-thesis`, `software`, and `data-set` (never `dataset`), among others. It matches the preferred version's type, and a preprint and its journal article can appear as two works. `year_from` and `year_to` read the leading year of `publicationDate`; dates carry whatever precision was deposited (`YYYY`, `YYYY-MM`, or `YYYY-MM-DD`), so never pad a missing month or day. Undated works drop out under a year filter and the notice counts them; when completeness matters, run the type filter alone and check them. `workCount` is the whole record, `matchedCount` the filtered set; page with `nextOffset` and the same filters until it is absent.
 
 ### From a work to its people
 
@@ -82,6 +82,7 @@ Put-codes belong to one record. A work put-code sent with another researcher's i
 | `ringgold-org-id` | A Ringgold ID, bare digits (`ringgold-org-id:6752`) |
 | `fundref-org-id` | A funder, as the full quoted URL ORCID stores (`fundref-org-id:"http://dx.doi.org/10.13039/100000001"`); bare and `https://doi.org/` forms match nothing |
 | `work-titles`, `funding-titles` | Words in work or funding titles |
+| `grant-numbers` | A grant-number phrase, or a prefix within one token (`grant-numbers:R01GM*`) |
 | `peer-review-group-id` | Peer-review group ID, quoted with its prefix (`issn`, `fundref`, `orcid-generated`, `publons`, `ringgold`, e.g. `peer-review-group-id:"issn:1476-4687"`); print and electronic ISSNs are distinct, so combine them with `OR`: `peer-review-group-id:"issn:0028-0836" OR peer-review-group-id:"issn:1476-4687"` |
 | `peer-review-role` | Reviewer role on peer-review records (e.g. `reviewer`, `editor`, `chair`) |
 | `peer-review-type` | Review type on peer-review records (e.g. `review`, `evaluation`, `grant-review`) |
