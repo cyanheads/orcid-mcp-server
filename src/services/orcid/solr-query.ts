@@ -82,7 +82,7 @@ export type Spelling = 'all' | 'typed';
  * curly apostrophes only in `given-and-family-names`; in every other text field a record matches
  * only the spelling it was written in. The spellings are the value as typed, in {@link toNfc}
  * form, with every apostrophe as U+0027 and with every one as U+2019, and each of those through
- * {@link foldLatinLetters}: the value as typed first, then up to three more (a value mixing both
+ * {@link foldLatinLetters}: the value as typed first, then up to five more (a value mixing both
  * apostrophes keeps its own spelling beside the two single-apostrophe ones). A value with neither
  * an apostrophe nor a Latin letter to fold stays one phrase, exactly as before. An unaccented
  * value has no accented spelling to add.
