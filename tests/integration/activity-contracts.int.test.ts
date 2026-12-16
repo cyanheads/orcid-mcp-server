@@ -132,6 +132,102 @@ const BLIND_PEER_REVIEW_DETAIL = {
   },
 };
 
+/** `YYYY-MM` or `YYYY-MM-DD` as ORCID publishes a date. */
+const orcidDate = (date: string) => {
+  const [year, month, day] = date.split('-');
+  return { year: { value: year }, month: { value: month }, day: day ? { value: day } : null };
+};
+
+/** One funding deposit as `/fundings` lists it, reduced to the fields under test and titled by its code. */
+const fundingDeposit = (
+  putCode: number,
+  grantNumber: string | undefined,
+  source: object,
+  start?: string,
+  end?: string,
+) => ({
+  'put-code': putCode,
+  title: { title: { value: `Award ${putCode}` } },
+  type: 'grant',
+  'external-ids': {
+    'external-id': grantNumber
+      ? [
+          {
+            'external-id-type': 'grant_number',
+            'external-id-value': grantNumber,
+            'external-id-url': null,
+            'external-id-relationship': 'self',
+          },
+        ]
+      : [],
+  },
+  'start-date': start ? orcidDate(start) : null,
+  'end-date': end ? orcidDate(end) : null,
+  source,
+});
+
+/** iD whose record holds one award deposited three times, for three award periods. */
+const RENEWED_AWARD_ID = '0000-0002-3489-8176';
+const DAVID_POTTER = {
+  'source-orcid': { path: RENEWED_AWARD_ID },
+  'source-name': { value: 'David Potter' },
+};
+/**
+ * Two of the 22 groups GET /v3.0/0000-0002-3489-8176/fundings lists. The three deposits tie on
+ * `display-index`, and ORCID reorders such ties between responses; this is one order it served,
+ * with neither the lowest put-code nor the earliest period first.
+ */
+const RENEWED_AWARD_FUNDINGS = {
+  group: [
+    { 'funding-summary': [fundingDeposit(285499, 'AA02371 NIAAA', DAVID_POTTER, '1976-10')] },
+    {
+      'funding-summary': [
+        fundingDeposit(285523, 'EY06338 NEI', DAVID_POTTER, '1994-08', '1998-07'),
+        fundingDeposit(285511, 'EY06338 NEI', DAVID_POTTER, '1985-01'),
+        fundingDeposit(285513, 'EY06338 NEI', DAVID_POTTER, '1991-08', '1994-07'),
+      ],
+    },
+  ],
+};
+
+/** iD whose record lists the same awards under the full and the core NIH project number. */
+const NIH_AWARDS_ID = '0000-0003-4028-424X';
+const PAUL_HAMILTON = {
+  'source-orcid': { path: NIH_AWARDS_ID },
+  'source-name': { value: 'Paul Hamilton' },
+};
+const DIMENSIONS_WIZARD = {
+  'source-client-id': { path: '0000-0003-2174-0924' },
+  'source-name': { value: 'DimensionsWizard' },
+  'assertion-origin-orcid': { path: NIH_AWARDS_ID },
+  'assertion-origin-name': { value: 'Paul Hamilton' },
+};
+/** Four of the 24 groups GET /v3.0/0000-0003-4028-424X/fundings lists. */
+const NIH_AWARDS_FUNDINGS = {
+  group: [
+    {
+      'funding-summary': [fundingDeposit(730743, undefined, PAUL_HAMILTON, '2019-09', '2022-08')],
+    },
+    {
+      'funding-summary': [
+        fundingDeposit(217039, '1R43DK077393-01', DIMENSIONS_WIZARD, '2006-09-30', '2008-09-29'),
+        fundingDeposit(191954, '1R43DK077393-01', DIMENSIONS_WIZARD, '2006-09-30', '2008-09-29'),
+      ],
+    },
+    {
+      'funding-summary': [
+        fundingDeposit(217042, '1559771', DIMENSIONS_WIZARD, '2015-09-15', '2016-05-31'),
+        fundingDeposit(191955, '1559771', DIMENSIONS_WIZARD, '2015-09-15', '2016-05-31'),
+      ],
+    },
+    {
+      'funding-summary': [
+        fundingDeposit(730715, 'R43DK077393', DIMENSIONS_WIZARD, '2006-09-30', '2008-09-29'),
+      ],
+    },
+  ],
+};
+
 /** Checksum-valid iD whose /person probe fails with HTTP 400 (non-transient). */
 const PROBE_FAIL_ID = '0000-0003-0000-0003';
 /** Checksum-valid iD whose /person probe aborts mid-flight. */
@@ -181,6 +277,16 @@ beforeAll(() => {
       method: 'GET',
       match: `${BASE}/${PROBE_FAIL_ID}/person`,
       respond: () => new Response('', { status: 400 }),
+    },
+    {
+      method: 'GET',
+      match: `${BASE}/${RENEWED_AWARD_ID}/fundings`,
+      respond: () => Response.json(RENEWED_AWARD_FUNDINGS),
+    },
+    {
+      method: 'GET',
+      match: `${BASE}/${NIH_AWARDS_ID}/fundings`,
+      respond: () => Response.json(NIH_AWARDS_FUNDINGS),
     },
   );
   http.install();
@@ -277,6 +383,89 @@ toolContractSuite(orcidGetFunding, {
         );
       },
     },
+    {
+      name: 'lists every deposit of a renewed award with its own put-code and dates (#112)',
+      input: { orcid_id: RENEWED_AWARD_ID },
+      expected: { view: 'summary', fundingCount: 2, totalCount: 2 },
+      assert: (result) => {
+        const source = { name: 'David Potter', selfAsserted: true };
+        const { funding } = result.structuredContent as { funding: Record<string, unknown>[] };
+        expect(funding[0]).toMatchObject({ putCode: 285499 });
+        expect(funding[0]).not.toHaveProperty('deposits');
+        expect(funding[1]).toMatchObject({
+          putCode: 285511,
+          title: 'Award 285511',
+          startDate: '1985-01',
+          periods: [
+            { startDate: '1985-01' },
+            { startDate: '1991-08', endDate: '1994-07' },
+            { startDate: '1994-08', endDate: '1998-07' },
+          ],
+          sources: [source],
+        });
+        expect(funding[1]).not.toHaveProperty('endDate');
+        expect(funding[1]?.deposits).toStrictEqual([
+          { putCode: 285511, source, startDate: '1985-01' },
+          { putCode: 285513, source, startDate: '1991-08', endDate: '1994-07' },
+          { putCode: 285523, source, startDate: '1994-08', endDate: '1998-07' },
+        ]);
+        const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+        expect(text).toContain(
+          '**Periods:** Start: 1985-01; 1991-08 – 1994-07; 1994-08 – 1998-07\n',
+        );
+        expect(text.match(/^\*\*Deposits:\*\*.*$/gm)).toEqual([
+          '**Deposits:** 285511 (Start: 1985-01) from David Potter (self-asserted); 285513 (1991-08 – 1994-07) from David Potter (self-asserted); 285523 (1994-08 – 1998-07) from David Potter (self-asserted)',
+        ]);
+      },
+    },
+    {
+      name: 'returns only the award a full grant number matches, deposits included (#112, #114)',
+      input: { orcid_id: NIH_AWARDS_ID, grant_number: '1r43dk077393' },
+      expected: { view: 'summary', fundingCount: 1, totalCount: 4 },
+      assert: (result) => {
+        expect(result.structuredContent).not.toHaveProperty('notice');
+        const { funding } = result.structuredContent as { funding: Record<string, unknown>[] };
+        const source = {
+          name: 'DimensionsWizard',
+          assertionOriginName: 'Paul Hamilton',
+          selfAsserted: true,
+        };
+        const dates = { startDate: '2006-09-30', endDate: '2008-09-29' };
+        expect(funding).toHaveLength(1);
+        expect(funding[0]?.deposits).toStrictEqual([
+          { putCode: 191954, source, ...dates },
+          { putCode: 217039, source, ...dates },
+        ]);
+        expect(funding[0]).not.toHaveProperty('periods');
+        const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+        expect(text).toContain('**Total Funding Records:** 4\n**Returned:** 1\n');
+        expect(text).toContain(
+          '**Deposits:** 191954 (2006-09-30 – 2008-09-29) from Paul Hamilton via DimensionsWizard (self-asserted); 217039 (2006-09-30 – 2008-09-29) from Paul Hamilton via DimensionsWizard (self-asserted)\n',
+        );
+        expect(text).not.toContain('**Periods:**');
+        expect(text).not.toContain('730715');
+      },
+    },
+    {
+      name: 'does not match a whole part inside a longer one (#114)',
+      input: { orcid_id: NIH_AWARDS_ID, grant_number: 'R43DK077393' },
+      expected: { fundingCount: 1, totalCount: 4 },
+      assert: (result) =>
+        expect(result.structuredContent).toMatchObject({ funding: [{ putCode: 730715 }] }),
+    },
+    {
+      name: 'returns no award and says so when no grant number matches (#114)',
+      input: { orcid_id: NIH_AWARDS_ID, grant_number: '1R99XX000000' },
+      expected: { fundingCount: 0, totalCount: 4, funding: [] },
+      assert: (result) => {
+        const notice =
+          'No funding group on this record lists a grant number matching "1R99XX000000" (totalCount 4). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.';
+        expect(result.structuredContent).toHaveProperty('notice', notice);
+        const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+        expect(text).toContain('**Total Funding Records:** 4\n**Returned:** 0');
+        expect(text).toContain(`\n\n> ${notice}`);
+      },
+    },
   ],
   errors: [
     {
@@ -284,6 +473,12 @@ toolContractSuite(orcidGetFunding, {
       input: { orcid_id: MISSING_ID },
       code: JsonRpcErrorCode.NotFound,
       reason: 'profile_not_found',
+    },
+    {
+      name: 'reports a filter value no grant number can match (#114)',
+      input: { orcid_id: NIH_AWARDS_ID, grant_number: '...' },
+      code: JsonRpcErrorCode.InvalidParams,
+      reason: 'unsearchable_value',
     },
   ],
 });

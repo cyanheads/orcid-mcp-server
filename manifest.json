@@ -19,7 +19,8 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "ORCID_CLAMP_LIMITS": "${user_config.ORCID_CLAMP_LIMITS}"
       }
     }
   },
@@ -28,5 +29,13 @@
   },
   "tools_generated": true,
   "prompts_generated": true,
-  "user_config": {}
+  "user_config": {
+    "ORCID_CLAMP_LIMITS": {
+      "type": "boolean",
+      "title": "Allow 1,000 DOIs per call",
+      "description": "Turn off to limit the orcid_get_works dois filter to 100 entries per call instead of 1,000. Page sizes are unaffected.",
+      "required": false,
+      "default": true
+    }
+  }
 }

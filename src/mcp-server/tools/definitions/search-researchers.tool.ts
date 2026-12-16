@@ -8,6 +8,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { clampNotice, joinNotices } from '@/mcp-server/tools/notices.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
+import { unsearchableValue } from '@/mcp-server/tools/unsearchable-value.js';
 import { getOrcidService } from '@/services/orcid/orcid-service.js';
 import {
   DOI_INPUT_PATTERN,
@@ -15,7 +16,9 @@ import {
   escapeSolrValue,
   ISSN_INPUT_PATTERN,
   isExclusionOnlyQuery,
+  isGrantNumberPrefix,
   isInitial,
+  isSearchableValue,
   isValidIssn,
   isValidRorId,
   normalizeIssn,
@@ -32,6 +35,19 @@ const MAX_START = 10_000;
 
 /** The ORCID Public API rejects `rows` above this; a larger request is clamped with a notice. */
 const MAX_ROWS = 1000;
+
+/**
+ * The free-text fields, in input order, each with a valid value for the `unsearchable_value`
+ * hint. When several are unsearchable the error names the first in this order.
+ */
+const FREE_TEXT_EXAMPLES = [
+  ['given_name', '"Jennifer"'],
+  ['family_name', '"Doudna"'],
+  ['affiliation', '"University of California, Berkeley"'],
+  ['keyword', '"CRISPR"'],
+  ['grant_number', '5F31MH010500'],
+  ['external_id', '56573181000'],
+] as const;
 
 const SearchResultSchema = z
   .object({
@@ -110,8 +126,8 @@ function isAbortError(err: unknown, signal: AbortSignal): boolean {
 
 /**
  * Build a Solr query string from structured search parameters. Blank values contribute no
- * clause, so an input with nothing searchable compiles to `''` — which the input schema
- * rejects before the handler runs.
+ * clause, so an all-blank input compiles to `''` — which the input schema rejects before the
+ * handler runs. A value ORCID cannot search still compiles; the handler rejects it.
  */
 function buildSolrQuery(input: {
   given_name?: string | undefined;
@@ -161,7 +177,7 @@ function buildSolrQuery(input: {
     clauses.push(`pmid-self:"${escapeSolrValue(pmid)}"`);
   }
   const grant = input.grant_number?.trim();
-  if (grant && /^[A-Za-z0-9]+\*$/.test(grant)) {
+  if (grant && isGrantNumberPrefix(grant)) {
     clauses.push(`grant-numbers:${grant}`);
   } else {
     pushPhrase('grant-numbers', grant);
@@ -195,14 +211,26 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          "Researcher's given name. Matches a phrase or, for initials such as J. A. and J.-L., matches one given-name prefix per letter.",
+          "Researcher's given name. Matches a phrase or, for initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
-      family_name: z.string().optional().describe("Researcher's family (last) name."),
-      affiliation: z.string().optional().describe('Organization name to filter by. Phrase match.'),
+      family_name: z
+        .string()
+        .optional()
+        .describe(
+          "Researcher's family (last) name. Phrase match. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+        ),
+      affiliation: z
+        .string()
+        .optional()
+        .describe(
+          'Organization name to filter by. Phrase match. Blank means unset; a value with no letter, digit, or emoji is rejected.',
+        ),
       keyword: z
         .string()
         .optional()
-        .describe("Keyword to search in the researcher's keyword fields. Phrase match."),
+        .describe(
+          "Keyword to search in the researcher's keyword fields. Phrase match. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+        ),
       // A blank or whitespace-only value from a form client means "unset": it trims to '',
       // which the pattern admits and buildSolrQuery skips. The pattern also admits padding, so
       // the advertised JSON Schema accepts every value the server does.
@@ -245,13 +273,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          'Grant or award number on a funding item in the researcher record. Case-insensitive phrase match over whole parts split at separators such as hyphens or slashes: 5F31MH010500 also matches 5F31MH010500-03. For a prefix match within one part, use ASCII letters and digits followed by one star (R01GM* or 5F31MH0105*). Other forms keep phrase matching. Not an exact identifier lookup.',
+          'Grant or award number on a funding item in the researcher record. Case-insensitive phrase match over whole parts split at separators such as hyphens or slashes: 5F31MH010500 also matches 5F31MH010500-03. For a prefix match within one part, use ASCII letters and digits followed by one star (R01GM* or 5F31MH0105*). Other forms keep phrase matching. Not an exact identifier lookup; pass the same value as grant_number to orcid_get_funding to see the matching award. Blank means unset; a value with no letter, digit, or emoji is rejected.',
         ),
       external_id: z
         .string()
         .optional()
         .describe(
-          'Profile external identifier value (such as a Scopus Author ID, ResearcherID, or Loop profile ID; e.g. 56573181000 or K-7015-2017). Matched case-insensitively against external-id-reference across all identifier types; confirm the identifier type with orcid_get_profile.',
+          'Profile external identifier value (such as a Scopus Author ID, ResearcherID, or Loop profile ID; e.g. 56573181000 or K-7015-2017). Matched case-insensitively against external-id-reference across all identifier types; confirm the identifier type with orcid_get_profile. Blank means unset; a value with no letter, digit, or emoji is rejected.',
         ),
       peer_review_issn: z
         .string()
@@ -325,6 +353,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
 
   errors: [
     {
+      reason: 'unsearchable_value',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A non-blank given_name, family_name, affiliation, keyword, grant_number, or external_id has no letter, digit, or emoji, so ORCID would ignore it and search on the rest.',
+      recovery:
+        'Set the named field to a value with at least one letter or digit, or omit it to search by the other fields.',
+    },
+    {
       reason: 'query_failed',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'ORCID rejects the compiled Solr query — most often malformed raw query syntax.',
@@ -358,6 +393,22 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
   },
 
   async handler(input, ctx) {
+    // ORCID answers a clause with nothing searchable in it by dropping the clause, so the
+    // broader search would come back reported as a match on every field supplied.
+    for (const [field, example] of FREE_TEXT_EXAMPLES) {
+      const value = input[field]?.trim();
+      if (value && !isSearchableValue(value)) {
+        // Omitting the only field would leave nothing to search, which input validation refuses.
+        const hasOtherFields = buildSolrQuery({ ...input, [field]: undefined }) !== '';
+        const { message, data } = unsearchableValue(
+          field,
+          example,
+          hasOtherFields ? 'search by the other fields' : undefined,
+        );
+        throw ctx.fail('unsearchable_value', message, data);
+      }
+    }
+
     const service = getOrcidService();
     const effectiveQuery = buildSolrQuery(input);
     const rows = Math.min(input.rows, MAX_ROWS);

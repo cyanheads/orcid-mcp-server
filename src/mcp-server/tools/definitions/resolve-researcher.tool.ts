@@ -10,12 +10,14 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { blockquote, singleLine } from '@/mcp-server/tools/third-party-text.js';
+import { unsearchableValue } from '@/mcp-server/tools/unsearchable-value.js';
 import { getOrcidService } from '@/services/orcid/orcid-service.js';
 import {
   DOI_INPUT_PATTERN,
   doiSelfClause,
   escapeSolrValue,
   isInitial,
+  isSearchableValue,
   PMID_INPUT_PATTERN,
   splitNameWords,
   stripIdentifierPrefix,
@@ -242,31 +244,49 @@ function reorderCommaName(name: string): string {
   return name.trim();
 }
 
-/** Keep affiliation and work anchors outside the two equivalent name fields. */
+/**
+ * The words of a name ORCID can search. ORCID drops punctuation standing alone, so counting it
+ * as a word would read "J. -" as a byline and search a bare `J*` (#110).
+ */
+function searchableNameWords(name: string): string[] {
+  return splitNameWords(name).filter(isSearchableValue);
+}
+
+/** Match either name field and add up both scores, so a record matching in both ranks first. */
 function nameFieldGroup(expression: string): string {
   return `(given-and-family-names:${expression} OR credit-name:${expression})`;
 }
 
 /**
+ * The clause for a phrase of two or more words: the given and family names, or a credit name on
+ * a record those do not match. Lucene adds up the scores of every OR branch a record matches and
+ * few records publish a credit name, so overlapping branches rank a longer name that has one
+ * ("José García Moros") above the exact name without one. The exclusion stops the double score,
+ * and the weight keeps a given and family match ahead of a credit-name-only one (#109).
+ */
+function namePhraseClause(phrase: string): string {
+  return `(given-and-family-names:${phrase}^4 OR (credit-name:${phrase} -given-and-family-names:${phrase}))`;
+}
+
+/**
  * The byline clause for a name with initials (#53); undefined when the name has no initial or
- * nothing but initials. Two or more other words form a phrase whose slop absorbs the dropped
- * initials ("Jennifer A. Doudna" → `"Jennifer Doudna"~1`), which keeps phrase precision where
- * an AND of the words would rank repeated-word names ("Wei Wei Wang") above exact ones. One
- * other word pairs with the first initial as a prefix term ("J. Doudna" → `("Doudna" AND J*)`).
- * A bare initial needs no escaping.
+ * no other searchable word. Two or more other words form a phrase whose slop absorbs the
+ * dropped initials ("Jennifer A. Doudna" → `"Jennifer Doudna"~1`), which keeps phrase precision
+ * where an AND of the words would rank repeated-word names ("Wei Wei Wang") above exact ones.
+ * One other word pairs with the first initial as a prefix term
+ * ("J. Doudna" → `("Doudna" AND J*)`). That clause is so broad that it ranks better with both
+ * fields scored: a credit name matching it is usually the person asked for. A bare initial
+ * needs no escaping.
  */
 function bylineClause(name: string): string | undefined {
-  const words = splitNameWords(name);
+  const words = searchableNameWords(name);
   const initials = words.filter(isInitial);
   const others = words.filter((word) => !isInitial(word));
   const [firstInitial] = initials;
   if (!firstInitial || others.length === 0) return undefined;
   const phrase = escapeSolrValue(others.join(' '));
-  return nameFieldGroup(
-    others.length > 1
-      ? `"${phrase}"~${initials.length}`
-      : `("${phrase}" AND ${firstInitial.normalize('NFC')}*)`,
-  );
+  if (others.length > 1) return namePhraseClause(`"${phrase}"~${initials.length}`);
+  return nameFieldGroup(`("${phrase}" AND ${firstInitial.normalize('NFC')}*)`);
 }
 
 /**
@@ -308,7 +328,7 @@ function computeNameMatch(candidate: ExpandedSearchResult, inputName: string): N
   // When non-initial words exist, all Latin initials are dropped from `wordTokens` while
   // `needed` stays based on the unfiltered token count, so middle or secondary initials never
   // satisfy token overlap on their own.
-  const words = splitNameWords(inputName);
+  const words = searchableNameWords(inputName);
   const [leadWord] = words;
   const othersCount = words.filter((word) => !isInitial(word)).length;
   const firstInitial =
@@ -439,13 +459,13 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       .min(1, { message: BLANK_NAME_MESSAGE, abort: true })
       .refine((name) => name.trim().length > 0, { message: BLANK_NAME_MESSAGE })
       .describe(
-        'Author name to disambiguate: a full name ("Jennifer Doudna"), a byline with initials ("J. Doudna", "J.-L. Picard"), or "Family, Given" ("Doudna, Jennifer", read as Jennifer Doudna). Exact phrases across full and credit names precede byline and other-name fallbacks.',
+        'Author name to disambiguate: a full name ("Jennifer Doudna"), a byline with initials ("J. Doudna", "J.-L. Picard"), or "Family, Given" ("Doudna, Jennifer", read as Jennifer Doudna). Exact phrases across full and credit names precede byline and other-name fallbacks. A value with no letter, digit, or emoji is rejected.',
       ),
     affiliation: z
       .string()
       .optional()
       .describe(
-        "Researcher's institution or organization name. Used for institution overlap scoring and optionally as a search constraint.",
+        "Researcher's institution or organization name. Used for institution overlap scoring and optionally as a search constraint. Blank means unset; a value with no letter, digit, or emoji is rejected.",
       ),
     doi: z
       .string()
@@ -519,6 +539,13 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
 
   errors: [
     {
+      reason: 'unsearchable_value',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'name or a non-blank affiliation has no letter, digit, or emoji, so ORCID would ignore it and search on the rest.',
+      recovery:
+        'Set the named field to a value with at least one letter or digit; affiliation can be omitted instead, name is required.',
+    },
+    {
       reason: 'query_failed',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'ORCID rejects a search built from the supplied name, affiliation, or identifier anchor.',
@@ -577,6 +604,22 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
   },
 
   async handler(input, ctx) {
+    // ORCID answers a clause with nothing searchable in it by dropping the clause, so the
+    // candidates would be reported as matching a name or affiliation that was never searched.
+    if (!isSearchableValue(input.name)) {
+      const { message, data } = unsearchableValue('name', '"Jennifer Doudna"');
+      throw ctx.fail('unsearchable_value', message, data);
+    }
+    const affiliation = input.affiliation?.trim();
+    if (affiliation && !isSearchableValue(affiliation)) {
+      const { message, data } = unsearchableValue(
+        'affiliation',
+        '"University of California, Berkeley"',
+        'resolve the name without it',
+      );
+      throw ctx.fail('unsearchable_value', message, data);
+    }
+
     const service = getOrcidService();
     const effectiveRows = Math.min(input.rows, MAX_CANDIDATES);
     ctx.log.info('orcid_resolve_researcher', {
@@ -635,7 +678,6 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
 
     // A "Family, Given" name is read as "Given Family" before any clause is built or compared.
     const name = reorderCommaName(input.name);
-    const affiliation = input.affiliation?.trim();
     const affiliationClause = affiliation
       ? `affiliation-org-name:"${escapeSolrValue(affiliation)}"`
       : undefined;
@@ -655,7 +697,12 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     // query was rejected — a hyphenated other name ("Chih-Wei Wang") contains a common name's
     // phrase and crowds exact matches out of the candidate pool.
     const quotedName = `"${escapeSolrValue(name)}"`;
-    const phrase = nameFieldGroup(quotedName);
+    // Many people with a single name are recorded with it twice ("Suharto Suharto"), and the
+    // weighted clause ranks those records above the exact matches (#109).
+    const phrase =
+      searchableNameWords(name).length > 1
+        ? namePhraseClause(quotedName)
+        : nameFieldGroup(quotedName);
     const byline = bylineClause(name);
     const otherNames = `other-names:${quotedName}`;
     const primaryQuery = stage(phrase, true);

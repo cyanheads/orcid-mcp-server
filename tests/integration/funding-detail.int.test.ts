@@ -1,5 +1,6 @@
 /**
- * @fileoverview Selected funding detail through fetch, normalization and both tool surfaces.
+ * @fileoverview Funding summaries, their grant-number filter, and selected detail through
+ * fetch, normalization and both tool surfaces.
  * @module tests/integration/funding-detail.int.test
  */
 import { readFileSync } from 'node:fs';
@@ -17,8 +18,51 @@ import { initOrcidService } from '@/services/orcid/orcid-service.js';
 const id = '0000-0001-9161-999X';
 const text = (result: Awaited<ReturnType<typeof runToolContract>>) =>
   result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+const quotedLines = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+  text(result)
+    .split('\n')
+    .filter((line) => line.startsWith('>'));
 beforeEach(() => initOrcidService(config, createInMemoryStorage()));
 afterEach(() => vi.unstubAllGlobals());
+
+const DEPRECATED_ID = '0000-0002-7759-8499';
+const PRIMARY_ID = '0000-0001-8143-9338';
+const DEPRECATED_NOTICE = `ORCID iD ${DEPRECATED_ID} is deprecated: ORCID merged it into ${PRIMARY_ID}, and this response reports that primary record. Use ${PRIMARY_ID} in later calls.`;
+
+/** `body` as ORCID answers a merged iD: redirected to the primary record's `section`. */
+function redirected(body: unknown, section: string): Response {
+  const response = Response.json(body);
+  Object.defineProperties(response, {
+    redirected: { value: true },
+    url: { value: `https://pub.orcid.org/v3.0/${PRIMARY_ID}/${section}` },
+  });
+  return response;
+}
+
+describe('deprecated-iD notice text', () => {
+  it.each([
+    [
+      'an empty summary',
+      {},
+      'fundings',
+      { group: [] },
+      `${DEPRECATED_NOTICE} No funding records found. Funding reaches ORCID from the researcher or from member organizations, and most records carry none. Absence does not imply no funding.`,
+    ],
+    [
+      'a populated summary',
+      {},
+      'fundings',
+      { group: [{ 'funding-summary': [{ 'put-code': 10 }] }] },
+      DEPRECATED_NOTICE,
+    ],
+    ['a selected deposit', { put_code: 10 }, 'funding/10', { 'put-code': 10 }, DEPRECATED_NOTICE],
+  ])('renders unescaped on one quoted line for %s', async (_, extra, section, body, notice) => {
+    vi.stubGlobal('fetch', async () => redirected(body, section));
+    const result = await runToolContract(orcidGetFunding, { orcid_id: DEPRECATED_ID, ...extra });
+    expect(result.structuredContent).toMatchObject({ orcidId: PRIMARY_ID, notice });
+    expect(quotedLines(result)).toEqual([`> ${notice}`]);
+  });
+});
 
 describe('selected funding detail', () => {
   it('characterizes summary grouping, own sources and distinct periods with one request', async () => {
@@ -135,7 +179,9 @@ describe('selected funding detail', () => {
         code: JsonRpcErrorCode.NotFound,
         data: {
           reason: 'funding_not_found',
-          recovery: { hint: expect.stringContaining('put_code') },
+          recovery: {
+            hint: expect.stringContaining('putCode, or one from its deposits, as put_code'),
+          },
         },
       },
     });
@@ -190,22 +236,14 @@ describe('selected funding detail', () => {
   });
 
   it('maps a deprecated iD with an absent funding put_code to funding_not_found (#97)', async () => {
-    const deprecatedId = '0000-0002-7759-8499';
-    const primaryId = '0000-0001-8143-9338';
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      if (String(url).endsWith('/person')) {
-        const res = Response.json({ name: null });
-        Object.defineProperties(res, {
-          redirected: { value: true },
-          url: { value: `https://pub.orcid.org/v3.0/${primaryId}/person` },
-        });
-        return res;
-      }
-      return new Response('', { status: 404 });
-    });
+    const fetchMock = vi.fn(async (url: string | URL | Request) =>
+      String(url).endsWith('/person')
+        ? redirected({ name: null }, 'person')
+        : new Response('', { status: 404 }),
+    );
     vi.stubGlobal('fetch', fetchMock);
     const result = await runToolContract(orcidGetFunding, {
-      orcid_id: deprecatedId,
+      orcid_id: DEPRECATED_ID,
       put_code: 12345,
     });
     expect(result.isError).toBe(true);
@@ -416,6 +454,186 @@ describe('selected funding detail', () => {
       error: { code: JsonRpcErrorCode.InvalidParams, data: { reason: 'invalid_arguments' } },
     });
     if ('description_offset' in args) expect(text(result)).toContain('description_offset');
+  });
+});
+
+describe('funding summary deposits (#112)', () => {
+  const nih = { 'source-client-id': { path: 'APP-1' }, 'source-name': { value: 'NIH' } };
+  const year = (value: string) => ({ year: { value } });
+
+  /** Summarize one group holding `summaries` through the real service. */
+  async function summarize(summaries: object[]) {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ group: [{ 'funding-summary': summaries }] }),
+    );
+    const result = await runToolContract(orcidGetFunding, { orcid_id: id });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({ fundingCount: 1, totalCount: 1 });
+    const [record] = (result.structuredContent as { funding: Record<string, unknown>[] }).funding;
+    return { record, lines: text(result).split('\n') };
+  }
+
+  it('lists both deposits one source made for the same dates, which have no periods', async () => {
+    const dates = { 'start-date': year('2015'), 'end-date': year('2016') };
+    const { record, lines } = await summarize([
+      { 'put-code': 217042, source: nih, ...dates },
+      { 'put-code': 191955, source: nih, ...dates },
+    ]);
+    const source = { name: 'NIH', selfAsserted: false };
+    expect(record?.sources).toEqual([source]);
+    expect(record).not.toHaveProperty('periods');
+    expect(record?.deposits).toStrictEqual([
+      { putCode: 191955, source, startDate: '2015', endDate: '2016' },
+      { putCode: 217042, source, startDate: '2015', endDate: '2016' },
+    ]);
+    expect(lines).toContain(
+      '**Deposits:** 191955 (2015 – 2016) from NIH; 217042 (2015 – 2016) from NIH',
+    );
+    expect(lines.filter((line) => line.startsWith('**Periods:**'))).toEqual([]);
+  });
+
+  it('lists a deposit with no dates by its code and source, and one with no source by its code', async () => {
+    const { record, lines } = await summarize([
+      { 'put-code': 1, 'start-date': null, 'end-date': null, source: nih },
+      { 'put-code': 2, 'end-date': year('2016'), source: null },
+      { 'put-code': 3, 'start-date': null, 'end-date': null, source: null },
+    ]);
+    expect(record?.deposits).toStrictEqual([
+      { putCode: 1, source: { name: 'NIH', selfAsserted: false } },
+      { putCode: 2, endDate: '2016' },
+      { putCode: 3 },
+    ]);
+    expect(lines).toContain('**Deposits:** 1 from NIH; 2 (End: 2016); 3');
+  });
+
+  it('builds the record from the deposit the researcher ranked highest', async () => {
+    const { record, lines } = await summarize([
+      { 'put-code': 191955, 'display-index': '0', 'start-date': year('2015') },
+      { 'put-code': 217042, 'display-index': '1', 'start-date': year('2016') },
+    ]);
+    expect(record).toMatchObject({ putCode: 217042, startDate: '2016' });
+    expect(lines).toContain('**Deposits:** 217042 (Start: 2016); 191955 (Start: 2015)');
+  });
+
+  it('adds neither the field nor a line to a group with one deposit', async () => {
+    const { record, lines } = await summarize([
+      { 'put-code': 1, 'start-date': year('2015'), source: nih },
+    ]);
+    expect(record).toMatchObject({ putCode: 1, startDate: '2015' });
+    expect(record).not.toHaveProperty('deposits');
+    expect(lines.filter((line) => line.includes('Deposit'))).toEqual([]);
+  });
+});
+
+describe('funding grant_number filter (#114)', () => {
+  const summary = (putCode: number, ...grantNumbers: string[]) => ({
+    'put-code': putCode,
+    'external-ids': {
+      'external-id': grantNumbers.map((value) => ({
+        'external-id-type': 'grant_number',
+        'external-id-value': value,
+      })),
+    },
+  });
+
+  it.each(['1R43DK077393-01', '1R99XX000000', '...', '  '])(
+    'is ignored when put_code is set: %j',
+    async (grant_number) => {
+      const fetchMock = vi.fn(async (_url: unknown) => Response.json(summary(10, 'X1')));
+      vi.stubGlobal('fetch', fetchMock);
+      const result = await runToolContract(orcidGetFunding, {
+        orcid_id: id,
+        put_code: 10,
+        grant_number,
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        view: 'detail',
+        fundingCount: 1,
+        totalCount: 1,
+        funding: [{ putCode: 10 }],
+      });
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(result.structuredContent).not.toHaveProperty('funding.0.deposits');
+      expect(text(result)).toContain('**Total Funding Records:** 1\n**Returned:** 1\n');
+      expect(text(result)).not.toContain('**Deposits:**');
+      expect(fetchMock.mock.calls.map(([u]) => String(u).split(`/${id}/`)[1])).toEqual([
+        'funding/10',
+      ]);
+    },
+  );
+
+  it.each(['...', '-', '*', ' ½ ', '→'])(
+    'fails on %j, which no grant number can match, before any request',
+    async (grant_number) => {
+      const fetchMock = vi.fn();
+      vi.stubGlobal('fetch', fetchMock);
+      const result = await runToolContract(orcidGetFunding, { orcid_id: id, grant_number });
+      const hint =
+        'Set grant_number to a value with at least one letter or digit, such as 5F31MH010500, or omit it to list every funding group.';
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          code: JsonRpcErrorCode.InvalidParams,
+          message: "grant_number holds only punctuation or symbols, which ORCID's search ignores.",
+          data: { reason: 'unsearchable_value', field: 'grant_number', recovery: { hint } },
+        },
+      });
+      expect(text(result)).toContain(hint);
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it('drops a group whose preferred deposit has no grant number and matches any number a group has', async () => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        group: [
+          { 'funding-summary': [summary(1)] },
+          { 'funding-summary': [{ 'put-code': 2, 'external-ids': null }] },
+          { 'funding-summary': [summary(3, 'SFRH/BD/12345/2006', '1R43DK077393-01')] },
+        ],
+      }),
+    );
+    const result = await runToolContract(orcidGetFunding, {
+      orcid_id: id,
+      grant_number: '1R43DK077393',
+    });
+    expect(result.structuredContent).toMatchObject({
+      fundingCount: 1,
+      totalCount: 3,
+      funding: [{ putCode: 3, grantNumbers: ['SFRH/BD/12345/2006', '1R43DK077393-01'] }],
+    });
+  });
+
+  it.each([
+    [
+      'the no-match notice',
+      [{ 'funding-summary': [summary(1, 'X1')] }],
+      1,
+      'No funding group on this record lists a grant number matching "1R99*" (totalCount 1). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.',
+      '1R99\\*',
+    ],
+    [
+      'the no-funding notice',
+      [],
+      0,
+      'No funding records found. Funding reaches ORCID from the researcher or from member organizations, and most records carry none. Absence does not imply no funding.',
+      '1R99*',
+    ],
+  ])('puts the deprecated-iD notice before %s', async (_, group, totalCount, own, rendered) => {
+    vi.stubGlobal('fetch', async () => redirected({ group }, 'fundings'));
+    const result = await runToolContract(orcidGetFunding, {
+      orcid_id: DEPRECATED_ID,
+      grant_number: '1R99*',
+    });
+    const notice = `${DEPRECATED_NOTICE} ${own}`;
+    expect(result.structuredContent).toMatchObject({
+      orcidId: PRIMARY_ID,
+      fundingCount: 0,
+      totalCount,
+      notice,
+    });
+    expect(quotedLines(result)).toEqual([`> ${notice.replace('1R99*', rendered)}`]);
   });
 });
 

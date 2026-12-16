@@ -6,6 +6,7 @@
  */
 
 import { createApp } from '@cyanheads/mcp-ts-core';
+import { getServerConfig } from './config/server-config.js';
 import { researcherProfileResource } from './mcp-server/resources/definitions/researcher-profile.resource.js';
 import { researcherWorksResource } from './mcp-server/resources/definitions/researcher-works.resource.js';
 import { allToolDefinitions } from './mcp-server/tools/definitions/index.js';
@@ -20,6 +21,9 @@ await createApp({
   prompts: [],
   skills: 'skills',
   setup(core) {
+    // Loaded before the tools register, so a bad value stops startup with the configuration
+    // banner and orcid_get_works advertises the dois bound ORCID_CLAMP_LIMITS sets.
+    getServerConfig();
     initOrcidService(core.config, core.storage);
   },
   instructions:

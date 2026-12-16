@@ -1,12 +1,15 @@
 /**
  * @fileoverview Fetch funding records for a researcher from ORCID: grants, contracts,
- * awards, and salary awards with funder names, grant numbers, and funding periods, or one
- * selected deposit with its amount, description, funding subtype, and contributors.
+ * awards, and salary awards with funder names, grant numbers, funding periods, and the
+ * deposits behind each grouped award, or one selected deposit with its amount, description,
+ * funding subtype, and contributors. ORCID returns the whole list in one response, so the
+ * grant-number filter runs locally over all of it.
  * @module mcp-server/tools/definitions/get-funding.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import {
   checkMerge,
   deprecatedIdNotice,
@@ -15,14 +18,21 @@ import {
 import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { formatDateRange } from '@/mcp-server/tools/format-date-range.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
-import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
-import { singleLine } from '@/mcp-server/tools/third-party-text.js';
+import {
+  DatedDepositSchema,
+  depositsText,
+  SourceSchema,
+  sourcesText,
+} from '@/mcp-server/tools/record-sources.js';
+import { blockquote, singleLine } from '@/mcp-server/tools/third-party-text.js';
+import { unsearchableValue } from '@/mcp-server/tools/unsearchable-value.js';
 import { orcidIdSchema } from '@/services/orcid/orcid-id.js';
 import {
   getOrcidService,
   normalizeOrcidId,
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
+import { grantNumberMatcher, isSearchableValue } from '@/services/orcid/solr-query.js';
 import type { FundingRecord } from '@/services/orcid/types.js';
 
 const ExternalIdSchema = z
@@ -47,6 +57,11 @@ const FundingOutputSchema = z.object({
   fundingCount: z
     .number()
     .describe('Number of funding items returned: one per group in summary, one deposit in detail.'),
+  totalCount: z
+    .number()
+    .describe(
+      'Number of funding groups on the record before grant_number narrows them; 1 in detail. Equals fundingCount when no filter is set.',
+    ),
   funding: z
     .array(
       z
@@ -55,7 +70,7 @@ const FundingOutputSchema = z.object({
             .number()
             .optional()
             .describe(
-              'Preferred summary or selected deposit put-code; pass as put_code for detail.',
+              "Put-code of the group's preferred deposit in summary, or of the selected deposit in detail. Pass it as put_code for detail; deposits lists the group's other put-codes.",
             ),
           description: z
             .string()
@@ -159,7 +174,13 @@ const FundingOutputSchema = z.object({
             )
             .optional()
             .describe(
-              "Every distinct award period the funding item's versions record, ordered by start date — present only when there are two or more, such as renewals under one grant number. The other fields come from ORCID's preferred version.",
+              "Every distinct award period the funding item's versions record, ordered by start date — present only when there are two or more, such as renewals under one grant number. deposits gives the put-code behind each period. Apart from periods, deposits, and sources, every field comes from ORCID's preferred version.",
+            ),
+          deposits: z
+            .array(DatedDepositSchema)
+            .optional()
+            .describe(
+              "Every public deposit in the funding group, the preferred one first: by ORCID's display order, ties going to the lowest put-code. Each has its own amount, description, and contributors: pass its putCode as put_code to read them. Deposits can share dates or record none. Summary view only; omitted when the group has one deposit.",
             ),
           sources: z
             .array(SourceSchema)
@@ -175,7 +196,7 @@ const FundingOutputSchema = z.object({
 export const orcidGetFunding = tool('orcid_get_funding', {
   title: 'Get ORCID Researcher Funding',
   description:
-    'List funding for an ORCID researcher, or supply a summary putCode as put_code to fetch one deposited award. Summary returns one preferred record per grant group with funder details (including region), grant numbers, deposited external identifiers (grant DOIs, resolver URLs, and self/part-of relationships), all sources, and distinct periods. Detail returns that deposit alone with its own source, external identifiers, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
+    'List funding for an ORCID researcher, or supply a put-code from that list as put_code to fetch one deposited award. Summary returns one preferred record per grant group with funder details (including region), grant numbers, deposited external identifiers (grant DOIs, resolver URLs, and self/part-of relationships), all sources, distinct periods, and, when the award was deposited more than once, every deposit with its own put-code, source, and dates. Set grant_number to list only the groups whose grant numbers match, such as to confirm an orcid_search_researchers grant_number hit; totalCount still counts every group on the record. Detail returns that deposit alone with its own source, external identifiers, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -186,7 +207,15 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       .positive()
       .safe()
       .optional()
-      .describe('Selected deposit putCode from a funding summary. Omit to list grouped summaries.'),
+      .describe(
+        "Put-code of one deposit to fetch in full: a summary's putCode, or any putCode in its deposits. Omit to list grouped summaries.",
+      ),
+    grant_number: z
+      .string()
+      .optional()
+      .describe(
+        'Grant or award number: list only the summaries whose grantNumbers match it. Matches the way grant_number does in orcid_search_researchers, so pass the value that found the researcher to see the award behind the hit. Case-insensitive, over whole parts split at separators such as hyphens, slashes, and spaces, in order: 5F31MH010500 matches 5F31MH010500-03. ASCII letters and digits followed by one star match the start of any part (R01GM*). Blank means unset; a value with no letter, digit, or emoji is rejected. Ignored when put_code is set.',
+      ),
   }),
 
   output: FundingOutputSchema,
@@ -198,17 +227,30 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       .string()
       .optional()
       .describe(
-        'Note when no funding is found — absence of records does not mean absence of funding — or when a deprecated iD was served from its primary iD.',
+        'Note when the record holds no funding — absence of records does not mean absence of funding — when it holds some but none matches grant_number, or when a deprecated iD was served from its primary iD.',
       ),
   },
 
+  enrichmentTrailer: {
+    // The no-match notice quotes the caller's grant_number as sent, so structuredContent carries
+    // it raw; only this rendering escapes the whole notice, which is plain text throughout.
+    notice: { render: (notice) => blockquote(escapeMarkdownInline(String(notice))) },
+  },
+
   errors: [
+    {
+      reason: 'unsearchable_value',
+      code: JsonRpcErrorCode.InvalidParams,
+      when: 'A non-blank grant_number has no letter, digit, or emoji, so it can match no grant number.',
+      recovery:
+        'Set grant_number to a value with at least one letter or digit, or omit it to list every funding group.',
+    },
     {
       reason: 'funding_not_found',
       code: JsonRpcErrorCode.NotFound,
       when: 'The selected funding deposit is unavailable at this ORCID iD.',
       recovery:
-        'Call orcid_get_funding without put_code to list current summaries, then select a returned putCode as put_code.',
+        'Call orcid_get_funding without put_code to list current summaries, then pass a returned putCode, or one from its deposits, as put_code.',
     },
     {
       reason: 'funding_inaccessible',
@@ -228,7 +270,10 @@ export const orcidGetFunding = tool('orcid_get_funding', {
 
   async handler(input, ctx) {
     const service = getOrcidService();
-    ctx.log.info('orcid_get_funding', { orcidId: input.orcid_id });
+    ctx.log.info('orcid_get_funding', {
+      orcidId: input.orcid_id,
+      grantNumber: input.grant_number,
+    });
 
     const requestedId = normalizeOrcidId(input.orcid_id);
     const profileNotFound = () =>
@@ -263,8 +308,19 @@ export const orcidGetFunding = tool('orcid_get_funding', {
         orcidUri: `https://orcid.org/${bareId}`,
         view: 'detail' as const,
         fundingCount: 1,
+        totalCount: 1,
         funding: [detail],
       };
+    }
+
+    const grantNumber = input.grant_number?.trim();
+    if (grantNumber && !isSearchableValue(grantNumber)) {
+      const { message, data } = unsearchableValue(
+        'grant_number',
+        '5F31MH010500',
+        'list every funding group',
+      );
+      throw ctx.fail('unsearchable_value', message, data);
     }
 
     let record: RecordResult<FundingRecord[]>;
@@ -276,23 +332,29 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       }
       throw err;
     }
-    const { orcidId: bareId, data: records } = record;
+    const { orcidId: bareId, data: groups } = record;
+    const matches = grantNumber ? grantNumberMatcher(grantNumber) : undefined;
+    const funding = matches ? groups.filter((g) => g.grantNumbers.some(matches)) : groups;
+    const fundingCount = funding.length;
+    const totalCount = groups.length;
 
-    ctx.log.info('orcid_get_funding completed', { orcidId: bareId, fundingCount: records.length });
+    ctx.log.info('orcid_get_funding completed', { orcidId: bareId, fundingCount, totalCount });
 
-    const notice = joinNotices(
-      deprecatedIdNotice(requestedId, bareId),
-      records.length === 0 &&
-        'No funding records found. Funding reaches ORCID from the researcher or from member organizations, and most records carry none. Absence does not imply no funding.',
-    );
+    const resultNotice =
+      totalCount === 0
+        ? 'No funding records found. Funding reaches ORCID from the researcher or from member organizations, and most records carry none. Absence does not imply no funding.'
+        : fundingCount === 0 &&
+          `No funding group on this record lists a grant number matching "${input.grant_number}" (totalCount ${totalCount}). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.`;
+    const notice = joinNotices(deprecatedIdNotice(requestedId, bareId), resultNotice);
     if (notice) ctx.enrich.notice(notice);
 
     return {
       orcidId: bareId,
       orcidUri: `https://orcid.org/${bareId}`,
       view: 'summary' as const,
-      fundingCount: records.length,
-      funding: records,
+      fundingCount,
+      totalCount,
+      funding,
     };
   },
 
@@ -307,7 +369,8 @@ function renderFunding(result: FundingResult): { type: 'text'; text: string }[] 
     `## Funding for ORCID ${result.orcidId}`,
     `**URI:** ${result.orcidUri}`,
     `**View:** ${result.view}`,
-    `**Total Funding Records:** ${result.fundingCount}`,
+    `**Total Funding Records:** ${result.totalCount}`,
+    `**Returned:** ${result.fundingCount}`,
   ];
 
   if (result.funding.length === 0) {
@@ -349,6 +412,7 @@ function renderFunding(result: FundingResult): { type: 'text'; text: string }[] 
     if (f.url) lines.push(`**URL:** ${singleLine(f.url)}`);
     const sources = sourcesText(f.sources);
     if (sources) lines.push(`**Sources:** ${sources}`);
+    if (f.deposits) lines.push(`**Deposits:** ${depositsText(f.deposits)}`);
     if (f.contributors?.length) {
       lines.push('', '**Contributors:**');
       for (const c of f.contributors) {

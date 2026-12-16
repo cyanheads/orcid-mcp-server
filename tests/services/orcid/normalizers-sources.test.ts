@@ -1,6 +1,7 @@
 /**
  * @fileoverview Tests for the `sources` every activity normalizer reports: who asserted each
- * item on the ORCID record, and whether that party is the requested researcher. Pure unit
+ * item on the ORCID record, and whether that party is the requested researcher; and for the
+ * `deposits` of a grouped work or award, the put-codes behind it (#111, #112). Pure unit
  * tests over raw payload shapes captured from the live public API — no external calls.
  * @module tests/services/orcid/normalizers-sources.test
  */
@@ -286,5 +287,140 @@ describe('sources on the other activity normalizers', () => {
     );
     assert(entry?.type === 'work');
     expect(entry.detail.sources).toEqual([SCOPUS_ENTRY]);
+  });
+});
+
+describe('deposits of a grouped item (#111, #112)', () => {
+  const works = (summaries: object[]): RawWorksResponse => ({
+    group: [{ 'work-summary': summaries }],
+  });
+  const fundings = (summaries: object[]): RawFundingsResponse => ({
+    group: [{ 'funding-summary': summaries }],
+  });
+
+  it('normalizeWorks: lists every deposit in upstream order, the preferred one first', () => {
+    const [work] = normalizeWorks(
+      works([
+        { 'put-code': 99110823, source: CROSSREF },
+        { 'put-code': 12, source: OSU_SYSTEM },
+      ]),
+      RESEARCHER,
+    );
+    expect(work?.putCode).toBe(99110823);
+    expect(work?.deposits).toEqual([
+      { putCode: 99110823, source: { name: 'Crossref', selfAsserted: false } },
+      {
+        putCode: 12,
+        source: {
+          name: "Oklahoma State University's Research Information Management System",
+          selfAsserted: false,
+        },
+      },
+    ]);
+  });
+
+  it('normalizeWorks: keeps two deposits from one source, which `sources` names once', () => {
+    const [work] = normalizeWorks(
+      works([
+        { 'put-code': 1, source: SCOPUS_FOR_RESEARCHER },
+        { 'put-code': 2, source: SCOPUS_FOR_RESEARCHER },
+      ]),
+      RESEARCHER,
+    );
+    expect(work?.deposits?.map((d) => d.putCode)).toEqual([1, 2]);
+    expect(work?.sources).toEqual([SCOPUS_ENTRY]);
+  });
+
+  it.each([
+    ['one deposit', [{ 'put-code': 1, source: CROSSREF }]],
+    ['one deposit beside a summary with no put-code', [{ 'put-code': 1 }, { source: CROSSREF }]],
+  ])('leaves deposits absent for %s', (_label, summaries) => {
+    const [work] = normalizeWorks(works(summaries), RESEARCHER);
+    const [award] = normalizeFundings(fundings(summaries), RESEARCHER);
+    assert(work && award);
+    expect(work).not.toHaveProperty('deposits');
+    expect(award).not.toHaveProperty('deposits');
+  });
+
+  it('normalizeFundings: gives each deposit its own dates and source, and neither when absent', () => {
+    const [award] = normalizeFundings(
+      fundings([
+        { 'put-code': 285511, 'start-date': { year: { value: '1985' }, month: { value: '01' } } },
+        {
+          'put-code': 285513,
+          'start-date': { year: { value: '1991' }, month: { value: '08' } },
+          'end-date': { year: { value: '1994' }, month: { value: '07' } },
+          source: RESEARCHER_ENTERED,
+        },
+        { 'put-code': 285523, 'start-date': null, 'end-date': null, source: null },
+      ]),
+      RESEARCHER,
+    );
+    expect(award?.deposits).toEqual([
+      { putCode: 285511, startDate: '1985-01' },
+      {
+        putCode: 285513,
+        startDate: '1991-08',
+        endDate: '1994-07',
+        source: { name: 'David Ussery', selfAsserted: true },
+      },
+      { putCode: 285523 },
+    ]);
+    expect(award?.periods).toHaveLength(2);
+  });
+
+  it('normalizeFundings: lists deposits that share their dates, which record no periods', () => {
+    const dates = { 'start-date': { year: { value: '2006' } } };
+    const [award] = normalizeFundings(
+      fundings([
+        { 'put-code': 191954, ...dates },
+        { 'put-code': 217039, ...dates },
+      ]),
+      RESEARCHER,
+    );
+    assert(award);
+    expect(award.deposits).toEqual([
+      { putCode: 191954, startDate: '2006' },
+      { putCode: 217039, startDate: '2006' },
+    ]);
+    expect(award).not.toHaveProperty('periods');
+  });
+
+  // ORCID served the first two orders for one unedited award, minutes apart.
+  it.each([[[285523, 285511, 285513]], [[285511, 285513, 285523]], [[285513, 285523, 285511]]])(
+    'normalizeFundings: builds tied deposits %j from the lowest put-code',
+    (served) => {
+      const [award] = normalizeFundings(
+        fundings(
+          served.map((code) => ({
+            'put-code': code,
+            'display-index': '1',
+            title: { title: { value: `Award ${code}` } },
+            source: code === 285511 ? OSU_SYSTEM : CROSSREF,
+          })),
+        ),
+        RESEARCHER,
+      );
+      assert(award);
+      expect(award).toMatchObject({ putCode: 285511, title: 'Award 285511' });
+      expect(award.deposits?.map((d) => d.putCode)).toEqual([285511, 285513, 285523]);
+      expect(award.sources[0]?.name).toBe(
+        "Oklahoma State University's Research Information Management System",
+      );
+    },
+  );
+
+  it('normalizeFundings: puts the highest display-index first, whatever its put-code', () => {
+    const [award] = normalizeFundings(
+      fundings([
+        { 'put-code': 3, 'display-index': '-1' },
+        { 'put-code': 9, 'display-index': '10' },
+        { 'put-code': 4 },
+        { 'put-code': 5, 'display-index': '2' },
+        { 'put-code': 2, 'display-index': '0' },
+      ]),
+      RESEARCHER,
+    );
+    expect(award?.deposits?.map((d) => d.putCode)).toEqual([9, 5, 2, 4, 3]);
   });
 });

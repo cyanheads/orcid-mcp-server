@@ -1,19 +1,26 @@
 /**
  * @fileoverview Retrieve works (publications, datasets, software, preprints, etc.)
  * associated with an ORCID iD. Returns titles, types, dates, journal names, the
- * sources that asserted each work, and external identifiers ready for chaining to
- * Crossref, PubMed, or arXiv. ORCID returns the whole works list in one response, so the
- * work-type and publication-year filters run locally over all of it, and offset/limit then
- * page the filtered list by count.
+ * sources that asserted each work, every deposit of a grouped work, and external
+ * identifiers ready for chaining to Crossref, PubMed, or arXiv. ORCID returns the whole
+ * works list in one response, so the DOI, work-type, and publication-year filters run
+ * locally over all of it, and offset/limit then page the filtered list by count.
  * @module mcp-server/tools/definitions/get-works.tool
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { ATTR_MCP_TOOL_NAME, createCounter } from '@cyanheads/mcp-ts-core/utils';
+import { getServerConfig, loadedServerConfig, type ServerConfig } from '@/config/server-config.js';
 import { deprecatedIdNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { clampNotice, joinNotices } from '@/mcp-server/tools/notices.js';
-import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
+import {
+  DepositSchema,
+  depositsText,
+  SourceSchema,
+  sourcesText,
+} from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
 import { orcidIdSchema } from '@/services/orcid/orcid-id.js';
 import {
@@ -26,6 +33,23 @@ import type { Work } from '@/services/orcid/types.js';
 
 /** Most works one page returns; a larger `limit` is clamped to it with a notice. */
 const MAX_LIMIT = 1000;
+
+/** Most `dois` entries one call takes, duplicates included. */
+const MAX_DOIS = 1000;
+
+/** The `dois` bound under `ORCID_CLAMP_LIMITS=false`. A longer list is logged and counted. */
+const STRICT_MAX_DOIS = 100;
+
+/** The `dois` bound `config` sets; the default one while no config is loaded. */
+function maxDois(config: ServerConfig | undefined): number {
+  return config?.clampLimits === false ? STRICT_MAX_DOIS : MAX_DOIS;
+}
+
+const extendedLimitCalls = createCounter(
+  'orcid.extended_limit.calls',
+  'Tool calls with a list longer than ORCID_CLAMP_LIMITS=false accepts',
+  '{calls}',
+);
 
 /**
  * ORCID's closed work-type vocabulary: the 58 values of `WorkType` in ORCID's orcid-model
@@ -108,10 +132,18 @@ const AppliedFiltersSchema = z
 
 type AppliedFilters = z.infer<typeof AppliedFiltersSchema>;
 
-/** The filters in one line, named by their input keys, for the echo and the no-match notice. */
-function filtersText(f: AppliedFilters): string {
+/** DOIs joined on one line. */
+function joinDois(dois: string[]): string {
+  return dois.map(singleLine).join(', ');
+}
+
+/**
+ * The filters in one line, named by their input keys. `doisText` words the DOI list: in full for
+ * the echo, as a count for the no-match notice.
+ */
+function filtersText(f: AppliedFilters, doisText: (dois: string[]) => string): string {
   return [
-    f.dois && `dois: ${f.dois.map(singleLine).join(', ')}`,
+    f.dois && `dois: ${doisText(f.dois)}`,
     f.workTypes && `work_types: ${f.workTypes.join(', ')}`,
     f.yearFrom !== undefined && `year_from: ${f.yearFrom}`,
     f.yearTo !== undefined && `year_to: ${f.yearTo}`,
@@ -153,7 +185,7 @@ const WorkSummarySchema = z
       .number()
       .optional()
       .describe(
-        'Work put-code — pass to orcid_get_work_detail to fetch the full record including abstract and contributors.',
+        "Put-code of the work's preferred deposit — pass to orcid_get_work_detail to fetch the full record including abstract and contributors. When that record lacks either, pass the other put-codes in deposits.",
       ),
     title: z.string().optional().describe('Work title.'),
     workType: z
@@ -179,6 +211,12 @@ const WorkSummarySchema = z
       .describe(
         "Every party that added this work to the ORCID record, one entry per distinct source in the work group, the preferred version's first. Empty when ORCID records no source.",
       ),
+    deposits: z
+      .array(DepositSchema)
+      .optional()
+      .describe(
+        "Every public deposit in the work group, in ORCID's order, the preferred one first. Each is a separate record for orcid_get_work_detail, so one can hold the contributors or abstract another lacks. A source that deposited the work twice is listed twice. Omitted when the work has one deposit.",
+      ),
   })
   .describe('Work summary record — one ORCID work group, built from its preferred version.');
 
@@ -195,6 +233,7 @@ function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
   }
   const sources = sourcesText(w.sources);
   if (sources) lines.push(`**Sources:** ${sources}`);
+  if (w.deposits) lines.push(`**Deposits:** ${depositsText(w.deposits)}`);
   lines.push('');
   return lines.join('\n');
 }
@@ -202,7 +241,7 @@ function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
 export const orcidGetWorks = tool('orcid_get_works', {
   title: 'Get ORCID Researcher Works',
   description:
-    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles, types, publication dates, journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs). Narrow the list with dois, work_types, and year_from/year_to; the filters run over the whole record before paging, so matchedCount counts every match and workCount the whole record. Requested DOIs absent from every work on the record are reported in unmatchedDois regardless of work_types or year bounds. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
+    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles, types, publication dates, journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs). Narrow the list with dois, work_types, and year_from/year_to; the filters run over the whole record before paging, so matchedCount counts every match and workCount the whole record. Requested DOIs absent from every work on the record are reported in unmatchedDois regardless of work_types or year bounds. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors; when that record lacks either and the work lists deposits, pass the other put-codes there. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z
@@ -220,11 +259,30 @@ export const orcidGetWorks = tool('orcid_get_works', {
               'Complete DOI, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label.',
             ),
         )
-        .max(100, 'Filter by at most 100 DOIs per call.')
+        .check(({ issues, value }) => {
+          const maximum = maxDois(getServerConfig());
+          if (value.length <= maximum) return;
+          // Alone, as `.max()` reports it: the entries' own issues would push it out of the error.
+          issues.splice(0, issues.length, {
+            code: 'too_big',
+            origin: 'array',
+            maximum,
+            inclusive: true,
+            input: value,
+            message: `Filter by at most ${maximum.toLocaleString('en-US')} DOIs per call.`,
+          });
+        })
         .optional()
-        .describe(
-          "Keep only works holding at least one of these DOIs (at most 100), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds. Accepts bare, doi:, or doi.org, dx.doi.org, or www.doi.org URL forms. Duplicates differing only by case or prefix deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.",
-        ),
+        // Getters, so the schema `tools/list` builds after startup states the configured bound.
+        // They also run while this module is imported, before any config is loaded.
+        .meta({
+          get description() {
+            return `Keep only works holding at least one of these DOIs (at most ${maxDois(loadedServerConfig()).toLocaleString('en-US')} entries), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds. Accepts bare, doi:, or doi.org, dx.doi.org, or www.doi.org URL forms. Duplicates differing only by case or prefix deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.`;
+          },
+          get maxItems() {
+            return maxDois(loadedServerConfig());
+          },
+        }),
       work_types: z
         .array(z.enum(WORK_TYPES).describe("A work type in ORCID's vocabulary."))
         .optional()
@@ -330,10 +388,10 @@ export const orcidGetWorks = tool('orcid_get_works', {
 
   enrichmentTrailer: {
     // Rendered only when the handler set the field.
-    appliedFilters: { render: (filters: AppliedFilters) => `**Filters:** ${filtersText(filters)}` },
-    unmatchedDois: {
-      render: (dois: string[]) => `**Unmatched DOIs:** ${dois.map(singleLine).join(', ')}`,
+    appliedFilters: {
+      render: (filters: AppliedFilters) => `**Filters:** ${filtersText(filters, joinDois)}`,
     },
+    unmatchedDois: { render: (dois: string[]) => `**Unmatched DOIs:** ${joinDois(dois)}` },
   },
 
   errors: [
@@ -357,6 +415,11 @@ export const orcidGetWorks = tool('orcid_get_works', {
       limit: input.limit,
       offset: input.offset,
     });
+    const doiEntries = input.dois?.length ?? 0;
+    if (doiEntries > STRICT_MAX_DOIS) {
+      ctx.log.info(`orcid_get_works dois list over ${STRICT_MAX_DOIS} entries`, { doiEntries });
+      extendedLimitCalls.add(1, { [ATTR_MCP_TOOL_NAME]: 'orcid_get_works' });
+    }
 
     let record: RecordResult<Work[]>;
     try {
@@ -442,7 +505,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
       workCount === 0
         ? 'No works found. They may be set to private, or neither the researcher nor a member organization added any; absence does not mean no publications.'
         : matchedCount === 0
-          ? `No works match the filters (${filtersText(filters)}) among the record's ${workCount} works. Drop or widen a filter.`
+          ? `No works match the filters (${filtersText(filters, ({ length }) => `${length} distinct ${length === 1 ? 'DOI' : 'DOIs'}`)}) among the record's ${workCount} ${workCount === 1 ? 'work' : 'works'}. Drop or widen a filter.`
           : input.offset >= matchedCount &&
             `Offset ${input.offset} exceeds matchedCount (${matchedCount}). Reduce offset to page through the works.`,
     );

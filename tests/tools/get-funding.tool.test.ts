@@ -18,6 +18,9 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
   };
 });
 
+const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+  result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+
 const sampleFunding = [
   {
     title: 'CRISPR Development Grant',
@@ -101,6 +104,17 @@ describe('orcidGetFunding', () => {
     );
   });
 
+  it('renders the empty-funding notice as one unescaped quoted line', async () => {
+    mockGetFundings.mockResolvedValueOnce([]);
+
+    const result = await runToolContract(orcidGetFunding, { orcid_id: '0000-0002-1825-0097' });
+
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result).split('\n\n').at(-1)).toBe(
+      '> No funding records found. Funding reaches ORCID from the researcher or from member organizations, and most records carry none. Absence does not imply no funding.',
+    );
+  });
+
   it('handles sparse funding record (no funder, no dates)', async () => {
     mockGetFundings.mockResolvedValueOnce([{ grantNumbers: [], externalIds: [], sources: [] }]);
 
@@ -156,6 +170,7 @@ describe('orcidGetFunding', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 1,
+      totalCount: 24,
       funding: sampleFunding,
     });
 
@@ -176,7 +191,7 @@ describe('orcidGetFunding', () => {
     );
     expect(text).toContain('2015');
     expect(text).toContain('2020');
-    expect(text).toContain('**Total Funding Records:** 1');
+    expect(text).toContain('**Total Funding Records:** 24\n**Returned:** 1\n');
   });
 
   it('carries distinct award periods on both result surfaces', async () => {
@@ -262,6 +277,7 @@ describe('orcidGetFunding', () => {
       orcidUri: 'https://orcid.org/0000-0001-9540-6625',
       view: 'detail',
       fundingCount: 1,
+      totalCount: 1,
       funding: [
         {
           putCode: 173219,
@@ -290,6 +306,7 @@ describe('orcidGetFunding', () => {
         '**URI:** https://orcid.org/0000-0001-9540-6625',
         '**View:** detail',
         '**Total Funding Records:** 1',
+        '**Returned:** 1',
         '',
         '### BioCollaborative Life Science Immersion Program',
         '**Put-code:** 173219',
@@ -313,12 +330,20 @@ describe('orcidGetFunding', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 0,
+      totalCount: 24,
       funding: [],
     });
 
     const blocks = orcidGetFunding.format!(output);
-    const text = (blocks[0] as { text: string }).text;
-    expect(text).toContain('**Total Funding Records:** 0');
+    expect((blocks[0] as { text: string }).text).toBe(
+      [
+        '## Funding for ORCID 0000-0002-1825-0097',
+        '**URI:** https://orcid.org/0000-0002-1825-0097',
+        '**View:** summary',
+        '**Total Funding Records:** 24',
+        '**Returned:** 0',
+      ].join('\n'),
+    );
   });
 
   it('formats untitled funding record as (untitled funding) and omits IDs line when externalIds is empty', () => {
@@ -326,6 +351,7 @@ describe('orcidGetFunding', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 1,
+      totalCount: 1,
       funding: [{ grantNumbers: [], externalIds: [], sources: [] }],
     });
 
@@ -334,4 +360,90 @@ describe('orcidGetFunding', () => {
     expect(text).toContain('(untitled funding)');
     expect(text).not.toContain('**IDs:**');
   });
+});
+
+describe('orcidGetFunding grant_number filter (#114)', () => {
+  const ORCID_ID = '0000-0003-4028-424X';
+  const group = (putCode: number, ...grantNumbers: string[]) => ({
+    putCode,
+    grantNumbers,
+    externalIds: grantNumbers.map((value) => ({ type: 'grant_number', value })),
+    sources: [],
+  });
+  const record = [
+    group(1),
+    group(2, '1R43DK077393-01'),
+    group(3, 'R43DK077393'),
+    group(4, 'SFRH/BD/12345/2006', '1R43GM083380-01'),
+  ];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([
+    ['a whole part, in any letter case', '1r43dk077393', [2]],
+    ['a padded value', ' 1R43DK077393-01\n', [2]],
+    ['a part found only inside longer ones', 'R43DK077393', [3]],
+    ['a prefix within a part', '1R43*', [2, 4]],
+    ['parts split at separators', 'sfrh bd', [4]],
+    ["the second of a group's numbers", '1R43GM083380', [4]],
+    ['a run across two numbers of one group', '2006 1R43GM083380', []],
+    ['no value', undefined, [1, 2, 3, 4]],
+    ['an empty value', '', [1, 2, 3, 4]],
+    ['a blank value', ' \t\n', [1, 2, 3, 4]],
+  ])('returns the groups matching %s, in the order ORCID lists them', async (_, value, codes) => {
+    mockGetFundings.mockResolvedValueOnce(record);
+
+    const result = await runToolContract(orcidGetFunding, {
+      orcid_id: ORCID_ID,
+      grant_number: value,
+    });
+
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as {
+      fundingCount: number;
+      totalCount: number;
+      notice?: string;
+      funding: { putCode: number }[];
+    };
+    expect(structured.funding.map((f) => f.putCode)).toEqual(codes);
+    expect(structured).toMatchObject({ fundingCount: codes.length, totalCount: 4 });
+    expect(structured.notice === undefined).toBe(codes.length > 0);
+    const text = textOf(result);
+    expect(text).toContain(`**Total Funding Records:** 4\n**Returned:** ${codes.length}\n`);
+    expect([...text.matchAll(/^\*\*Put-code:\*\* (\d+)$/gm)].map((m) => Number(m[1]))).toEqual(
+      codes,
+    );
+  });
+
+  it('names the value as sent and the total when nothing matches', async () => {
+    mockGetFundings.mockResolvedValueOnce(record);
+
+    const result = await runToolContract(orcidGetFunding, {
+      orcid_id: ORCID_ID,
+      grant_number: 'SFRH_BD*',
+    });
+
+    const notice =
+      'No funding group on this record lists a grant number matching "SFRH_BD*" (totalCount 4). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.';
+    expect(result.structuredContent).toMatchObject({ fundingCount: 0, funding: [], notice });
+    expect(textOf(result).split('\n\n').at(-1)).toBe(`> ${notice.replace('BD*', 'BD\\*')}`);
+  });
+
+  it.each([undefined, '1R43DK077393'])(
+    'keeps the no-funding notice for a record with none, with grant_number %j',
+    async (grant_number) => {
+      mockGetFundings.mockResolvedValueOnce([]);
+
+      const result = await runToolContract(orcidGetFunding, { orcid_id: ORCID_ID, grant_number });
+
+      expect(result.structuredContent).toMatchObject({
+        fundingCount: 0,
+        totalCount: 0,
+        notice:
+          'No funding records found. Funding reaches ORCID from the researcher or from member organizations, and most records carry none. Absence does not imply no funding.',
+      });
+    },
+  );
 });

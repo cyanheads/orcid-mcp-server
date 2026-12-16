@@ -120,7 +120,11 @@ const section = optional(
     ),
   }),
 );
-const funding = z.object({ ...common, organization: optional(organization) });
+const funding = z.object({
+  ...common,
+  'display-index': text,
+  organization: optional(organization),
+});
 /** The person section, served alone by `/person` and inside `/record`. */
 const person = {
   name: optional(z.object({ 'given-names': value, 'family-name': value, 'credit-name': value })),

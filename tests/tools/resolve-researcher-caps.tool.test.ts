@@ -44,7 +44,8 @@ describe('resolver candidate bounds', () => {
     expect(result.isError).not.toBe(true);
     const doiClause = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000\/[wW][rR][oO][nN][gG]/`;
     const anchors = `${doiClause} AND pmid-self:"22745249"`;
-    const phrase = '(given-and-family-names:"J. Doudna" OR credit-name:"J. Doudna")';
+    const phrase =
+      '(given-and-family-names:"J. Doudna"^4 OR (credit-name:"J. Doudna" -given-and-family-names:"J. Doudna"))';
     const byline = '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))';
     const otherNames = 'other-names:"J. Doudna"';
     const nameUnion = `(${phrase} OR ${byline} OR ${otherNames})`;
@@ -142,7 +143,7 @@ describe('resolver candidate bounds', () => {
     const result = await runToolContract(orcidResolveResearcher, { name: 'Jennifer Doudna', rows });
     expect(result.isError).not.toBe(true);
     expect(expandedSearch.mock.calls[0]![0]).toEqual({
-      q: '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+      q: '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))',
       rows: rows ?? 5,
     });
     expect(result.structuredContent).toMatchObject({ totalFound: 37, primaryTotalFound: 37 });

@@ -367,11 +367,11 @@ describe('orcidSearchResearchers — grant_number filter (#42)', () => {
     ['R01 GM*', String.raw`grant-numbers:"R01 GM\*"`],
     ['R01*GM', String.raw`grant-numbers:"R01\*GM"`],
     ['R01GM**', String.raw`grant-numbers:"R01GM\*\*"`],
-    ['*', String.raw`grant-numbers:"\*"`],
     ['R01GM:*', String.raw`grant-numbers:"R01GM\:\*"`],
   ])('keeps nonqualifying starred grants phrase-escaped (%s)', async (grant_number, expected) => {
     expect(await compiledQuery({ grant_number })).toBe(expected);
   });
+
   it('compiles a phrase-quoted, escaped grant-numbers clause', async () => {
     expect(await compiledQuery({ grant_number: '5F31MH010500-03' })).toBe(
       'grant-numbers:"5F31MH010500\\-03"',
@@ -659,7 +659,6 @@ describe('orcidSearchResearchers — initials-only given_name (#53)', () => {
     ['J. Ann', 'given-names:"J. Ann"'],
     ['Jo', 'given-names:"Jo"'],
     ['伸', 'given-names:"伸"'],
-    ['.', 'given-names:"."'],
     ['J*', 'given-names:"J\\*"'],
   ])('keeps any other value %j as a phrase (#9)', async (givenName, expected) => {
     expect(await compiledQuery({ given_name: givenName })).toBe(expected);
@@ -1029,5 +1028,88 @@ describe('orcidSearchResearchers — peer_review_issn filter (#99)', () => {
     expect(description).toContain(
       'peer-review-group-id:"issn:0028-0836" OR peer-review-group-id:"issn:1476-4687"',
     );
+  });
+});
+
+describe('orcidSearchResearchers — a value ORCID cannot search (#110)', () => {
+  type ErrorEnvelope = {
+    code: number;
+    message: string;
+    data: { reason: string; field: string; recovery: { hint: string } };
+  };
+
+  /** Run the production pipeline, requiring `unsearchable_value` and that nothing was sent. */
+  async function rejection(input: z.input<typeof orcidSearchResearchers.input>) {
+    const result = await runToolContract(orcidSearchResearchers, input);
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as { error: ErrorEnvelope };
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { reason: 'unsearchable_value' },
+    });
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+    const text = result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
+    return { error, text };
+  }
+
+  describe.each([
+    ['given_name', '.', '"Jennifer"'],
+    ['family_name', '-', '"Doudna"'],
+    ['affiliation', '→', '"University of California, Berkeley"'],
+    ['keyword', '...', '"CRISPR"'],
+    ['grant_number', '*', '5F31MH010500'],
+    ['external_id', '_', '56573181000'],
+  ] as const)('%s: %j', (field, value, example) => {
+    it.each([
+      ['alone', {}],
+      ['padded, beside an identifier', { [field]: ` ${value} `, pmid: '22745249' }],
+      ['beside a raw query', { query: 'family-name:"Steinegger"' }],
+      ['beside a blank field only', { ror_id: ' ' }],
+    ])('fails %s, naming the field on both surfaces', async (_, beside) => {
+      const { error, text } = await rejection({ [field]: value, ...beside });
+
+      expect(error.data.field).toBe(field);
+      expect(error.message).toContain(field);
+      expect(error.data.recovery.hint).toContain(`Set ${field} to`);
+      expect(error.data.recovery.hint).toContain(example);
+      // Omitting the only field would leave nothing to search, which input validation refuses.
+      const searchable = Object.values(beside).some((other) => other.trim() !== '');
+      expect(error.data.recovery.hint.includes('omit it')).toBe(searchable);
+      expect(text).toContain(error.message);
+      expect(text).toContain(error.data.recovery.hint);
+    });
+  });
+
+  it('names the first unsearchable field in input order, whatever order the caller sent', async () => {
+    const { error } = await rejection({
+      external_id: '-',
+      grant_number: '*',
+      keyword: '...',
+      family_name: 'Doudna',
+      given_name: '   ',
+    });
+    expect(error.data.field).toBe('keyword');
+  });
+
+  it('passes a lone unsearchable value through input validation, where a blank one stops', () => {
+    expect(orcidSearchResearchers.input.safeParse({ keyword: '...' }).success).toBe(true);
+    expect(orcidSearchResearchers.input.safeParse({ keyword: '   ' }).success).toBe(false);
+  });
+
+  it.each([
+    [{ given_name: 'J.-L.' }, 'given-names:J* AND given-names:L*'],
+    [{ given_name: 'Иван' }, 'given-names:"Иван"'],
+    [{ family_name: "O'Brien" }, `family-name:"O'Brien"`],
+    [{ affiliation: '★' }, 'affiliation-org-name:"★"'],
+    [{ affiliation: 'N/A' }, String.raw`affiliation-org-name:"N\/A"`],
+    [{ keyword: 'C++' }, String.raw`keyword:"C\+\+"`],
+    [{ keyword: '🧬' }, 'keyword:"🧬"'],
+    [{ grant_number: 'R01GM*' }, 'grant-numbers:R01GM*'],
+    [{ external_id: '中-1' }, String.raw`external-id-reference:"中\-1"`],
+    // A raw query is the caller's own syntax, sent as written.
+    [{ query: 'keyword:"..."' }, 'keyword:"..."'],
+  ])('still searches %j', async (input, expected) => {
+    expect(await compiledQuery(input)).toBe(expected);
   });
 });

@@ -4,6 +4,7 @@
     "args": ["-y", "@cyanheads/orcid-mcp-server"],
     "env": {
       "MCP_TRANSPORT_TYPE": "stdio"
-    }
+    },
+    "env_vars": ["ORCID_CLAMP_LIMITS"]
   }
 }

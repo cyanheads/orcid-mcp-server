@@ -79,7 +79,12 @@ const WorkDetailSchema = z
       .optional()
       .describe('Publication date (YYYY, YYYY-MM, or YYYY-MM-DD).'),
     journalTitle: z.string().optional().describe('Journal or container title, when provided.'),
-    abstract: z.string().optional().describe('Abstract or short description, when provided.'),
+    abstract: z
+      .string()
+      .optional()
+      .describe(
+        "Abstract or short description. Omitted when this deposit records none; another put-code in the work's orcid_get_works deposits may hold it.",
+      ),
     citation: z
       .object({
         type: z.string().describe('Citation format (e.g. bibtex, formatted-unspecified).'),
@@ -104,7 +109,7 @@ const WorkDetailSchema = z
     contributors: z
       .array(ContributorSchema)
       .describe(
-        "Work contributors with optional roles, in upstream order. May be empty if not deposited. When contributorsTruncated is true, holds the first 100 followed by every later entry carrying the requested researcher's iD.",
+        "Work contributors with optional roles, in upstream order. Empty when this deposit records none; another put-code in the work's orcid_get_works deposits may hold them. When contributorsTruncated is true, holds the first 100 followed by every later entry carrying the requested researcher's iD.",
       ),
     contributorCount: z
       .number()
@@ -122,7 +127,7 @@ const WorkDetailSchema = z
     sources: z
       .array(SourceSchema)
       .describe(
-        'The party that added this put-code to the ORCID record. Empty when ORCID records no source; orcid_get_works lists every source of the work group.',
+        'The party that added this put-code to the ORCID record. Empty when ORCID records no source; orcid_get_works lists every source of the work group, and pairs each put-code with its source in deposits.',
       ),
   })
   .describe('Full detail record for one work.');
@@ -238,7 +243,7 @@ const WorkErrorSchema = z
 export const orcidGetWorkDetail = tool('orcid_get_work_detail', {
   title: 'Get ORCID Work Details (Bulk)',
   description:
-    "Fetch full work details by put-code from orcid_get_works. Accepts 1–1,000 raw codes, deduplicates in first-occurrence order, and fetches the first 100 distinct codes in one request, returning every record ORCID sends. Returns abstracts, contributors with CRediT roles, the record's external IDs (DOI, PMID, arXiv, ISBN, etc.), citation metadata, journal title, URL, and source provenance. A record listing more than 100 contributors keeps the first 100 plus the requested researcher's own entries, with contributorCount and contributorsTruncated; a citation over 8,192 bytes is left out and flagged by citationOmitted. Per-record errors are returned alongside successful works. deferredPutCodes lists, in request order, the codes past the 100-code fetch cap and any ORCID returned no result for; pass them as put_codes in another call.",
+    "Fetch full work details by put-code from orcid_get_works. Each record is one deposit of a work, as its source entered it; for a work with several, orcid_get_works lists every put-code in deposits. Accepts 1–1,000 raw codes, deduplicates in first-occurrence order, and fetches the first 100 distinct codes in one request, returning every record ORCID sends. Returns abstracts, contributors with CRediT roles, the record's external IDs (DOI, PMID, arXiv, ISBN, etc.), citation metadata, journal title, URL, and source provenance. A record listing more than 100 contributors keeps the first 100 plus the requested researcher's own entries, with contributorCount and contributorsTruncated; a citation over 8,192 bytes is left out and flagged by citationOmitted. Per-record errors are returned alongside successful works. deferredPutCodes lists, in request order, the codes past the 100-code fetch cap and any ORCID returned no result for; pass them as put_codes in another call.",
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -248,7 +253,7 @@ export const orcidGetWorkDetail = tool('orcid_get_work_detail', {
       .min(1)
       .max(1000)
       .describe(
-        'Array of 1–1,000 raw work put-codes from orcid_get_works. Deduplicated in first-occurrence order; the first 100 distinct codes are fetched and the rest return in deferredPutCodes. A record costs what its fields hold: 100 large-collaboration records, even with contributor lists cut to 100, exceed 1 MB.',
+        "Array of 1–1,000 raw work put-codes from orcid_get_works: a work's putCode, or any in its deposits. Deduplicated in first-occurrence order; the first 100 distinct codes are fetched and the rest return in deferredPutCodes. A record costs what its fields hold: 100 large-collaboration records, even with contributor lists cut to 100, exceed 1 MB.",
       ),
   }),
 

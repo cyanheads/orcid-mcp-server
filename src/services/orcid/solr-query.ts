@@ -39,6 +39,74 @@ export function escapeSolrValue(value: string): string {
 }
 
 /**
+ * A character ORCID's tokenizer indexes: letters, decimal digits, emoji, and a few symbols.
+ * ORCID's analyzer is Lucene's `StandardTokenizer`, whose Unicode 12 emoji table is wider than
+ * a current engine's `Extended_Pictographic`, which has since shed unassigned and non-emoji
+ * code points (`★`, `♫`, chess and card symbols). The explicit ranges add those back, with the
+ * marks and squared words it reads as letters (`׳`, `゛`, `㌀`) and the CJK radicals it reads as
+ * Han (`⽇`), so the answer follows ORCID whatever Unicode version the runtime carries. A keycap
+ * (`#️⃣`) and a flag are indexed as whole sequences, not by their parts.
+ */
+const SEARCHABLE =
+  /[\p{Alphabetic}\p{Nd}\p{Extended_Pictographic}\p{Emoji_Modifier}\u05F3\u066B\u2388\u2605\u2607-\u2612\u2614-\u2685\u2690-\u2705\u2708-\u2712\u2765-\u2767\u2E80-\u2E99\u2E9B-\u2EF3\u2F00-\u2FD5\u309B\u309C\u30A0\u32D0-\u32FE\u3300-\u3357\u{1F000}-\u{1F0FF}\u{1F10D}-\u{1F10F}\u{1F12F}\u{1F16C}-\u{1F16F}\u{1F1AD}-\u{1F1E5}\u{1F260}-\u{1F265}\u{1F300}-\u{1F53D}\u{1F546}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{1F774}-\u{1F77F}\u{1F7D5}-\u{1F7FF}\u{1F8AE}-\u{1F8FF}\u{1F90C}-\u{1F93A}\u{1F93C}-\u{1F945}\u{1F947}-\u{1FFFD}]|\p{Regional_Indicator}{2}|[#*]\uFE0F?\u20E3/u;
+
+/**
+ * True when ORCID's index can match something in `value`. ORCID drops a phrase clause that
+ * holds no searchable character (`...`, `-`, `½`, `→`) instead of matching nothing, so the
+ * search silently widens to the clauses beside it; callers reject such a value first.
+ *
+ * @param value - A structured value as the caller supplied it; blank is not searchable.
+ */
+export function isSearchableValue(value: string): boolean {
+  return SEARCHABLE.test(value);
+}
+
+/**
+ * True for the one wildcard form `grant_number` accepts: ASCII letters and digits followed by
+ * one star (`R01GM*`), matching the start of any part of a grant number.
+ *
+ * @param value - The trimmed `grant_number` input.
+ */
+export function isGrantNumberPrefix(value: string): boolean {
+  return /^[A-Za-z0-9]+\*$/.test(value);
+}
+
+/**
+ * One part of a grant number as ORCID's tokenizer splits it. An underscore joins anything; a
+ * period, colon, or apostrophe joins two letters; a period, comma, semicolon, or apostrophe
+ * joins two digits; every other separator splits (`016.Vidi.189.078` → 016, Vidi, 189.078).
+ * Each Han or Hiragana character is its own part, and Katakana runs apart from other letters.
+ */
+const GRANT_NUMBER_PART =
+  /[\p{Script=Han}\p{Script=Hiragana}]|[\p{Script=Katakana}\u30FC]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC])[\p{Alphabetic}\p{M}\p{Nd}_]|(?<=[\p{Alphabetic}\p{M}])[.:'’·](?=\p{Alphabetic})|(?<=\p{Nd})[.,;'’](?=\p{Nd}))+/gu;
+
+function grantNumberParts(value: string): string[] {
+  return (value.match(GRANT_NUMBER_PART) ?? [])
+    .filter(isSearchableValue)
+    .map((part) => part.toLowerCase());
+}
+
+/**
+ * Build a test for whether a grant number matches `value` the way the `grant-numbers` search
+ * clause does: the parts of `value` appear whole, in order and adjacent, in any letter case, or
+ * one part starts with it when it is a {@link isGrantNumberPrefix} form.
+ *
+ * @param value - The trimmed `grant_number` input. One with no parts matches nothing.
+ */
+export function grantNumberMatcher(value: string): (grantNumber: string) => boolean {
+  if (isGrantNumberPrefix(value)) {
+    const prefix = value.slice(0, -1).toLowerCase();
+    return (grantNumber) => grantNumberParts(grantNumber).some((part) => part.startsWith(prefix));
+  }
+  const wanted = grantNumberParts(value);
+  return (grantNumber) => {
+    if (wanted.length === 0) return false;
+    const parts = grantNumberParts(grantNumber);
+    return parts.some((_, i) => wanted.every((part, j) => parts[i + j] === part));
+  };
+}
+
+/**
  * Leading URL or label prefixes a caller may wrap a work identifier in; the URL scheme is
  * optional. Anchored and made of fixed alternatives, so a match attempt costs one pass
  * over the prefix. A bare DOI starts with `10.` and a bare PMID is digits, so no prefix

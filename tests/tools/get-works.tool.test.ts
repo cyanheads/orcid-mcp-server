@@ -5,8 +5,13 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createMockContext,
+  getEnrichment,
+  type MockContextLogger,
+  runToolContract,
+} from '@cyanheads/mcp-ts-core/testing';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidGetWorks } from '@/mcp-server/tools/definitions/get-works.tool.js';
 import { normalizeWorks } from '@/services/orcid/normalizers.js';
 import { DOI_VALUE_PATTERN } from '@/services/orcid/solr-query.js';
@@ -20,6 +25,15 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
     normalizeOrcidId,
   };
 });
+
+/** Every value a counter records: the counter's name, then the arguments of its `add`. */
+const recordedCounts = vi.hoisted(() => vi.fn());
+vi.mock('@cyanheads/mcp-ts-core/utils', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@cyanheads/mcp-ts-core/utils')>()),
+  createCounter: (name: string) => ({
+    add: (...args: unknown[]) => recordedCounts(name, ...args),
+  }),
+}));
 
 const sampleWorks = [
   {
@@ -101,6 +115,75 @@ describe('orcidGetWorks sources', () => {
     expect(text).toContain('**Sources:** (unnamed source) (self-asserted)\n');
     expect(text.match(/\*\*Sources:\*\*/g)).toHaveLength(2);
   });
+});
+
+describe('orcidGetWorks deposits (#111)', () => {
+  const SCOPUS = {
+    name: 'Scopus - Elsevier',
+    assertionOriginName: 'David Ussery',
+    selfAsserted: true,
+  };
+  const groupedWorks = [
+    {
+      putCode: 31,
+      title: 'One source, two deposits',
+      externalIds: [{ type: 'doi', value: '10.5555/twice' }],
+      sources: [SCOPUS],
+      deposits: [
+        { putCode: 31, source: SCOPUS },
+        { putCode: 29, source: SCOPUS },
+      ],
+    },
+    {
+      putCode: 41,
+      title: 'A deposit with no recorded source',
+      externalIds: [],
+      sources: [{ name: 'Crossref', selfAsserted: false }],
+      deposits: [
+        { putCode: 41, source: { name: 'Crossref', selfAsserted: false } },
+        { putCode: 40 },
+      ],
+    },
+    {
+      putCode: 51,
+      title: 'One deposit',
+      externalIds: [],
+      sources: [{ name: 'Crossref', selfAsserted: false }],
+    },
+  ];
+
+  it.each([true, false])(
+    'lists every deposit of a grouped work, and nothing for a single one, with include_external_ids %s',
+    async (include) => {
+      mockGetWorks.mockResolvedValueOnce(groupedWorks);
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: '0000-0003-3632-5512',
+        include_external_ids: include,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const { works } = result.structuredContent as { works: Record<string, unknown>[] };
+      expect(works.map((w) => w.putCode)).toEqual([31, 41, 51]);
+      expect(works[0]?.deposits).toEqual([
+        { putCode: 31, source: SCOPUS },
+        { putCode: 29, source: SCOPUS },
+      ]);
+      expect(works[0]?.sources).toEqual([SCOPUS]);
+      expect(works[1]?.deposits).toEqual([
+        { putCode: 41, source: { name: 'Crossref', selfAsserted: false } },
+        { putCode: 40 },
+      ]);
+      expect(works[2]).not.toHaveProperty('deposits');
+      expect('externalIds' in works[0]!).toBe(include);
+
+      const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+      expect(text).toContain(
+        '**Deposits:** 31 from David Ussery via Scopus - Elsevier (self-asserted); 29 from David Ussery via Scopus - Elsevier (self-asserted)\n',
+      );
+      expect(text).toContain('**Deposits:** 41 from Crossref; 40\n');
+      expect(text.match(/\*\*Deposits:\*\*/g)).toHaveLength(2);
+    },
+  );
 });
 
 describe('orcidGetWorks', () => {
@@ -1029,11 +1112,27 @@ describe('orcidGetWorks', () => {
       expect(structured.unmatchedDois).toEqual(['10.9999/absent']);
       // Put-code 105 is also an undated journal-article, but it did not match `dois`, so undated is 1.
       const expectedNotice =
-        "1 work without a publication date was left out by the year filter. No works match the filters (dois: 10.1074/jbc.rev120.007034, 10.26502/anu.2644-2833050, 10.5555/alpha.1, 10.9999/absent; work_types: journal-article; year_from: 2021) among the record's 5 works. Drop or widen a filter.";
+        "1 work without a publication date was left out by the year filter. No works match the filters (dois: 4 distinct DOIs; work_types: journal-article; year_from: 2021) among the record's 5 works. Drop or widen a filter.";
       expect(structured.notice).toBe(expectedNotice);
       const text = textOf(result);
       expect(text).toContain('**Unmatched DOIs:** 10.9999/absent');
       expect(text).toContain(`> ${expectedNotice}`);
+      // The filter echo still names each DOI the notice only counts.
+      expect(text).toContain(
+        '**Filters:** dois: 10.1074/jbc.rev120.007034, 10.26502/anu.2644-2833050, 10.5555/alpha.1, 10.9999/absent; work_types: journal-article; year_from: 2021',
+      );
+    });
+
+    it('counts distinct DOIs in the no-match notice, whatever their number of spellings (#113)', async () => {
+      const { structured } = await callWorks(
+        { dois: ['10.9999/ABSENT', 'doi:10.9999/absent', 'https://doi.org/10.9999/Absent'] },
+        normalizedWorks.slice(0, 1),
+      );
+
+      expect(structured.notice).toBe(
+        "No works match the filters (dois: 1 distinct DOI) among the record's 1 work. Drop or widen a filter.",
+      );
+      expect(structured.appliedFilters).toEqual({ dois: ['10.9999/absent'] });
     });
 
     it('treats dois: [] as no DOI filter (no appliedFilters.dois, no unmatchedDois)', async () => {
@@ -1109,7 +1208,8 @@ describe('orcidGetWorks', () => {
       ['doi: prefix only', ['doi:']],
       ['missing slash suffix', ['10.123']],
       ['embedded whitespace', ['10.1/x OR y']],
-      ['more than 100 items', Array.from({ length: 101 }, (_, i) => `10.1/${i}`)],
+      ['more than 1,000 items', Array.from({ length: 1001 }, (_, i) => `10.1/${i}`)],
+      ['more than 1,000 copies of one DOI', Array(1001).fill('10.1/same')],
     ])('rejects invalid dois (%s) before any upstream call', async (_label, dois) => {
       const result = await runToolContract(orcidGetWorks, {
         orcid_id: '0000-0001-9161-999X',
@@ -1119,20 +1219,159 @@ describe('orcidGetWorks', () => {
       expect(mockGetWorks).not.toHaveBeenCalled();
     });
 
-    it('accepts 100 DOIs at the maximum length and advertises a flag-free linear items.pattern', () => {
-      expect(() =>
-        orcidGetWorks.input.parse({
-          orcid_id: '0000-0001-9161-999X',
-          dois: Array.from({ length: 100 }, (_, i) => `10.1/${i}`),
-        }),
-      ).not.toThrow();
-
+    it('advertises a flag-free linear items.pattern', () => {
       expect(DOI_VALUE_PATTERN.flags).toBe('');
       const schema = z.toJSONSchema(orcidGetWorks.input) as unknown as {
-        properties: { dois: { maxItems: number; items: { pattern: string } } };
+        properties: { dois: { items: { pattern: string } } };
       };
-      expect(schema.properties.dois.maxItems).toBe(100);
       expect(schema.properties.dois.items.pattern).toBe(DOI_VALUE_PATTERN.source);
+    });
+
+    describe('a list past 100 entries (#113)', () => {
+      /** The `dois` property `tools/list` advertises for a definition. */
+      function advertisedDois(definition: typeof orcidGetWorks) {
+        const schema = z.toJSONSchema(definition.input, { io: 'input' }) as unknown as {
+          properties: { dois: { description: string; maxItems: number } };
+        };
+        return schema.properties.dois;
+      }
+
+      const absent = (count: number) =>
+        Array.from({ length: count }, (_, i) => `10.9999/absent-${i}`);
+
+      it('answers 101 copies of one DOI as that DOI', async () => {
+        const { structured } = await callWorks({
+          dois: Array(101).fill('10.1074/JBC.REV120.007034'),
+        });
+
+        expect(structured.matchedCount).toBe(1);
+        expect(structured.works.map((w) => w.putCode)).toEqual([101]);
+        expect(structured.appliedFilters).toEqual({ dois: ['10.1074/jbc.rev120.007034'] });
+        expect(structured).not.toHaveProperty('unmatchedDois');
+      });
+
+      it.each([101, 1000])(
+        'checks all of %i distinct DOIs when only the last matches',
+        async (n) => {
+          const missing = absent(n - 1);
+          const { result, structured } = await callWorks({ dois: [...missing, '10.5555/alpha.1'] });
+
+          expect(mockGetWorks).toHaveBeenCalledTimes(1);
+          expect(structured.works.map((w) => w.putCode)).toEqual([103]);
+          expect(structured.unmatchedDois).toEqual(missing);
+          expect(structured.appliedFilters?.dois).toEqual([...missing, '10.5555/alpha.1']);
+          const text = textOf(result);
+          expect(text).toContain(`**Filters:** dois: ${missing.join(', ')}, 10.5555/alpha.1`);
+          expect(text).toContain(`**Unmatched DOIs:** ${missing.join(', ')}`);
+        },
+      );
+
+      it('names the bound when 1,001 entries break it, and advertises it', async () => {
+        const result = await runToolContract(orcidGetWorks, {
+          orcid_id: '0000-0001-9161-999X',
+          dois: absent(1001),
+        });
+
+        expect(textOf(result)).toContain('Filter by at most 1,000 DOIs per call.');
+        expect(advertisedDois(orcidGetWorks).maxItems).toBe(1000);
+        expect(advertisedDois(orcidGetWorks).description).toContain('at most 1,000');
+      });
+
+      it('names only the bound for an over-long list of malformed entries', async () => {
+        const result = await runToolContract(orcidGetWorks, {
+          orcid_id: '0000-0001-9161-999X',
+          dois: Array(1001).fill('nope'),
+        });
+
+        expect(textOf(result)).toContain('Filter by at most 1,000 DOIs per call.');
+        expect(textOf(result)).not.toContain('dois.0');
+      });
+
+      it.each([
+        [101, 1],
+        [100, 0],
+      ])(
+        '%i entries write the log line and count %i time(s), with no DOI in either',
+        async (entries, times) => {
+          mockGetWorks.mockResolvedValueOnce(normalizedWorks);
+          const ctx = createMockContext({ errors: orcidGetWorks.errors });
+          const input = orcidGetWorks.input.parse({
+            orcid_id: '0000-0001-9161-999X',
+            dois: Array(entries).fill('10.9999/absent'),
+          });
+          await orcidGetWorks.handler(input, ctx);
+
+          const lines = (ctx.log as MockContextLogger).calls.filter((call) =>
+            call.msg.includes('dois list over 100 entries'),
+          );
+          expect(lines).toHaveLength(times);
+          expect(JSON.stringify(lines)).not.toContain('10.9999');
+          expect(recordedCounts.mock.calls).toEqual(
+            Array(times).fill([
+              'orcid.extended_limit.calls',
+              1,
+              { 'mcp.tool.name': 'orcid_get_works' },
+            ]),
+          );
+        },
+      );
+
+      describe('under ORCID_CLAMP_LIMITS', () => {
+        /** The tool and config modules as a process started with `value` loads them. */
+        async function start(value: string) {
+          vi.stubEnv('ORCID_CLAMP_LIMITS', value);
+          vi.resetModules();
+          const config = await import('@/config/server-config.js');
+          const works = await import('@/mcp-server/tools/definitions/get-works.tool.js');
+          return { getServerConfig: config.getServerConfig, tool: works.orcidGetWorks };
+        }
+
+        const call = (tool: typeof orcidGetWorks, dois: string[]) =>
+          runToolContract(tool, { orcid_id: '0000-0001-9161-999X', dois });
+
+        afterEach(() => {
+          vi.unstubAllEnvs();
+          vi.resetModules();
+        });
+
+        it('false accepts 100 entries and rejects more before any request, naming 100', async () => {
+          const { tool } = await start('false');
+          mockGetWorks.mockResolvedValueOnce(normalizedWorks);
+
+          expect((await call(tool, absent(100))).isError).toBeFalsy();
+          expect(mockGetWorks).toHaveBeenCalledTimes(1);
+
+          for (const count of [101, 1001]) {
+            const result = await call(tool, absent(count));
+            expect(result.isError).toBe(true);
+            expect(textOf(result)).toContain('Filter by at most 100 DOIs per call.');
+            expect(textOf(result)).not.toContain('1,000');
+          }
+          expect(mockGetWorks).toHaveBeenCalledTimes(1);
+
+          const malformed = await call(tool, [...absent(100), 'nope']);
+          expect(textOf(malformed)).toContain('Filter by at most 100 DOIs per call.');
+          expect(textOf(malformed)).not.toContain('dois.100');
+        });
+
+        it.each([
+          ['false', 100, 'at most 100'],
+          ['true', 1000, 'at most 1,000'],
+        ])('%s advertises %i once the config is loaded', async (value, max, words) => {
+          const { getServerConfig, tool } = await start(value);
+          getServerConfig();
+
+          expect(advertisedDois(tool).maxItems).toBe(max);
+          expect(advertisedDois(tool).description).toContain(`(${words} entries)`);
+        });
+
+        it('is not read while the module loads or its schema is built', async () => {
+          const { getServerConfig, tool } = await start('neither');
+
+          expect(advertisedDois(tool).maxItems).toBe(1000);
+          expect(() => getServerConfig()).toThrow('ORCID_CLAMP_LIMITS');
+        });
+      });
     });
   });
 

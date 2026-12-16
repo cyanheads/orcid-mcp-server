@@ -171,19 +171,20 @@ describe('security: injection attempts are forwarded as query strings, not execu
     // The injected string is wrapped in a Solr field clause on every stage, and its embedded
     // quote is escaped, so the DELETE suffix stays inside the phrase literal.
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
-      '(given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-" OR credit-name:"Jennifer Doudna\\"; DELETE FROM records \\-\\-")',
+      '(given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"^4 OR (credit-name:"Jennifer Doudna\\"; DELETE FROM records \\-\\-" -given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"))',
       'other-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"',
     ]);
   });
 
   it.each([
+    // ORCID can search nothing in `*:*`, so the byline leaves that word out (#110).
     [
       'J. Smith" OR *:*',
-      '(given-and-family-names:"Smith\\" OR \\*\\:\\*"~1 OR credit-name:"Smith\\" OR \\*\\:\\*"~1)',
+      '(given-and-family-names:"Smith\\" OR"~1^4 OR (credit-name:"Smith\\" OR"~1 -given-and-family-names:"Smith\\" OR"~1))',
     ],
     [
       'J. Smith" OR (x:*)',
-      '(given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~1 OR credit-name:"Smith\\" OR \\(x\\:\\*\\)"~1)',
+      '(given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~1^4 OR (credit-name:"Smith\\" OR \\(x\\:\\*\\)"~1 -given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~1))',
     ],
     [
       'J. Smith"',
@@ -301,7 +302,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(callParams.q).toBe(
-      '(given-and-family-names:"Jane Roe" OR credit-name:"Jane Roe") AND pmid-self:"123"',
+      '(given-and-family-names:"Jane Roe"^4 OR (credit-name:"Jane Roe" -given-and-family-names:"Jane Roe")) AND pmid-self:"123"',
     );
   });
 
@@ -316,7 +317,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
     await orcidResolveResearcher.handler(input, ctx);
 
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
-      `(given-and-family-names:"Jane Roe" OR credit-name:"Jane Roe") AND ${HOSTILE_DOI_CLAUSE}`,
+      `(given-and-family-names:"Jane Roe"^4 OR (credit-name:"Jane Roe" -given-and-family-names:"Jane Roe")) AND ${HOSTILE_DOI_CLAUSE}`,
       `other-names:"Jane Roe" AND ${HOSTILE_DOI_CLAUSE}`,
       HOSTILE_DOI_CLAUSE,
     ]);
@@ -469,6 +470,7 @@ describe('security: no secrets or env values appear in tool output or error mess
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 0,
+      totalCount: 0,
       funding: [],
     });
     const blocks = orcidGetFunding.format!(output);
@@ -863,6 +865,54 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     );
     expect(text).toContain('**URL:** https://example.org/grant ## Forged\n');
     expect(verbatimCount(result.structuredContent)).toBe(13);
+  });
+
+  it('orcid_get_funding flattens the source names on its Deposits line (#112)', async () => {
+    mockGetFundings.mockResolvedValueOnce(
+      normalizeFundings(
+        {
+          group: [
+            {
+              'funding-summary': [
+                { 'put-code': 1, source: forgedSource() },
+                { 'put-code': 2, source: forgedSource() },
+              ],
+            },
+          ],
+        },
+        ID,
+      ),
+    );
+
+    const result = await runToolContract(orcidGetFunding, { orcid_id: ID });
+    const text = textOf(result);
+
+    // source and origin names, once in sources and once per deposit
+    expectContained(text, { inline: 6, quoted: 0 });
+    const party = 'Josiah Carberry ## Forged via Member System ## Forged (self-asserted)';
+    expect(text).toContain(`**Deposits:** 1 from ${party}; 2 from ${party}\n`);
+    expect(verbatimCount(result.structuredContent)).toBe(6);
+  });
+
+  it('orcid_get_funding keeps a grant_number it found no match for quoted and escaped (#114)', async () => {
+    mockGetFundings.mockResolvedValueOnce([
+      { putCode: 1, grantNumbers: ['X1'], externalIds: [], sources: [] },
+    ]);
+    const value = 'R01\r\n## Forged\n- [x](https://evil.example) <img src=x> *b*';
+
+    const result = await runToolContract(orcidGetFunding, { orcid_id: ID, grant_number: value });
+
+    expect(result.structuredContent).toMatchObject({
+      notice: expect.stringContaining(`matching "${value}" (totalCount 1)`),
+    });
+    const [, notice] = textOf(result).split('**Returned:** 0');
+    expect(notice?.trim().split('\n')).toEqual([
+      '> No funding group on this record lists a grant number matching "R01\\',
+      '> \\## Forged\\',
+      expect.stringMatching(
+        /^> \\- \\\[x\\\]\(https:\/\/evil\.example\) \\<img src=x> \\\*b\\\*" \(totalCount 1\)\. /,
+      ),
+    ]);
   });
 
   it('orcid_get_peer_reviews flattens both heading forms, groupId, externalIds, convening organization, and sources', async () => {

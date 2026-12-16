@@ -9,10 +9,11 @@
 import { readFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { FetchMockHarness } from '@cyanheads/mcp-ts-core/testing';
-import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
+import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { toolContractSuite } from '@cyanheads/mcp-ts-core/testing/vitest';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
+import { researcherWorksResource } from '@/mcp-server/resources/definitions/researcher-works.resource.js';
 import { orcidGetProfile } from '@/mcp-server/tools/definitions/get-profile.tool.js';
 import { orcidGetWorkDetail } from '@/mcp-server/tools/definitions/get-work-detail.tool.js';
 import { orcidGetWorks } from '@/mcp-server/tools/definitions/get-works.tool.js';
@@ -468,5 +469,189 @@ describe('orcid_get_profile include_history, through the real service (#87)', ()
       data: { retryAfter: '1' },
     });
     expect(envelopeOf(on.result)).toStrictEqual(envelopeOf(off.result));
+  });
+});
+
+describe('grouped works, through the real service (#111, #113)', () => {
+  const BASE = getServerConfig().orcidApiBaseUrl.replace(/\/$/, '');
+  const ID = '0000-0001-8781-9753';
+  const DOI = '10.1038/s41586-021-03819-2';
+  const party = (name: string, path: string) => ({
+    uri: `https://orcid.org/${path}`,
+    path,
+    name,
+  });
+  const doiIds = (doi: string) => ({
+    'external-id': [
+      {
+        'external-id-type': 'doi',
+        'external-id-value': doi,
+        'external-id-normalized': { value: doi, transient: true },
+        'external-id-relationship': 'self',
+      },
+    ],
+  });
+  /** The record's AlphaFold group as ORCID serves it, cut to the fields the tool reads. */
+  const alphaFold = {
+    'external-ids': doiIds(DOI),
+    'work-summary': [
+      {
+        'put-code': 99110823,
+        source: {
+          'source-orcid': party('', ID),
+          'source-client-id': null,
+          'source-name': { value: 'Martin Steinegger' },
+          'assertion-origin-orcid': null,
+          'assertion-origin-name': null,
+        },
+        title: { title: { value: 'Highly accurate protein structure prediction with AlphaFold' } },
+        'external-ids': doiIds(DOI),
+        type: 'journal-article',
+      },
+      {
+        'put-code': 128109083,
+        source: {
+          'source-orcid': null,
+          'source-client-id': party('', '0000-0002-5982-8983'),
+          'source-name': { value: 'Scopus - Elsevier' },
+          'assertion-origin-orcid': party('', ID),
+          'assertion-origin-name': { value: 'Martin Steinegger' },
+        },
+        title: { title: { value: 'Highly accurate protein structure prediction with AlphaFold' } },
+        'external-ids': doiIds(DOI),
+        type: 'journal-article',
+      },
+    ],
+  };
+  const single = {
+    'work-summary': [
+      {
+        'put-code': 7,
+        title: { title: { value: 'One deposit' } },
+        'external-ids': doiIds('10.5555/single'),
+        type: 'journal-article',
+      },
+    ],
+  };
+  const detail = (putCode: number, rest: object) => ({
+    work: { 'put-code': putCode, title: { title: { value: 'AlphaFold' } }, ...rest },
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Serve the works list, and the two deposits from the bulk endpoint; record each URL. */
+  function serveWorks() {
+    const fetchMock = vi.fn(async (url: string) =>
+      Response.json(
+        url === `${BASE}/${ID}/works`
+          ? { group: [single, alphaFold] }
+          : {
+              bulk: [
+                detail(99110823, { 'short-description': 'An abstract.', contributors: null }),
+                detail(128109083, {
+                  contributors: { contributor: [{ 'credit-name': { value: 'Jumper J.' } }] },
+                }),
+              ],
+            },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  const urlsOf = (fetchMock: ReturnType<typeof serveWorks>) =>
+    fetchMock.mock.calls.map(([url]) => url);
+  const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+
+  it('lists both deposits, whose put-codes fetch the abstract and the byline separately', async () => {
+    const fetchMock = serveWorks();
+    const summary = await runToolContract(orcidGetWorks, { orcid_id: ID, dois: [DOI] });
+
+    expect(summary.isError).toBeFalsy();
+    const { works } = summary.structuredContent as {
+      works: { putCode: number; deposits: { putCode: number }[] }[];
+    };
+    expect(works).toHaveLength(1);
+    expect(works[0]?.putCode).toBe(99110823);
+    expect(works[0]?.deposits).toEqual([
+      { putCode: 99110823, source: { name: 'Martin Steinegger', selfAsserted: true } },
+      {
+        putCode: 128109083,
+        source: {
+          name: 'Scopus - Elsevier',
+          assertionOriginName: 'Martin Steinegger',
+          selfAsserted: true,
+        },
+      },
+    ]);
+    expect(textOf(summary)).toContain(
+      '**Deposits:** 99110823 from Martin Steinegger (self-asserted); 128109083 from Martin Steinegger via Scopus - Elsevier (self-asserted)\n',
+    );
+    expect(urlsOf(fetchMock)).toEqual([`${BASE}/${ID}/works`]);
+
+    const full = await runToolContract(orcidGetWorkDetail, {
+      orcid_id: ID,
+      put_codes: works[0]!.deposits.map((deposit) => deposit.putCode),
+    });
+    const records = (
+      full.structuredContent as {
+        works: { putCode: number; abstract?: string; contributors: { name?: string }[] }[];
+      }
+    ).works;
+    expect(records.map((r) => [r.putCode, r.abstract, r.contributors.length])).toEqual([
+      [99110823, 'An abstract.', 0],
+      [128109083, undefined, 1],
+    ]);
+  });
+
+  it('leaves the works resource without put-codes, sources, or deposits', async () => {
+    serveWorks();
+    const ctx = createMockContext({ errors: researcherWorksResource.errors });
+    const result = await researcherWorksResource.handler({ orcid_id: ID }, ctx);
+
+    expect(result).toStrictEqual({
+      orcidId: ID,
+      orcidUri: `https://orcid.org/${ID}`,
+      workCount: 2,
+      works: [
+        {
+          title: 'One deposit',
+          workType: 'journal-article',
+          externalIds: [{ type: 'doi', value: '10.5555/single' }],
+        },
+        {
+          title: 'Highly accurate protein structure prediction with AlphaFold',
+          workType: 'journal-article',
+          externalIds: [{ type: 'doi', value: DOI }],
+        },
+      ],
+    });
+  });
+
+  it('checks 1,000 distinct DOIs with one /works request and sends none for 1,001', async () => {
+    const fetchMock = serveWorks();
+    const missing = Array.from({ length: 999 }, (_, i) => `10.9999/absent-${i}`);
+    const full = await runToolContract(orcidGetWorks, { orcid_id: ID, dois: [...missing, DOI] });
+
+    expect(full.isError).toBeFalsy();
+    expect(full.structuredContent).toMatchObject({
+      matchedCount: 1,
+      works: [{ putCode: 99110823 }],
+      unmatchedDois: missing,
+    });
+    expect(urlsOf(fetchMock)).toEqual([`${BASE}/${ID}/works`]);
+
+    const over = await runToolContract(orcidGetWorks, {
+      orcid_id: ID,
+      dois: Array(1001).fill(DOI),
+    });
+    expect(over.isError).toBe(true);
+    expect(over.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InvalidParams },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

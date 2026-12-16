@@ -17,6 +17,7 @@ import type {
   AffiliationSummaryKey,
   BulkWorkResult,
   Contributor,
+  DatedDeposit,
   ExpandedSearchResponse,
   ExpandedSearchResult,
   ExternalIdentifier,
@@ -156,6 +157,34 @@ function normalizeSources(
     seen.add(key);
     return [normalizeSource(source, orcidId)];
   });
+}
+
+/**
+ * Every public deposit of one group in the order given, so the preferred one comes first, or
+ * undefined when the group holds fewer than two. Unlike {@link normalizeSources}, a source that
+ * deposited twice is listed twice: each entry is a put-code to fetch. A work summary records no
+ * dates, so its deposits carry none.
+ */
+function groupDeposits(
+  summaries: ReadonlyArray<
+    Pick<RawFundingSummary, 'put-code' | 'start-date' | 'end-date' | 'source'>
+  >,
+  orcidId: string,
+): DatedDeposit[] | undefined {
+  const deposits = summaries.flatMap((s): DatedDeposit[] => {
+    if (s['put-code'] == null) return [];
+    const startDate = normalizeDate(s['start-date']);
+    const endDate = normalizeDate(s['end-date']);
+    return [
+      {
+        putCode: s['put-code'],
+        ...(startDate && { startDate }),
+        ...(endDate && { endDate }),
+        ...(s.source && { source: normalizeSource(s.source, orcidId) }),
+      },
+    ];
+  });
+  return deposits.length >= 2 ? deposits : undefined;
 }
 
 /** Identifier type whose value is local to the source that issued it. */
@@ -424,21 +453,22 @@ function normalizeWorkSummary(
 
 /**
  * One record per ORCID work group, built from `work-summary[0]` — ORCID sorts each group
- * so its preferred version comes first — carrying the identifiers and sources of the
- * whole group. `orcidId` is the record's iD, which `selfAsserted` compares against.
+ * so its preferred version comes first — carrying the identifiers, sources, and deposits of
+ * the whole group. `orcidId` is the record's iD, which `selfAsserted` compares against.
  */
 export function normalizeWorks(raw: RawWorksResponse, orcidId: string): Work[] {
   return (raw.group ?? []).flatMap((g: RawWorksGroup) => {
     const summaries = g['work-summary'] ?? [];
     const preferred = summaries[0];
     if (!preferred) return [];
-    return [
-      normalizeWorkSummary(
-        preferred,
-        workGroupExternalIds(g, preferred),
-        normalizeSources(summaries, orcidId),
-      ),
-    ];
+    const work = normalizeWorkSummary(
+      preferred,
+      workGroupExternalIds(g, preferred),
+      normalizeSources(summaries, orcidId),
+    );
+    const deposits = groupDeposits(summaries, orcidId);
+    if (deposits) work.deposits = deposits;
+    return [work];
   });
 }
 
@@ -522,18 +552,33 @@ function fundingPeriods(summaries: RawFundingSummary[]): FundingPeriod[] | undef
 }
 
 /**
- * One record per ORCID funding group, built from `funding-summary[0]` (ORCID's preferred
- * version) with the sources of every version, plus `periods` when the versions record
- * distinct award periods. `orcidId` is the record's iD, which `selfAsserted` compares against.
+ * Orders a funding group's deposits: highest `display-index` first, ties by lowest put-code.
+ * `/works` already breaks ties that way. `/fundings` returns tied deposits in an order that
+ * changes between responses, which without this would change the group's preferred deposit.
+ */
+function byPreference(a: RawFundingSummary, b: RawFundingSummary): number {
+  return (
+    Number(b['display-index'] ?? 0) - Number(a['display-index'] ?? 0) ||
+    (a['put-code'] ?? Infinity) - (b['put-code'] ?? Infinity)
+  );
+}
+
+/**
+ * One record per ORCID funding group, built from its preferred version with the sources of
+ * every version, plus `periods` when the versions record distinct award periods and `deposits`
+ * when there are two or more. `orcidId` is the record's iD, which `selfAsserted` compares
+ * against.
  */
 export function normalizeFundings(raw: RawFundingsResponse, orcidId: string): FundingRecord[] {
   return (raw.group ?? []).flatMap((g: RawFundingGroup) => {
-    const summaries = g['funding-summary'] ?? [];
+    const summaries = (g['funding-summary'] ?? []).toSorted(byPreference);
     const preferred = summaries[0];
     if (!preferred) return [];
     const record = normalizeFundingSummary(preferred, normalizeSources(summaries, orcidId));
     const periods = fundingPeriods(summaries);
     if (periods) record.periods = periods;
+    const deposits = groupDeposits(summaries, orcidId);
+    if (deposits) record.deposits = deposits;
     return [record];
   });
 }

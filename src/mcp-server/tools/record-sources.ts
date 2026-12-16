@@ -1,10 +1,12 @@
 /**
  * @fileoverview Output schema and Markdown rendering for `sources` — who asserted an
- * activity item on an ORCID record — shared by the six activity tools.
+ * activity item on an ORCID record — shared by the six activity tools, and for `deposits`, the
+ * put-codes behind one grouped item, shared by the works and funding tools.
  * @module mcp-server/tools/record-sources
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { formatDateRange } from '@/mcp-server/tools/format-date-range.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
 
 /** One party that put an item on the ORCID record. */
@@ -47,6 +49,42 @@ export function sourcesText(sources: readonly Source[]): string | undefined {
         ? `${singleLine(s.assertionOriginName)} via ${name}`
         : name;
       return s.selfAsserted ? `${party} (self-asserted)` : party;
+    })
+    .join('; ');
+}
+
+/** One public deposit of a grouped item. Present only where a group holds two or more. */
+export const DepositSchema = z
+  .object({
+    putCode: z.number().describe("This deposit's own put-code."),
+    source: SourceSchema.optional().describe(
+      'The party that added this deposit. Absent when ORCID records no source.',
+    ),
+  })
+  .describe('One public deposit of this item.');
+
+/** A funding deposit, with the dates it records. */
+export const DatedDepositSchema = DepositSchema.extend({
+  startDate: z
+    .string()
+    .optional()
+    .describe('Start date this deposit records (YYYY, YYYY-MM, or YYYY-MM-DD).'),
+  endDate: z
+    .string()
+    .optional()
+    .describe('End date this deposit records (YYYY, YYYY-MM, or YYYY-MM-DD).'),
+}).describe('One public deposit of this funding item.');
+
+/**
+ * A group's deposits as one line of text — each put-code with any dates it records and its
+ * source, as {@link sourcesText} writes one. Each tool adds its own label.
+ */
+export function depositsText(deposits: readonly z.infer<typeof DatedDepositSchema>[]): string {
+  return deposits
+    .map(({ putCode, startDate, endDate, source }) => {
+      const dates = formatDateRange(startDate, endDate);
+      const party = source && sourcesText([source]);
+      return `${putCode}${dates ? ` (${dates})` : ''}${party ? ` from ${party}` : ''}`;
     })
     .join('; ');
 }

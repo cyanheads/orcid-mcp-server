@@ -1,7 +1,8 @@
 /**
  * @fileoverview Tests for the shared Solr/Lucene query-value escaper (#18), the DOI/PMID
  * URL-prefix stripper (#44), the `doi-self` regex clause (#84), the ROR ID grammar,
- * normalizer, and check digits (#55), and the name-word splitter and initial test (#53).
+ * normalizer, and check digits (#55), the name-word splitter and initial test (#53), the
+ * searchable-character check (#110), and the grant-number matcher (#114).
  * @module tests/services/orcid/solr-query.test
  */
 
@@ -11,10 +12,13 @@ import {
   DOI_VALUE_PATTERN,
   doiSelfClause,
   escapeSolrValue,
+  grantNumberMatcher,
   ISSN_INPUT_PATTERN,
   ISSN_PATTERN,
   isExclusionOnlyQuery,
+  isGrantNumberPrefix,
   isInitial,
+  isSearchableValue,
   isValidIssn,
   isValidRorId,
   normalizeDoi,
@@ -685,5 +689,121 @@ describe('name words and initials (#53)', () => {
       // 16x the input: linear stays near 16; quadratic would reach 256.
       expect(large / small).toBeLessThan(64);
     });
+  });
+});
+
+describe('isSearchableValue (#110)', () => {
+  // Each row is what ORCID did with the value beside family-name:"Steinegger": dropped the
+  // clause (17 records, the family name alone) or searched it (0 records).
+  it.each([
+    ...['...', '-', '*', '#', '½', '²', '①', '→', '_', '✓'],
+    ...['—', '’', '€', '+', '·', '…', '「」', '‿', '℃', '№', '☆', '㎏', '㈱'],
+    ...['˂', '꞉', '₁', '\u0301', '\u00AD', '\u200D', '\uFE0F', '\u{1F1E6}', '🙐', '🞀'],
+    ...['', '   ', ' \t\n'],
+  ])('turns down %j, which ORCID drops', (value) => {
+    expect(isSearchableValue(value)).toBe(false);
+  });
+
+  it.each([
+    ...['C++', 'Ⅳ', '©', '🧬', "O'Brien", 'J.', 'J.-L.', 'N/A', 'R01GM*', '200021_149211'],
+    ...['中', '김', 'あ', 'ー', 'Ж', 'ไทย', '٣', '１', 'ª', '𝔸', '™', '↔', '❤️', ' ... a ... '],
+  ])('accepts %j, which ORCID searches', (value) => {
+    expect(isSearchableValue(value)).toBe(true);
+  });
+
+  // ORCID indexes these, and records hold some of them, but a current engine's
+  // Extended_Pictographic leaves them out or covers only part of the sequence.
+  it.each([
+    ...['★', '♫', '♔', '☐', '⚐', '✐', '❥', '🀀', '🂡', '🕻', '🟕', '🩀', '🬀', '🯺', '🏽'],
+    ...['🇺🇸', '#️⃣', '*️⃣', '#⃣', '׳', '゛', '㋐', '㌀'],
+  ])('accepts %j, which the engine emoji table alone would turn down', (value) => {
+    expect(isSearchableValue(value)).toBe(true);
+  });
+
+  // Text copied out of a PDF often carries radicals for the ideographs they look like. ORCID
+  // indexes them as Han, and affiliation-org-name:"⽇" matches a record.
+  it.each(['⽇', '⼭⼝', '⾼⽣', '⺀', '⻳'])(
+    'accepts %j, a radical ORCID indexes as Han',
+    (value) => {
+      expect(isSearchableValue(value)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['a long run of dropped characters', (n: number) => '.'.repeat(n)],
+    ['unfinished keycaps', (n: number) => '#\uFE0F'.repeat(n / 2)],
+    ['single regional indicators', (n: number) => '\u{1F1E6}.'.repeat(n / 3)],
+    ['one long line ending in a break', (n: number) => `${'… '.repeat(n / 2)}\n-`],
+    ['breaks throughout', (n: number) => '  \r\n'.repeat(n / 4)],
+  ])('scans %s in linear time', { timeout: 0 }, (_label, build) => {
+    expectLinearCpu(isSearchableValue, build, { microsPerChar: 1 });
+  });
+});
+
+describe('grant-number matching (#114)', () => {
+  // Separators split or join a grant number here as ORCID's grant-numbers index does.
+  it.each([
+    ['1R43DK077393-01', '1r43dk077393', true],
+    ['1R43DK077393-01', 'R43DK077393', false],
+    ['1R43DK077393-01', '1R43DK077393 01', true],
+    ['1R43DK077393-01', '01 1R43DK077393', false],
+    ['5F31MH010500-03', '5F31MH010500', true],
+    ['5F31MH010500-03', '5F31MH010500-03', true],
+    ['5F31MH010500-03', '5F31MH010500-03-01', false],
+    ['SFRH/BD/12345/2006', 'bd/12345', true],
+    ['SFRH/BD/12345/2006', 'SFRH 12345', false],
+    ['200021_149211', '149211', false],
+    ['200021_149211', '200021_149211', true],
+    ['016.Vidi.189.078', '189.078', true],
+    ['016.Vidi.189.078', '189', false],
+    ['016.Vidi.189.078', 'Vidi', true],
+    ['VI.Veni.192.001', 'Veni', false],
+    ['VI.Veni.192.001', 'VI.Veni', true],
+    ['12,345;678', '345', false],
+    ['12:345', '345', true],
+    ['基金12345', '金', true],
+    ['基金12345', '12345', true],
+    ['科研費カキ20K1', 'カ', false],
+    ['科研費カキ20K1', 'カキ', true],
+  ])('%j against %j is %s', (grantNumber, value, expected) => {
+    expect(grantNumberMatcher(value)(grantNumber)).toBe(expected);
+  });
+
+  it.each([
+    ['1R43DK077393-01', '1R43*', true],
+    ['1R43DK077393-01', '1r43dk*', true],
+    ['1R43DK077393-01', 'R43*', false],
+    ['1R43DK077393-01', '0*', true],
+    ['SFRH/BD/12345/2006', '123*', true],
+  ])('%j against the prefix %j is %s', (grantNumber, value, expected) => {
+    expect(grantNumberMatcher(value)(grantNumber)).toBe(expected);
+  });
+
+  it.each(['R01GM*', '5*', 'a*'])('reads %j as a prefix', (value) => {
+    expect(isGrantNumberPrefix(value)).toBe(true);
+  });
+
+  it.each(['R01GM', '*', 'R01-GM*', 'R01*GM', 'R01GM**', 'é*', ''])(
+    'reads %j as a phrase',
+    (value) => {
+      expect(isGrantNumberPrefix(value)).toBe(false);
+    },
+  );
+
+  it('matches nothing when the value has no parts, rather than everything', () => {
+    for (const value of ['', '---', '★']) expect(grantNumberMatcher(value)('1R43-01')).toBe(false);
+  });
+
+  it.each([
+    ['one long part', (n: number) => 'a'.repeat(n)],
+    ['single-character parts', (n: number) => 'a-'.repeat(n / 2)],
+    ['joiners with nothing to join', (n: number) => '.'.repeat(n)],
+    ['letters joined by periods', (n: number) => 'a.'.repeat(n / 2)],
+    ['Han characters', (n: number) => '基'.repeat(n)],
+    ['one long line ending in a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`],
+    ['breaks throughout', (n: number) => '  \r\n'.repeat(n / 4)],
+  ])('splits %s in linear time', { timeout: 0 }, (_label, build) => {
+    expectLinearCpu((value) => grantNumberMatcher('1R43')(value), build, { microsPerChar: 2 });
+    expectLinearCpu((value) => grantNumberMatcher(value)('1R43'), build, { microsPerChar: 2 });
   });
 });

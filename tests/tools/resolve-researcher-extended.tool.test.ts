@@ -167,7 +167,7 @@ describe('orcidResolveResearcher — name match types', () => {
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(callParams.q).toBe(
-      '(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna")',
+      '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))',
     );
     expect(result.candidates[0]!.nameMatchType).toBe('exact');
   });
@@ -324,7 +324,7 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     // Embedded quotes are escaped so they cannot break out of the phrase into a raw clause.
     expect(callParams.q).toBe(
-      '(given-and-family-names:"Jean \\"Bob\\" Smith" OR credit-name:"Jean \\"Bob\\" Smith")',
+      '(given-and-family-names:"Jean \\"Bob\\" Smith"^4 OR (credit-name:"Jean \\"Bob\\" Smith" -given-and-family-names:"Jean \\"Bob\\" Smith"))',
     );
   });
 
@@ -361,7 +361,7 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(callParams.q).toBe(
-      `(given-and-family-names:"Jennifer Doudna" OR credit-name:"Jennifer Doudna") AND ${SCIENCE_DOI}`,
+      `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${SCIENCE_DOI}`,
     );
   });
 });
@@ -908,7 +908,8 @@ describe('orcidResolveResearcher — accent-insensitive name matching (#35)', ()
   );
 
   it('never calls a name with no letters or digits an exact match', async () => {
-    expect(await matchTypeFor('—', { givenNames: 'Robert', familyNames: 'Smith' })).toBe('none');
+    // ORCID searches a symbol such as ★, but matching folds it to nothing to compare (#110).
+    expect(await matchTypeFor('★', { givenNames: 'Robert', familyNames: 'Smith' })).toBe('none');
   });
 
   it('keeps exact-before-partial ordering after folding', async () => {
@@ -1094,7 +1095,8 @@ describe('orcidResolveResearcher — short institution names (#104)', () => {
     ['Institut für', 'INSTITUT FÜR'],
     ['MIT', 'MIT Lincoln Laboratory'],
     ['University of Ulm', 'University of Pau'],
-    [' - ', ' - '],
+    // ORCID searches a symbol such as ★, but an institution name folds it to nothing (#110).
+    [' ★ ', ' ★ '],
   ])('preserves no overlap for "%s" against "%s"', async (affiliation, institution) => {
     mockExpandedSearch.mockResolvedValueOnce({
       numFound: 1,
@@ -1148,7 +1150,7 @@ describe('orcidResolveResearcher — published credit names (#103)', () => {
 
   it('returns given/family and credit-name candidates through one exact stage', async () => {
     const q =
-      '(given-and-family-names:"Wei Zhang" OR credit-name:"Wei Zhang") AND affiliation-org-name:"Xinjiang University"';
+      '(given-and-family-names:"Wei Zhang"^4 OR (credit-name:"Wei Zhang" -given-and-family-names:"Wei Zhang")) AND affiliation-org-name:"Xinjiang University"';
     mockExpandedSearch.mockImplementation(async (params: { q: string }) =>
       params.q === q
         ? {
@@ -1206,7 +1208,7 @@ describe('orcidResolveResearcher — published credit names (#103)', () => {
     });
 
     const exact =
-      '(given-and-family-names:"W. Zhang" OR credit-name:"W. Zhang") AND pmid-self:"32747819"';
+      '(given-and-family-names:"W. Zhang"^4 OR (credit-name:"W. Zhang" -given-and-family-names:"W. Zhang")) AND pmid-self:"32747819"';
     const byline =
       '(given-and-family-names:("Zhang" AND W*) OR credit-name:("Zhang" AND W*)) AND pmid-self:"32747819"';
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([exact, byline]);
@@ -1263,4 +1265,136 @@ describe('orcidResolveResearcher — hyphenated initials (#100)', () => {
       expect(mockExpandedSearch).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+describe('orcidResolveResearcher — exact names rank ahead of credit-name doubles (#109)', () => {
+  type Person = Pick<ExpandedSearchResult, 'orcidId' | 'givenNames' | 'familyNames' | 'creditName'>;
+
+  const exactNames: Person[] = [
+    { orcidId: '0000-0001-0000-0001', givenNames: 'José', familyNames: 'García' },
+    { orcidId: '0000-0001-0000-0002', givenNames: 'José', familyNames: 'García' },
+  ];
+  const creditOnly: Person = {
+    orcidId: '0000-0001-0000-0003',
+    givenNames: 'Pepe',
+    familyNames: 'García',
+    creditName: 'José García',
+  };
+  const compoundSurnames: Person[] = ['Moros', 'Solano', 'Fanjul', 'Coll'].map((second, i) => ({
+    orcidId: `0000-0002-0000-000${i}`,
+    givenNames: 'José',
+    familyNames: `García ${second}`,
+    creditName: `José García ${second}`,
+  }));
+  const corpus = [...compoundSurnames, creditOnly, ...exactNames];
+
+  /**
+   * Answer a phrase query the way ORCID's Lucene does: every OR branch a record matches adds its
+   * score, a shorter field scores higher, and a credit-name hit outweighs a given/family one
+   * because few records publish a credit name.
+   */
+  function scoreLikeOrcid({ q, rows }: { q: string; rows: number }) {
+    const branch = /given-and-family-names:"([^"]+)"(?:\^(\d+))?/.exec(q);
+    if (!branch) throw new Error(`unexpected query: ${q}`);
+    const [, phrase = '', boost = '1'] = branch;
+    const exclusive = q.includes(`-given-and-family-names:"${phrase}"`);
+    const hit = (field = '') => (field.includes(phrase) ? 1 / field.split(' ').length : 0);
+    const matches = corpus
+      .map((person) => {
+        const names = hit(`${person.givenNames} ${person.familyNames}`);
+        const credit = exclusive && names > 0 ? 0 : hit(person.creditName);
+        return { person, score: Number(boost) * names + 3 * credit };
+      })
+      .filter(({ score }) => score > 0)
+      .sort((a, b) => b.score - a.score);
+    return {
+      numFound: matches.length,
+      results: matches.slice(0, rows).map(({ person }) => ({ ...baseCandidate, ...person })),
+    };
+  }
+
+  it('fills the candidates with exact names first and still finds a credit-name-only record', async () => {
+    mockExpandedSearch.mockImplementation(async (params) => scoreLikeOrcid(params));
+
+    const small = await runToolContract(orcidResolveResearcher, { name: 'José García', rows: 2 });
+    expect(small.structuredContent).toMatchObject({
+      totalFound: corpus.length,
+      candidates: exactNames.map(({ orcidId }) => ({ orcidId, nameMatchType: 'exact' })),
+    });
+
+    const large = await runToolContract(orcidResolveResearcher, { name: 'José García', rows: 20 });
+    const { candidates } = large.structuredContent as {
+      candidates: { orcidId: string; nameMatchType: string }[];
+    };
+    expect(candidates).toHaveLength(corpus.length);
+    expect(candidates.filter((c) => c.nameMatchType === 'exact').map((c) => c.orcidId)).toEqual(
+      [...exactNames, creditOnly].map((person) => person.orcidId),
+    );
+  });
+});
+
+describe('orcidResolveResearcher — a value ORCID cannot search (#110)', () => {
+  /** Run the production pipeline, requiring `unsearchable_value` and that nothing was sent. */
+  async function rejection(input: { name: string; affiliation?: string; doi?: string }) {
+    const result = await runToolContract(orcidResolveResearcher, input);
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as {
+      error: {
+        code: number;
+        message: string;
+        data: { reason: string; field: string; recovery: { hint: string } };
+      };
+    };
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.InvalidParams,
+      data: { reason: 'unsearchable_value' },
+    });
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+    const text = result.content.map((block) => ('text' in block ? block.text : '')).join('\n');
+    expect(text).toContain(error.message);
+    expect(text).toContain(error.data.recovery.hint);
+    return error;
+  }
+
+  it.each([
+    { name: '—' },
+    { name: ' ... ', doi: '10.1038/s41586-021-03819-2' },
+    { name: '-, -', affiliation: 'UC Berkeley' },
+    // The name is named even when the affiliation is unsearchable too.
+    { name: '*', affiliation: '-' },
+  ])('fails on the name of %j and asks for a valid one', async (input) => {
+    const error = await rejection(input);
+
+    expect(error.data.field).toBe('name');
+    expect(error.message).toMatch(/^name /);
+    expect(error.data.recovery.hint).toContain('"Jennifer Doudna"');
+    expect(error.data.recovery.hint).not.toMatch(/omit/i);
+  });
+
+  it.each([{}, { doi: '10.1126/science.1225829' }])(
+    'fails on an unsearchable affiliation beside %j and says to omit it',
+    async (anchor) => {
+      const error = await rejection({ name: 'Jennifer Doudna', affiliation: ' - ', ...anchor });
+
+      expect(error.data.field).toBe('affiliation');
+      expect(error.message).toMatch(/^affiliation /);
+      expect(error.data.recovery.hint).toContain('"University of California, Berkeley"');
+      expect(error.data.recovery.hint).toContain('omit it');
+    },
+  );
+
+  it.each([
+    ["O'Brien", undefined],
+    ['Иванов', '★'],
+    ['山中', '   '],
+  ])('still searches name %j with affiliation %j', async (name, affiliation) => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [baseCandidate] });
+    const result = await runToolContract(orcidResolveResearcher, { name, affiliation });
+
+    expect(result.isError).toBeFalsy();
+    const [{ q }] = mockExpandedSearch.mock.calls[0]!;
+    expect(q).toContain(`given-and-family-names:"${name}"`);
+    expect(q.includes('affiliation-org-name:"★"')).toBe(affiliation === '★');
+    expect(q.includes('affiliation-org-name:')).toBe(affiliation === '★');
+  });
 });

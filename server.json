@@ -27,6 +27,13 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "ORCID_CLAMP_LIMITS",
+          "description": "Set to false to limit the orcid_get_works dois filter to 100 entries per call instead of 1,000. Page sizes are unaffected.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {
@@ -80,6 +87,13 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "ORCID_CLAMP_LIMITS",
+          "description": "Set to false to limit the orcid_get_works dois filter to 100 entries per call instead of 1,000. Page sizes are unaffected.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {

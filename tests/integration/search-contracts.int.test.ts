@@ -93,6 +93,12 @@ toolContractSuite(orcidSearchResearchers, {
       code: JsonRpcErrorCode.InvalidParams,
       reason: 'query_failed',
     },
+    {
+      name: 'refuses a value ORCID would drop from the search (#110)',
+      input: { family_name: 'Steinegger', keyword: '...' },
+      code: JsonRpcErrorCode.InvalidParams,
+      reason: 'unsearchable_value',
+    },
   ],
 });
 
@@ -148,6 +154,12 @@ toolContractSuite(orcidResolveResearcher, {
       input: { name: BROKEN_QUERY_MARKER },
       code: JsonRpcErrorCode.InvalidParams,
       reason: 'query_failed',
+    },
+    {
+      name: 'refuses a name ORCID would drop from the search (#110)',
+      input: { name: '...', doi: '10.1038/s41586-021-03819-2' },
+      code: JsonRpcErrorCode.InvalidParams,
+      reason: 'unsearchable_value',
     },
   ],
 });

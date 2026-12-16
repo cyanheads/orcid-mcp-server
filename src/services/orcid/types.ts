@@ -357,6 +357,8 @@ export type RawFundingContributor = {
 /** Funding summary. */
 export type RawFundingSummary = {
   'put-code'?: undefined | number;
+  /** The researcher's ranking of a group's deposits, highest first; deposits often tie. */
+  'display-index'?: undefined | string | null;
   title?: undefined | { title?: undefined | { value?: undefined | string } };
   type?: undefined | string;
   'start-date'?: undefined | OrcidDate | null;
@@ -374,7 +376,8 @@ export type RawFundingSummary = {
 
 /**
  * Funding group — one funding item, holding one summary per source or deposit sharing a
- * grant identifier, preferred version first.
+ * grant identifier, by descending `display-index`. Unlike a works group, ORCID lists tied
+ * summaries in an order that changes between responses.
  */
 export type RawFundingGroup = {
   'funding-summary'?: undefined | RawFundingSummary[];
@@ -629,6 +632,15 @@ export type Affiliation = {
   sources: Source[];
 };
 
+/** One public deposit of an ORCID work or funding group, by its own put-code. */
+export type Deposit = {
+  putCode: number;
+  source?: Source;
+};
+
+/** A funding deposit with the dates it records. */
+export type DatedDeposit = Deposit & FundingPeriod;
+
 /** Normalized work record — one per ORCID work group. */
 export type Work = {
   putCode?: number;
@@ -646,6 +658,8 @@ export type Work = {
   normalizedDois?: string[];
   /** Every distinct source in the work group, the representative summary's first. */
   sources: Source[];
+  /** Every public deposit in the work group, in upstream order, when there are two or more. */
+  deposits?: Deposit[];
 };
 
 /** Normalized contributor from a funding deposit, carrying only the fields deposited. */
@@ -700,6 +714,8 @@ export type FundingRecord = {
   url?: string;
   /** Every distinct dated period across the group's versions, when there are two or more. */
   periods?: FundingPeriod[];
+  /** Every public deposit in the group, preferred first, when there are two or more. */
+  deposits?: DatedDeposit[];
   /** Group sources in summary mode; the selected deposit's own source in detail mode. */
   sources: Source[];
 };
