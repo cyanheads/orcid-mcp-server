@@ -1,6 +1,6 @@
 # orcid-mcp-server - Directory Structure
 
-Generated on: 2026-12-16 10:31:00
+Generated on: 2026-12-16 21:59:32
 
 ```text
 orcid-mcp-server/
@@ -178,10 +178,12 @@ orcid-mcp-server/
 │   │       ├── normalizers.ts
 │   │       ├── orcid-id.ts
 │   │       ├── orcid-service.ts
+│   │       ├── search-url.ts
 │   │       ├── solr-query.ts
 │   │       ├── text-folding.ts
 │   │       ├── types.ts
-│   │       └── upstream-schemas.ts
+│   │       ├── upstream-schemas.ts
+│   │       └── withheld-record.ts
 │   └── index.ts
 ├── tests/
 │   ├── config/
@@ -197,7 +199,9 @@ orcid-mcp-server/
 │   │   │   ├── deprecated-id.json
 │   │   │   └── research-resource-detail.json
 │   │   ├── activity-contracts.int.test.ts
+│   │   ├── deactivation-placeholder.int.test.ts
 │   │   ├── deprecated-id.int.test.ts
+│   │   ├── doi-escapes.int.test.ts
 │   │   ├── funding-award.fixture.json
 │   │   ├── funding-contributors.fixture.json
 │   │   ├── funding-detail.int.test.ts
@@ -207,7 +211,8 @@ orcid-mcp-server/
 │   │   ├── profile-record.fixture.json
 │   │   ├── record-contracts.int.test.ts
 │   │   ├── research-resource-detail.int.test.ts
-│   │   └── search-contracts.int.test.ts
+│   │   ├── search-contracts.int.test.ts
+│   │   └── withheld-record.int.test.ts
 │   ├── resources/
 │   │   ├── researcher-profile.resource.test.ts
 │   │   ├── researcher-works.resource.test.ts
@@ -226,6 +231,7 @@ orcid-mcp-server/
 │   │       ├── normalizers.test.ts
 │   │       ├── orcid-id.test.ts
 │   │       ├── orcid-service.test.ts
+│   │       ├── search-url.test.ts
 │   │       ├── solr-query.test.ts
 │   │       ├── text-folding.test.ts
 │   │       └── upstream-validation.test.ts
@@ -242,8 +248,10 @@ orcid-mcp-server/
 │       ├── get-work-detail.tool.test.ts
 │       ├── get-works.tool.test.ts
 │       ├── identifier-validation.tool.test.ts
+│       ├── notices.test.ts
 │       ├── pagination-caps.tool.test.ts
 │       ├── record-sources.test.ts
+│       ├── request-size-fallback.tool.test.ts
 │       ├── resolve-researcher-caps.tool.test.ts
 │       ├── resolve-researcher-extended.tool.test.ts
 │       ├── resolve-researcher-name-forms.tool.test.ts
