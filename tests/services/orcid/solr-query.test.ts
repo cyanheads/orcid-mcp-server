@@ -634,13 +634,13 @@ describe('doiSelfClause (#84)', () => {
     });
 
     it.each([
-      ['an escaped percent before 3C', SICI.replace('<', '%253C')],
-      ['a reference without its semicolon', SICI.replace('<', '&lt')],
-      ['the other bracket as an escape', SICI.replace('<', '%3E')],
-      ['the other bracket as a reference', SICI.replace('<', '&gt;')],
-      ['an encoded ampersand alone', SICI.replace('<', '&amp;')],
-      ['a truncated escape', SICI.replace('/', '%2')],
-      ['a bracket for a parenthesis', SICI.replace('(', '%5B')],
+      ['an escaped percent before 3C', SICI.replaceAll('<', '%253C')],
+      ['a reference without its semicolon', SICI.replaceAll('<', '&lt')],
+      ['the other bracket as an escape', SICI.replaceAll('<', '%3E')],
+      ['the other bracket as a reference', SICI.replaceAll('<', '&gt;')],
+      ['an encoded ampersand alone', SICI.replaceAll('<', '&amp;')],
+      ['a truncated escape', SICI.replaceAll('/', '%2')],
+      ['a bracket for a parenthesis', SICI.replaceAll('(', '%5B')],
       ['an extra trailing escape', `${SICI}%3C`],
     ])('does not match %s', (_label, deposit) => {
       expect(matches(doiSelfClause(SICI), deposit)).toBe(false);

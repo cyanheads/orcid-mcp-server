@@ -258,7 +258,7 @@ describe('orcidSearchResearchers', () => {
         .length;
     const affiliationOf = (length: number) => `King's ${'a'.repeat(length)}`;
     const spelled = (value: string) =>
-      `affiliation-org-name:("${value}" OR "${value.replace("'", '’')}")`;
+      `affiliation-org-name:("${value}" OR "${value.replaceAll("'", '’')}")`;
     const typed = (value: string) => `affiliation-org-name:"${value}"`;
     /** The longest affiliation whose two spellings still fit. */
     let fits = 0;

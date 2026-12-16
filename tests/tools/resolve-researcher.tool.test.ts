@@ -484,7 +484,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
   /** The expanded-search URL every resolver stage sends for `q` with the default 5 rows. */
   const urlLength = (q: string) =>
     `https://pub.orcid.org/v3.0/expanded-search/?${new URLSearchParams({ q, rows: '5' })}`.length;
-  const curly = (value: string) => value.replace("'", '’');
+  const curly = (value: string) => value.replaceAll("'", '’');
   const both = (value: string) => `("${value}" OR "${curly(value)}")`;
   const DOUDNA_PHRASE =
     '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))';
