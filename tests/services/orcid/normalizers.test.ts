@@ -877,6 +877,43 @@ describe('normalizeWorks group identifiers', () => {
         '10.1207/s15327051hci2001&2_7',
       ]);
     });
+
+    it('lists two DOIs of the representative’s own that differ only after an ampersand', () => {
+      // ORCID's normalized value ends at the ampersand, so every entry here carries the same one.
+      const truncated = '10.1207/s15327051hci2001';
+      const raw: RawWorksResponse = {
+        group: [
+          {
+            'external-ids': {
+              'external-id': [
+                rawId('doi', '10.1207/s15327051hci2001&2_7', { normalized: truncated }),
+                rawId('doi', '10.1207/s15327051hci2001&3_1', { normalized: truncated }),
+              ],
+            },
+            'work-summary': [
+              {
+                'external-ids': {
+                  'external-id': [
+                    rawId('doi', '10.1207/S15327051HCI2001&amp;2_7', { normalized: truncated }),
+                    rawId('doi', '10.1207/s15327051hci2001&3_1', { normalized: truncated }),
+                    // The first DOI again, behind a doi.org prefix: still one identifier.
+                    rawId('doi', 'https://doi.org/10.1207/s15327051hci2001&2_7', {
+                      normalized: truncated,
+                    }),
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const [work] = normalizeWorks(raw, ORCID_ID);
+      assert(work);
+      expect(work.externalIds).toEqual([
+        { type: 'doi', value: '10.1207/S15327051HCI2001&2_7', relationship: 'self' },
+        { type: 'doi', value: '10.1207/s15327051hci2001&3_1', relationship: 'self' },
+      ]);
+    });
   });
 });
 

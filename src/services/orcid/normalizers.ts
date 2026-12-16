@@ -247,26 +247,41 @@ function externalIdKey(raw: RawWorkExternalId): string {
 }
 
 /**
- * A work group's identifiers: the representative summary's own list in upstream order,
- * then each group-level identifier not already present, in group order, each identifier
- * once. A group-level `source-work-id` is skipped — detached from its source it would read
- * as the representative's own.
+ * Identity of an identifier within one summary's own list: {@link externalIdKey}, except that a
+ * DOI is keyed by its whole decoded deposit. ORCID's normalized value ends at an ampersand, so it
+ * would merge two DOIs that differ only after one.
+ */
+function ownExternalIdKey(raw: RawWorkExternalId): string {
+  if (raw['external-id-type'] !== DOI_TYPE) return externalIdKey(raw);
+  const value = normalizeDoi(raw['external-id-value'] ?? '');
+  return JSON.stringify([DOI_TYPE, raw['external-id-relationship'], value]);
+}
+
+/**
+ * A work group's identifiers: the representative summary's own list in upstream order, each
+ * identifier once ({@link ownExternalIdKey}), then each group-level identifier whose
+ * {@link externalIdKey} no earlier entry has, in group order. A group-level `source-work-id` is
+ * skipped — detached from its source it would read as the representative's own.
  */
 function workGroupExternalIds(
   group: RawWorksGroup,
   representative: RawWorkSummary,
 ): RawWorkExternalId[] {
-  const seen = new Set<string>();
-  const firstSeen = (id: RawWorkExternalId) => {
+  const ownIds = representative['external-ids']?.['external-id'] ?? [];
+  const ownKeys = new Set<string>();
+  const own = ownIds.filter((id) => {
+    const key = ownExternalIdKey(id);
+    if (ownKeys.has(key)) return false;
+    ownKeys.add(key);
+    return true;
+  });
+  const seen = new Set(ownIds.map(externalIdKey));
+  const added = (group['external-ids']?.['external-id'] ?? []).filter((id) => {
     const key = externalIdKey(id);
-    if (seen.has(key)) return false;
+    if (id['external-id-type'] === SOURCE_WORK_ID || seen.has(key)) return false;
     seen.add(key);
     return true;
-  };
-  const own = (representative['external-ids']?.['external-id'] ?? []).filter(firstSeen);
-  const added = (group['external-ids']?.['external-id'] ?? []).filter(
-    (id) => id['external-id-type'] !== SOURCE_WORK_ID && firstSeen(id),
-  );
+  });
   return [...own, ...added];
 }
 
