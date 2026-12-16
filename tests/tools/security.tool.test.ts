@@ -153,9 +153,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     // The raw operators stay live, but only inside the group the structured filter scopes.
-    expect(callParams.q).toBe(
-      '(family-name:"Doudna" OR (given-and-family-names:"Doudna" -given-names:"Doudna")) AND (given-names:Jennifer OR *:*)',
-    );
+    expect(callParams.q).toBe('family-name:"Doudna" AND (given-names:Jennifer OR *:*)');
   });
 
   it('resolve_researcher: injection in name is forwarded as-is to expandedSearch', async () => {

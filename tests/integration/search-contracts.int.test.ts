@@ -65,9 +65,7 @@ toolContractSuite(orcidSearchResearchers, {
         expect(text).toContain(
           '**Current Institutions:** none\n**Past Institutions:** Broad Institute',
         );
-        expect(structured.effectiveQuery).toBe(
-          '(given-names:"Jennifer" OR (given-and-family-names:"Jennifer" -family-name:"Jennifer"))',
-        );
+        expect(structured.effectiveQuery).toBe('given-names:"Jennifer"');
         expect(structured.numFound).toBe(2);
         expect(structured.truncated).toBe(false);
       },

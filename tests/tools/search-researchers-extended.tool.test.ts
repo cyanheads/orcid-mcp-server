@@ -43,13 +43,11 @@ const DOI_SLASH = String.raw`(\/|\%2[fF])`;
 const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126${DOI_SLASH}[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
 
 /**
- * The clause a given or family name compiles to: its own field, or the full name on a record
- * whose other name field does not hold it (#117). `value` is written as escaped.
+ * The clause a given or family name with no apostrophe and no letter to fold compiles to: one
+ * phrase in its own field (#117). `value` is written as escaped.
  */
-const givenClause = (value: string) =>
-  `(given-names:"${value}" OR (given-and-family-names:"${value}" -family-name:"${value}"))`;
-const familyClause = (value: string) =>
-  `(family-name:"${value}" OR (given-and-family-names:"${value}" -given-names:"${value}"))`;
+const givenClause = (value: string) => `given-names:"${value}"`;
+const familyClause = (value: string) => `family-name:"${value}"`;
 /** The family_name clause for Doudna. */
 const DOUDNA = familyClause('Doudna');
 
@@ -130,9 +128,7 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe(
-      '(given-names:"Mary Ann" OR (given-and-family-names:"Mary Ann" -family-name:"Mary Ann"))',
-    );
+    expect(callParams.q).toBe('given-names:"Mary Ann"');
   });
 
   it('phrase-quotes family_name so compound surnames phrase-match (#9, #117)', async () => {
@@ -144,20 +140,24 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe(
-      '(family-name:"Van Damme" OR (given-and-family-names:"Van Damme" -given-names:"Van Damme"))',
-    );
+    expect(callParams.q).toBe('family-name:"Van Damme"');
   });
 
   it.each([
-    [{ given_name: 'Joao' }, givenClause('Joao')],
-    [{ given_name: 'Joa\u0303o' }, givenClause('João')],
-    [{ family_name: 'D’Souza' }, familyClause('D’Souza')],
-    [{ family_name: 'Mu\u0308ller' }, familyClause('Müller')],
+    [{ family_name: 'Jose' }, 'family-name:"Jose"'],
+    [{ given_name: 'Maria Jose' }, 'given-names:"Maria Jose"'],
+    [{ given_name: 'Joao' }, 'given-names:"Joao"'],
+    [{ given_name: 'Joa\u0303o' }, 'given-names:("João" OR "Joao")'],
+    [{ family_name: 'Müller' }, 'family-name:("Müller" OR "Muller")'],
+    [{ family_name: 'Mu\u0308ller' }, 'family-name:("Müller" OR "Muller")'],
+    [{ family_name: "D'Souza" }, `family-name:("D'Souza" OR "D’Souza")`],
+    [{ family_name: 'D’Souza' }, `family-name:("D’Souza" OR "D'Souza")`],
   ])(
-    'searches %o in its own field or the full name, which ORCID folds, composed but not respelled (#117)',
+    'searches %o in its own field only, in every spelling the record may hold (#117)',
     async (input, clause) => {
-      expect(await compiledQuery(input)).toBe(clause);
+      const q = await compiledQuery(input);
+      expect(q).toBe(clause);
+      expect(q).not.toContain('given-and-family-names');
     },
   );
 
@@ -1166,7 +1166,7 @@ describe('orcidSearchResearchers — a value ORCID cannot search (#110)', () => 
   it.each([
     [{ given_name: 'J.-L.' }, 'given-names:J* AND given-names:L*'],
     [{ given_name: 'Иван' }, givenClause('Иван')],
-    [{ family_name: "O'Brien" }, familyClause("O'Brien")],
+    [{ family_name: "O'Brien" }, `family-name:("O'Brien" OR "O’Brien")`],
     [{ affiliation: '★' }, 'affiliation-org-name:"★"'],
     [{ affiliation: 'N/A' }, String.raw`affiliation-org-name:"N\/A"`],
     [{ keyword: 'C++' }, String.raw`keyword:"C\+\+"`],

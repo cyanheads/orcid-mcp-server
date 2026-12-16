@@ -133,8 +133,8 @@ function isAbortError(err: unknown, signal: AbortSignal): boolean {
  * Build a Solr query string from structured search parameters. Blank values contribute no
  * clause, so an all-blank input compiles to `''` — which the input schema rejects before the
  * handler runs. A value ORCID cannot search still compiles; the handler rejects it. With
- * `spelling` `'typed'`, every name, affiliation, and keyword matches only as typed, in its own
- * field (#117), and a DOI exactly as the caller supplied it (#121): no added spelling at all.
+ * `spelling` `'typed'`, every name, affiliation, and keyword matches only as typed (#117), and a
+ * DOI exactly as the caller supplied it (#121): no added spelling at all.
  */
 function buildSolrQuery(
   input: {
@@ -159,17 +159,17 @@ function buildSolrQuery(
 
   // Escape and quote phrase values so reserved characters stay literal and whitespace cannot
   // split them into extra terms. DOI regex and prefix terms have their own constrained grammars.
-  /**
-   * A given or family name matches its own field, or the given and family names together on a
-   * record whose other name field does not hold it. The full name is the one name field ORCID's
-   * index folds, so "Joao" also finds "João" and "D'Souza" finds "D’Souza" (#117); the exclusion
-   * keeps out everyone whose other name is the one asked for. Only as typed, it is its own field.
-   */
-  const nameClause = (field: string, otherField: string, value: string): string => {
-    const phrase = `"${escapeSolrValue(value)}"`;
-    if (spelling === 'typed') return `${field}:${phrase}`;
-    return `(${field}:${phrase} OR (given-and-family-names:${phrase} -${otherField}:${phrase}))`;
+  const pushPhrase = (field: string, raw: string | undefined): void => {
+    const trimmed = raw?.trim();
+    if (trimmed) clauses.push(`${field}:"${escapeSolrValue(trimmed)}"`);
   };
+  // These fields hold a value only as the record spells it, so every spelling is searched in the
+  // field itself (#117).
+  const pushSpellings = (field: string, raw: string | undefined): void => {
+    const trimmed = raw?.trim();
+    if (trimmed) clauses.push(`${field}:${phraseSpellings(trimmed, '', spelling)}`);
+  };
+
   const givenName = input.given_name?.trim();
   if (givenName) {
     // A given name of only initials ("J.", "J. A.", "J.-L.") becomes one prefix term per initial, since
@@ -178,21 +178,10 @@ function buildSolrQuery(
     clauses.push(
       words.length > 0 && words.every(isInitial)
         ? words.map((initial) => `given-names:${initial.normalize('NFC')}*`).join(' AND ')
-        : nameClause('given-names', 'family-name', givenName),
+        : `given-names:${phraseSpellings(givenName, '', spelling)}`,
     );
   }
-  const familyName = input.family_name?.trim();
-  if (familyName) clauses.push(nameClause('family-name', 'given-names', familyName));
-  const pushPhrase = (field: string, raw: string | undefined): void => {
-    const trimmed = raw?.trim();
-    if (trimmed) clauses.push(`${field}:"${escapeSolrValue(trimmed)}"`);
-  };
-  // These fields hold a value only as the record spells it, so every spelling is searched (#117).
-  const pushSpellings = (field: string, raw: string | undefined): void => {
-    const trimmed = raw?.trim();
-    if (trimmed) clauses.push(`${field}:${phraseSpellings(trimmed, '', spelling)}`);
-  };
-
+  pushSpellings('family-name', input.family_name);
   pushSpellings('affiliation-org-name', input.affiliation);
   pushSpellings('keyword', input.keyword);
   if (input.ror_id) {
@@ -260,13 +249,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          "Researcher's given name. Matches a phrase in the given names, or in the full name of a record whose family name is not that phrase, where accents and either apostrophe match (Joao finds João); for initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's given name, as a phrase in the given names. A straight or curly apostrophe finds either, and an accented name also finds its unaccented spelling, but an unaccented one finds only unaccented records: type accents as the researcher writes them (João). For initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       family_name: z
         .string()
         .optional()
         .describe(
-          "Researcher's family (last) name. Matches a phrase in the family name, or in the full name of a record whose given names are not that phrase, where accents and either apostrophe match (Muller finds Müller, D'Souza finds D’Souza). Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's family (last) name, as a phrase in the family name. A straight or curly apostrophe finds either (D'Souza finds D’Souza), and an accented name also finds its unaccented spelling, but an unaccented one finds only unaccented records: type accents as the researcher writes them (Müller). Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       affiliation: z
         .string()

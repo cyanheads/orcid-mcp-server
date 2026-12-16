@@ -35,13 +35,6 @@ function csvMapFor(results: readonly { orcidId: string; institutionNames: string
   );
 }
 
-/**
- * The clause a given or family name compiles to: its own field, or the full name on a record
- * whose other name field does not hold it (#117). `value` is written as escaped.
- */
-const nameClause = (field: 'given-names' | 'family-name', value: string): string =>
-  `(${field}:"${value}" OR (given-and-family-names:"${value}" -${field === 'given-names' ? 'family-name' : 'given-names'}:"${value}"))`;
-
 /** Text of every content block the contract runner rendered. */
 function contentText(result: { content: readonly { type: string }[] }): string {
   return result.content
@@ -57,7 +50,7 @@ describe('orcidSearchResearchers', () => {
   it.each([
     ['J.-L.', 'given-names:J* AND given-names:L*'],
     ['J.‑L.', 'given-names:J* AND given-names:L*'],
-    ['Jean-Laurent', nameClause('given-names', String.raw`Jean\-Laurent`)],
+    ['Jean-Laurent', String.raw`given-names:"Jean\-Laurent"`],
   ])('searches for given name %j (#100)', async (givenName, givenClause) => {
     const hits = [
       {
@@ -69,7 +62,7 @@ describe('orcidSearchResearchers', () => {
         institutionNames: [],
       },
     ];
-    const query = `${givenClause} AND ${nameClause('family-name', 'Picard')}`;
+    const query = `${givenClause} AND family-name:"Picard"`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
       q === query ? { numFound: 1, results: hits } : { numFound: 0, results: [] },
     );
@@ -131,9 +124,7 @@ describe('orcidSearchResearchers', () => {
     expect(enrichment.numFound).toBe(2);
     expect(result.rows).toBe(2);
     expect(result.start).toBe(0);
-    expect(enrichment.effectiveQuery).toBe(
-      '(family-name:"Doudna" OR (given-and-family-names:"Doudna" -given-names:"Doudna"))',
-    );
+    expect(enrichment.effectiveQuery).toBe('family-name:"Doudna"');
     expect(result.results).toHaveLength(2);
     const researcher = result.results[0]!;
     expect(researcher.orcidId).toBe('0000-0001-9522-8779');
@@ -286,11 +277,12 @@ describe('orcidSearchResearchers', () => {
 
     it.each([
       [{}, 'affiliation matched'],
-      [{ family_name: 'Carberry' }, 'family_name and affiliation matched'],
+      [{ family_name: "O'Brien" }, 'family_name and affiliation matched'],
       // Initials and a value with nothing to fold or swap compile the same either way.
       [{ given_name: 'J.', keyword: 'CRISPR' }, 'affiliation matched'],
+      [{ given_name: 'Josiah', family_name: 'Carberry' }, 'affiliation matched'],
       [
-        { given_name: 'Josiah', family_name: 'Carberry', keyword: "Alzheimer's disease" },
+        { given_name: 'José', family_name: "D'Souza", keyword: "Alzheimer's disease" },
         'given_name, family_name, affiliation, and keyword matched',
       ],
     ])(
