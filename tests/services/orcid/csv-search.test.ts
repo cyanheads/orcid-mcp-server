@@ -1,7 +1,8 @@
 /**
  * @fileoverview Tests for the two-stage ORCID `/csv-search/` parser (#95): strict RFC 4180
- * framing, `\,`/`\\` institution unescaping, deduplication, rejection of malformed or HTML
- * inputs, and linear CPU growth across 5k–320k worst-case inputs.
+ * framing, `\,`/`\\` institution unescaping, character-reference decoding before
+ * deduplication (#120), rejection of malformed or HTML inputs, and linear CPU growth across
+ * 5k–320k worst-case inputs.
  * @module tests/services/orcid/csv-search.test
  */
 
@@ -59,6 +60,22 @@ describe('parseInstitutionCell (#95)', () => {
       parseInstitutionCell('Yale University,MIT,Yale University,Stanford,MIT,Harvard'),
     ).toEqual(['Yale University', 'MIT', 'Stanford', 'Harvard']);
   });
+
+  it('decodes character references after splitting and before trimming and deduplicating (#120)', () => {
+    expect(
+      parseInstitutionCell(
+        'Rodriguez Franco &amp; cia S.C.S.,Rodriguez Franco & cia S.C.S.,Universidad Nacional Aut&#x00F3;noma de M&#x00E9;xico,Nanjing University of Information Science &amp;amp; Technology',
+      ),
+    ).toEqual([
+      'Rodriguez Franco & cia S.C.S.',
+      'Universidad Nacional Autónoma de México',
+      'Nanjing University of Information Science & Technology',
+    ]);
+    // A decoded comma stays inside its item; a decoded no-break space is trimmed like a space.
+    expect(parseInstitutionCell('Foo&#44; Inc.,&nbsp;Bar,Bar')).toEqual(['Foo, Inc.', 'Bar']);
+    // Decode only: tag-shaped text survives.
+    expect(parseInstitutionCell('Foo &lt;Bar&gt; Ltd,Foo <Bar> Ltd')).toEqual(['Foo <Bar> Ltd']);
+  });
 });
 
 describe('parseCsvSearch (#95)', () => {
@@ -111,6 +128,33 @@ describe('parseCsvSearch (#95)', () => {
     expect(map.get('0000-0001-9287-145X')).toEqual({
       currentInstitutionNames: ['Stanford University School of Medicine'],
       pastInstitutionNames: [],
+    });
+  });
+
+  it('decodes the live rows that carry character references (#120)', () => {
+    // Captured from `pub.orcid.org` `/csv-search/` (2026-12-16).
+    const csv = [
+      HEADER,
+      '0000-0002-1453-7963,,Universidad Nacional Aut&#x00F3;noma de M&#x00E9;xico',
+      '0000-0001-9171-2553,,"COLEGIO TABORA IED,HOGARES SI A LA VIDA,Universidad Manuela Beltrán,Universidad Manuela Beltrán,Rodriguez Franco &amp; cia S.C.S.,odriguez Franco &amp; cia S.C.S.,Rodriguez Franco &amp; cia S.C.S.,Universidad Manuela Beltrán,CISCO NETWORKING ACADEMY,CISCO NETWORKING ACADEMY"',
+      '0000-0002-6327-8339,Beijing Normal University,Nanjing University of Information Science &amp;amp; Technology',
+    ].join('\n');
+    const map = parseCsvSearch(csv);
+    expect(map.get('0000-0002-1453-7963')).toEqual({
+      currentInstitutionNames: [],
+      pastInstitutionNames: ['Universidad Nacional Autónoma de México'],
+    });
+    expect(map.get('0000-0001-9171-2553')?.pastInstitutionNames).toEqual([
+      'COLEGIO TABORA IED',
+      'HOGARES SI A LA VIDA',
+      'Universidad Manuela Beltrán',
+      'Rodriguez Franco & cia S.C.S.',
+      'odriguez Franco & cia S.C.S.',
+      'CISCO NETWORKING ACADEMY',
+    ]);
+    expect(map.get('0000-0002-6327-8339')).toEqual({
+      currentInstitutionNames: ['Beijing Normal University'],
+      pastInstitutionNames: ['Nanjing University of Information Science & Technology'],
     });
   });
 
@@ -220,6 +264,16 @@ describe('parseCsvSearch (#95)', () => {
           const row = '0000-0002-1825-0097,Stanford,MIT\n';
           return `${HEADER}\n${row.repeat(Math.ceil(n / row.length))}`;
         },
+        320_000,
+      ],
+      [
+        'references nested three deep in one cell',
+        (n: number) => `${HEADER}\n0000-0002-1825-0097,"${'&amp;amp;ndash;,'.repeat(n / 16)}",\n`,
+        320_000,
+      ],
+      [
+        'one reference nested the whole cell',
+        (n: number) => `${HEADER}\n0000-0002-1825-0097,"&${'amp;'.repeat(n / 4)}lt;",\n`,
         320_000,
       ],
       ['one long line ending in a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`, 320_000],

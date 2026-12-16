@@ -2,11 +2,13 @@
  * @fileoverview Strict, linear-time two-stage parser for ORCID's `/csv-search/` response.
  * Stage 1 parses RFC 4180 CSV rows and enforces the exact expected header, column count,
  * and ORCID iD validity. Stage 2 splits each institution cell on unescaped commas
- * (`\,` → `,`, `\\` → `\`), trims items, drops blanks, and deduplicates per list in
- * first-seen order. Both stages scan forward once with zero regexes.
+ * (`\,` → `,`, `\\` → `\`), decodes each item's character references, trims items, drops
+ * blanks, and deduplicates per list in first-seen order. Both stages scan forward once with
+ * zero regexes; decoding adds at most three linear passes over each item.
  * @module services/orcid/csv-search
  */
 
+import { decodeEntities } from './markup-text.js';
 import { isValidOrcidId, normalizeOrcidId } from './orcid-id.js';
 import type { CsvInstitutionSplit } from './types.js';
 
@@ -115,7 +117,8 @@ function readCsvRow(csv: string, start: number): { fields: string[]; next: numbe
 
 /**
  * Split one `/csv-search/` institution cell on unescaped commas (`\,` → `,`, `\\` → `\`),
- * trimming each item, dropping blanks, and deduplicating in first-seen order.
+ * decoding each item's character references, then trimming it, dropping blanks, and
+ * deduplicating in first-seen order, so `Foo &amp; Bar` and `Foo & Bar` are one name.
  */
 export function parseInstitutionCell(cell: string): string[] {
   if (cell.length === 0) return [];
@@ -129,7 +132,7 @@ export function parseInstitutionCell(cell: string): string[] {
 
   const flush = (end: number): void => {
     if (end > segStart) chunks.push(cell.slice(segStart, end));
-    const value = chunks.join('').trim();
+    const value = decodeEntities(chunks.join('')).trim();
     chunks.length = 0;
     if (value.length > 0 && !seen.has(value)) {
       seen.add(value);
