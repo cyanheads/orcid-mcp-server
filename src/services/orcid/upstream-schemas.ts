@@ -25,6 +25,10 @@ const text = optional(z.string());
 const number = optional(z.number());
 const value = optional(z.object({ value: text }));
 const date = optional(z.object({ year: value, month: value, day: value }));
+/** Epoch milliseconds within the range `Date` represents, so conversion to ISO 8601 holds. */
+const timestamp = optional(
+  z.object({ value: optional(z.number().int().min(-8.64e15).max(8.64e15)) }),
+);
 const ref = optional(z.object({ uri: text, path: text, host: text }));
 const source = optional(
   z.object({
@@ -95,6 +99,7 @@ const affiliation = optional(
     organization: optional(organization),
     'department-name': text,
     'role-title': text,
+    'last-modified-date': timestamp,
   }),
 );
 const section = optional(
@@ -160,10 +165,6 @@ const person = {
     }),
   ),
 };
-/** Epoch milliseconds within the range `Date` represents, so conversion to ISO 8601 holds. */
-const timestamp = optional(
-  z.object({ value: optional(z.number().int().min(-8.64e15).max(8.64e15)) }),
-);
 const hosts = optional(z.object({ organization: optional(z.array(organization)) }));
 const resource = z.object({
   'put-code': number,

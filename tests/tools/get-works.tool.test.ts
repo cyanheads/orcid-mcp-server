@@ -1056,6 +1056,108 @@ describe('orcidGetWorks', () => {
       expect(text).toContain('**Filters:** dois: 10.26502/anu.2644-2833050');
     });
 
+    describe('escaped DOI punctuation (#121)', () => {
+      const SICI = '10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U';
+      const TEA = '10.1002/1098-2736(200102)38:2<137::AID-TEA1001>3.0.CO;2-U';
+      const doiWork = (putCode: number, value: string, normalized?: string) => ({
+        'work-summary': [
+          {
+            'put-code': putCode,
+            title: { title: { value: `Work ${putCode}` } },
+            type: 'journal-article',
+            'external-ids': {
+              'external-id': [
+                {
+                  'external-id-type': 'doi',
+                  'external-id-value': value,
+                  ...(normalized && {
+                    'external-id-normalized': { value: normalized, transient: true },
+                  }),
+                  'external-id-relationship': 'self',
+                },
+              ],
+            },
+          },
+        ],
+      });
+      // Each deposit as a live record holds it, with ORCID's normalized value as ORCID sends it.
+      const escapedWorks = normalizeWorks(
+        {
+          group: [
+            doiWork(
+              35770906,
+              '10.1002/(SICI)1097-4644(20000201)76:2&lt;194::AID-JCB4&gt;3.0.CO;2-U',
+              SICI.toLowerCase(),
+            ),
+            doiWork(
+              56462798,
+              '10.1002/1098-2736(200102)38:2%3C137::AID-TEA1001%3E3.0.CO;2-U',
+              '10.1002/1098-2736(200102)38:2%3c137::aid-tea1001%3e3.0.co;2-u',
+            ),
+            doiWork(56462689, '10.1177%2F002248718303400302'),
+            doiWork(10064584, '10.1207/s15327051hci2001&amp;2_7', '10.1207/s15327051hci2001'),
+          ],
+        },
+        '0000-0001-9161-999X',
+      );
+
+      it.each<[string, string, number]>([
+        ['the registered DOI', SICI, 35770906],
+        [
+          'a percent-encoded doi.org URL',
+          'https://doi.org/10.1002/(SICI)1097-4644(20000201)76:2%3C194::AID-JCB4%3E3.0.CO;2-U',
+          35770906,
+        ],
+        [
+          'an escaped spelling',
+          '10.1002/(SICI)1097-4644(20000201)76:2&amp;lt;194::AID-JCB4&gt;3.0.CO;2-U',
+          35770906,
+        ],
+        ['a DOI deposited percent-encoded', TEA, 56462798],
+        ['a DOI deposited with an escaped prefix slash', '10.1177/002248718303400302', 56462689],
+        [
+          'a DOI whose normalized value ORCID cut at its ampersand',
+          '10.1207/s15327051hci2001&2_7',
+          10064584,
+        ],
+      ])('matches %s', async (_label, doi, putCode) => {
+        const { structured } = await callWorks({ dois: [doi] }, escapedWorks);
+        expect(structured.matchedCount).toBe(1);
+        expect(structured.works.map((w) => w.putCode)).toEqual([putCode]);
+        expect(structured).not.toHaveProperty('unmatchedDois');
+      });
+
+      it('returns each DOI decoded on both surfaces, and matches it when it is passed back', async () => {
+        const { result, structured } = await callWorks({}, escapedWorks);
+        const values = structured.works.map(
+          (w) => (w.externalIds as { value: string }[] | undefined)?.[0]?.value,
+        );
+        expect(values).toEqual([
+          SICI,
+          TEA,
+          '10.1177/002248718303400302',
+          '10.1207/s15327051hci2001&2_7',
+        ]);
+        const text = textOf(result);
+        for (const value of values) expect(text).toContain(`doi:${value}`);
+        expect(text).not.toMatch(/&lt;|&amp;|%3C|%2F/i);
+
+        const again = await callWorks({ dois: values as string[] }, escapedWorks);
+        expect(again.structured.matchedCount).toBe(4);
+        expect(again.structured).not.toHaveProperty('unmatchedDois');
+      });
+
+      it('echoes an escaped request decoded and lists it unmatched decoded', async () => {
+        const { result, structured } = await callWorks(
+          { dois: ['10.9999/A%3Cb%3E', '10.1000/a%20b'] },
+          escapedWorks,
+        );
+        expect(structured.appliedFilters).toEqual({ dois: ['10.9999/a<b>', '10.1000/a%20b'] });
+        expect(structured.unmatchedDois).toEqual(['10.9999/a<b>', '10.1000/a%20b']);
+        expect(textOf(result)).toContain('**Unmatched DOIs:** 10.9999/a<b>, 10.1000/a%20b');
+      });
+    });
+
     it('matches DOIs via the externalIds fallback when normalizedDois is absent on a work', async () => {
       const worksWithoutNormalized = [
         {

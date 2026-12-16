@@ -8,7 +8,10 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { deprecatedIdNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
+import {
+  deactivatedNameNotice,
+  deprecatedIdNotice,
+} from '@/mcp-server/tools/deprecated-id-notice.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
 import { blockquote, singleLine } from '@/mcp-server/tools/third-party-text.js';
 import type { NormalizedRecord } from '@/services/orcid/normalizers.js';
@@ -18,6 +21,7 @@ import {
   normalizeOrcidId,
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 /** Joins the empty-section labels as an English "or" list: `a, b, or c`. */
 const orList = new Intl.ListFormat('en', { type: 'disjunction' });
@@ -145,7 +149,7 @@ export const orcidGetProfile = tool('orcid_get_profile', {
       .string()
       .optional()
       .describe(
-        'Names the profile sections with no public data — ORCID visibility is set per field, so an empty section may be private — and, for a deprecated iD, the primary iD it was merged into.',
+        'Notes on this profile, in order: for a deprecated iD, the primary iD it was merged into; that the name is not available because ORCID replaced it with its deactivation placeholder, whose given and family names are then omitted; and the sections with no public data — ORCID visibility is set per field, so an empty section may be private.',
       ),
   },
 
@@ -157,6 +161,7 @@ export const orcidGetProfile = tool('orcid_get_profile', {
       recovery:
         'Verify the ORCID iD is correct and try orcid_search_researchers to find valid iDs.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(input, ctx) {
@@ -195,8 +200,12 @@ export const orcidGetProfile = tool('orcid_get_profile', {
       externalIdCount: person.externalIdentifiers.length,
     });
 
+    // A placeholder name is known to be unavailable, not possibly private, so it is not listed.
     const sections: [label: string, isEmpty: boolean][] = [
-      ['name', !person.givenNames && !person.familyName && !person.creditName],
+      [
+        'name',
+        !person.namePlaceholder && !person.givenNames && !person.familyName && !person.creditName,
+      ],
       ['other names', person.otherNames.length === 0],
       ['biography', !person.biography],
       ['keywords', person.keywords.length === 0],
@@ -208,6 +217,7 @@ export const orcidGetProfile = tool('orcid_get_profile', {
     const emptySections = sections.filter(([, isEmpty]) => isEmpty).map(([label]) => label);
     const notice = joinNotices(
       deprecatedIdNotice(normalizeOrcidId(input.orcid_id), bareId),
+      person.namePlaceholder && deactivatedNameNotice(bareId),
       emptySections.length > 0 &&
         `This profile has no public ${orList.format(emptySections)}. Researchers set ORCID visibility per field, so a section can be private rather than empty.`,
     );

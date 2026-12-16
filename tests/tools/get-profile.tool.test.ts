@@ -396,6 +396,75 @@ describe('orcidGetProfile — empty-section notice (#40)', () => {
   });
 });
 
+describe('orcidGetProfile — a name ORCID replaced with its deactivation placeholder (#125)', () => {
+  const ID = '0000-0003-4809-810X';
+  const DEACTIVATED = `ORCID iD ${ID} was deactivated: ORCID replaced the name on this record with a placeholder, so the person's name is not available.`;
+  /** The person section the normalizer returns for a placeholder name: no name fields, marked. */
+  const placeholderPerson = { ...emptyPerson, namePlaceholder: true, countries: ['CL'] };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('says the name is unavailable and leaves name out of the sections that may be private', async () => {
+    mockGetPerson.mockResolvedValueOnce(placeholderPerson);
+    const result = await runToolContract(orcidGetProfile, { orcid_id: ID });
+
+    const notice = `${DEACTIVATED} This profile has no public other names, biography, keywords, researcher URLs, external identifiers, or email addresses. ${VISIBILITY}`;
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toStrictEqual({
+      orcidId: ID,
+      orcidUri: `https://orcid.org/${ID}`,
+      otherNames: [],
+      keywords: [],
+      researcherUrls: [],
+      externalIdentifiers: [],
+      emails: [],
+      countries: ['CL'],
+      notice,
+    });
+    expect(textOf(result)).toContain(`> ${notice}`);
+    expect(textOf(result)).not.toContain('**Name:**');
+  });
+
+  it('keeps the credit name, which falls outside the placeholder', async () => {
+    mockGetPerson.mockResolvedValueOnce({
+      ...populatedPerson,
+      givenNames: undefined,
+      familyName: undefined,
+      namePlaceholder: true,
+      creditName: 'R. Quiroz',
+    });
+    const result = await runToolContract(orcidGetProfile, { orcid_id: ID });
+
+    expect(result.structuredContent).toMatchObject({
+      creditName: 'R. Quiroz',
+      notice: DEACTIVATED,
+    });
+    expect(result.structuredContent).not.toHaveProperty('givenNames');
+    expect(textOf(result)).toContain('**Credit Name:** R. Quiroz');
+  });
+
+  it('says the same with include_history', async () => {
+    mockGetRecord.mockResolvedValueOnce({
+      person: {
+        ...populatedPerson,
+        givenNames: undefined,
+        familyName: undefined,
+        namePlaceholder: true,
+      },
+      history: { claimed: true },
+    });
+    const result = await runToolContract(orcidGetProfile, { orcid_id: ID, include_history: true });
+
+    expect(result.structuredContent).toMatchObject({
+      notice: DEACTIVATED,
+      history: { claimed: true },
+    });
+    expect(mockGetPerson).not.toHaveBeenCalled();
+  });
+});
+
 describe('orcidGetProfile — email verification and record history (#87)', () => {
   beforeEach(() => {
     vi.clearAllMocks();

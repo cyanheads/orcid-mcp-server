@@ -3,7 +3,8 @@
  * awards, and salary awards with funder names, grant numbers, funding periods, and the
  * deposits behind each grouped award, or one selected deposit with its amount, description,
  * funding subtype, and contributors. ORCID returns the whole list in one response, so the
- * grant-number filter runs locally over all of it.
+ * grant-number filter runs locally over all of it, and offset/limit then page the filtered list
+ * by count.
  * @module mcp-server/tools/definitions/get-funding.tool
  */
 
@@ -17,7 +18,7 @@ import {
 } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { formatDateRange } from '@/mcp-server/tools/format-date-range.js';
-import { joinNotices } from '@/mcp-server/tools/notices.js';
+import { clampNotice, joinNotices } from '@/mcp-server/tools/notices.js';
 import {
   DatedDepositSchema,
   depositsText,
@@ -32,8 +33,12 @@ import {
   normalizeOrcidId,
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
-import { grantNumberMatcher, isSearchableValue } from '@/services/orcid/solr-query.js';
+import { grantNumberMatcher, isSearchableValue, toNfc } from '@/services/orcid/solr-query.js';
 import type { FundingRecord } from '@/services/orcid/types.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
+
+/** Most funding groups one page returns; a larger `limit` is clamped to it with a notice. */
+const MAX_LIMIT = 1000;
 
 const ExternalIdSchema = z
   .object({
@@ -56,11 +61,32 @@ const FundingOutputSchema = z.object({
     .describe('Grouped summaries or one selected deposit.'),
   fundingCount: z
     .number()
-    .describe('Number of funding items returned: one per group in summary, one deposit in detail.'),
+    .describe(
+      'Number of funding items returned on this page: one per group in summary, one deposit in detail.',
+    ),
   totalCount: z
     .number()
     .describe(
-      'Number of funding groups on the record before grant_number narrows them; 1 in detail. Equals fundingCount when no filter is set.',
+      'Number of funding groups on the record, before grant_number, offset, and limit; 1 in detail.',
+    ),
+  matchedCount: z
+    .number()
+    .describe(
+      'Funding groups matching grant_number, before offset and limit; equals totalCount when no filter is set. 1 in detail.',
+    ),
+  offset: z
+    .number()
+    .describe('Zero-based offset into the matching groups applied for this page; 0 in detail.'),
+  nextOffset: z
+    .number()
+    .optional()
+    .describe(
+      'Offset to pass on the next call, with the same grant_number, to continue paging. Omitted when this page includes the last matching group, and in detail.',
+    ),
+  truncated: z
+    .boolean()
+    .describe(
+      'True when more matching groups follow this page — fetch them with nextOffset. False in detail.',
     ),
   funding: z
     .array(
@@ -190,13 +216,15 @@ const FundingOutputSchema = z.object({
         })
         .describe('One preferred funding group summary or the selected deposit detail.'),
     )
-    .describe('Funding group summaries or one selected funding deposit.'),
+    .describe(
+      'Matching funding group summaries in the order ORCID lists them, sliced to offset and limit, or one selected funding deposit.',
+    ),
 });
 
 export const orcidGetFunding = tool('orcid_get_funding', {
   title: 'Get ORCID Researcher Funding',
   description:
-    'List funding for an ORCID researcher, or supply a put-code from that list as put_code to fetch one deposited award. Summary returns one preferred record per grant group with funder details (including region), grant numbers, deposited external identifiers (grant DOIs, resolver URLs, and self/part-of relationships), all sources, distinct periods, and, when the award was deposited more than once, every deposit with its own put-code, source, and dates. Set grant_number to list only the groups whose grant numbers match, such as to confirm an orcid_search_researchers grant_number hit; totalCount still counts every group on the record. Detail returns that deposit alone with its own source, external identifiers, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
+    'List funding for an ORCID researcher, or supply a put-code from that list as put_code to fetch one deposited award. Summary returns one preferred record per grant group with funder details (including region), grant numbers, deposited external identifiers (grant DOIs, resolver URLs, and self/part-of relationships), all sources, distinct periods, and, when the award was deposited more than once, every deposit with its own put-code, source, and dates. Set grant_number to list only the groups whose grant numbers match, such as to confirm an orcid_search_researchers grant_number hit; the filter runs over the whole record before paging, so matchedCount counts every match and totalCount every group on the record. The first 25 matching groups are returned by default; page with offset and the returned nextOffset, or raise limit. Detail returns that deposit alone with its own source, external identifiers, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -214,7 +242,24 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       .string()
       .optional()
       .describe(
-        'Grant or award number: list only the summaries whose grantNumbers match it. Matches the way grant_number does in orcid_search_researchers, so pass the value that found the researcher to see the award behind the hit. Case-insensitive, over whole parts split at separators such as hyphens, slashes, and spaces, in order: 5F31MH010500 matches 5F31MH010500-03. ASCII letters and digits followed by one star match the start of any part (R01GM*). Blank means unset; a value with no letter, digit, or emoji is rejected. Ignored when put_code is set.',
+        'Grant or award number: list only the summaries whose grantNumbers match it, before offset and limit apply. Matches the way grant_number does in orcid_search_researchers, so pass the value that found the researcher to see the award behind the hit. Case-insensitive, over whole parts split at separators such as hyphens, slashes, and spaces, in order: 5F31MH010500 matches 5F31MH010500-03. ASCII letters and digits followed by one star match the start of any part (R01GM*). Blank means unset; a value with no letter, digit, or emoji is rejected. Ignored when put_code is set.',
+      ),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .default(0)
+      .describe(
+        'Zero-based index of the first matching funding group to return (default 0). Continue with nextOffset. Ignored when put_code is set.',
+      ),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(10000)
+      .default(25)
+      .describe(
+        'Funding groups per page. Default 25; a larger value returns at most 1,000 and says so. Ignored when put_code is set.',
       ),
   }),
 
@@ -227,7 +272,7 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       .string()
       .optional()
       .describe(
-        'Note when the record holds no funding — absence of records does not mean absence of funding — when it holds some but none matches grant_number, or when a deprecated iD was served from its primary iD.',
+        'Note when the record holds no funding — absence of records does not mean absence of funding — when it holds some but none matches grant_number, when offset is past the last match, when limit was reduced to its cap, or when a deprecated iD was served from its primary iD.',
       ),
   },
 
@@ -266,6 +311,7 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       recovery:
         'Verify the ORCID iD is correct and try orcid_search_researchers to find valid iDs.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(input, ctx) {
@@ -273,6 +319,8 @@ export const orcidGetFunding = tool('orcid_get_funding', {
     ctx.log.info('orcid_get_funding', {
       orcidId: input.orcid_id,
       grantNumber: input.grant_number,
+      limit: input.limit,
+      offset: input.offset,
     });
 
     const requestedId = normalizeOrcidId(input.orcid_id);
@@ -309,12 +357,15 @@ export const orcidGetFunding = tool('orcid_get_funding', {
         view: 'detail' as const,
         fundingCount: 1,
         totalCount: 1,
+        matchedCount: 1,
+        offset: 0,
+        truncated: false,
         funding: [detail],
       };
     }
 
     const grantNumber = input.grant_number?.trim();
-    if (grantNumber && !isSearchableValue(grantNumber)) {
+    if (grantNumber && !isSearchableValue(toNfc(grantNumber))) {
       const { message, data } = unsearchableValue(
         'grant_number',
         '5F31MH010500',
@@ -333,19 +384,38 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       throw err;
     }
     const { orcidId: bareId, data: groups } = record;
-    const matches = grantNumber ? grantNumberMatcher(grantNumber) : undefined;
-    const funding = matches ? groups.filter((g) => g.grantNumbers.some(matches)) : groups;
-    const fundingCount = funding.length;
     const totalCount = groups.length;
+    const limit = Math.min(input.limit, MAX_LIMIT);
+    // Filter the whole record before the slice, so offset, nextOffset, and truncated run over
+    // the matches.
+    const matches = grantNumber ? grantNumberMatcher(grantNumber) : undefined;
+    const matched = matches ? groups.filter((g) => g.grantNumbers.some(matches)) : groups;
+    const matchedCount = matched.length;
+    const funding = matched.slice(input.offset, input.offset + limit);
+    const fundingCount = funding.length;
+    const endOffset = input.offset + fundingCount;
+    const truncated = endOffset < matchedCount;
 
-    ctx.log.info('orcid_get_funding completed', { orcidId: bareId, fundingCount, totalCount });
+    ctx.log.info('orcid_get_funding completed', {
+      orcidId: bareId,
+      fundingCount,
+      matchedCount,
+      totalCount,
+      truncated,
+    });
 
-    const resultNotice =
+    // One notice per call, in a fixed order: deprecation, clamp, then empty record, no match,
+    // or past-end.
+    const notice = joinNotices(
+      deprecatedIdNotice(requestedId, bareId),
+      clampNotice('limit', input.limit, limit, 'funding groups'),
       totalCount === 0
         ? 'No funding records found. Funding reaches ORCID from the researcher or from member organizations, and most records carry none. Absence does not imply no funding.'
-        : fundingCount === 0 &&
-          `No funding group on this record lists a grant number matching "${input.grant_number}" (totalCount ${totalCount}). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.`;
-    const notice = joinNotices(deprecatedIdNotice(requestedId, bareId), resultNotice);
+        : matchedCount === 0
+          ? `No funding group on this record lists a grant number matching "${input.grant_number}" (totalCount ${totalCount}). An award can be deposited without its number, so omit grant_number and page through every group before ruling it out.`
+          : input.offset >= matchedCount &&
+            `Offset ${input.offset} exceeds matchedCount (${matchedCount}). Reduce offset to page through the funding groups.`,
+    );
     if (notice) ctx.enrich.notice(notice);
 
     return {
@@ -354,6 +424,10 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       view: 'summary' as const,
       fundingCount,
       totalCount,
+      matchedCount,
+      offset: input.offset,
+      ...(truncated && { nextOffset: endOffset }),
+      truncated,
       funding,
     };
   },
@@ -370,8 +444,11 @@ function renderFunding(result: FundingResult): { type: 'text'; text: string }[] 
     `**URI:** ${result.orcidUri}`,
     `**View:** ${result.view}`,
     `**Total Funding Records:** ${result.totalCount}`,
-    `**Returned:** ${result.fundingCount}`,
+    `**Matched Funding Records:** ${result.matchedCount}`,
+    `**Returned:** ${result.fundingCount} (offset ${result.offset})`,
+    `**Truncated:** ${result.truncated ? 'Yes' : 'No'}`,
   ];
+  if (result.nextOffset !== undefined) lines.push(`**Next Offset:** ${result.nextOffset}`);
 
   if (result.funding.length === 0) {
     return [{ type: 'text', text: lines.join('\n') }];

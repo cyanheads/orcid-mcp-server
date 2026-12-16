@@ -63,6 +63,27 @@ describe('identifier grammar CPU bounds', { timeout: 30_000 }, () => {
       expectLinearCpu(normalizeDoi, build, { microsPerChar: 1 });
     });
 
+    /** Escaped DOI punctuation, which normalizeDoi decodes (#121). */
+    const escapeShapes: [string, (n: number) => string][] = [
+      ['ampersands with nothing after them', (n) => `10.1/${'&'.repeat(n)}`],
+      ['one encoded-ampersand chain with no reference', (n) => `10.1/${'&amp;'.repeat(n / 5)}x`],
+      [
+        'one encoded-ampersand chain ending in a reference',
+        (n) => `10.1/${'&amp;'.repeat(n / 5)}lt;`,
+      ],
+      ['references throughout', (n) => `10.1/${'&lt;&#62;'.repeat(n / 9)}`],
+      ['encoded references throughout', (n) => `10.1/${'&amp;lt;&amp;#60;'.repeat(n / 17)}`],
+      ['unclosed numeric references', (n) => `10.1/${'&#6'.repeat(n / 3)}`],
+      ['percent signs', (n) => `10.1/${'%'.repeat(n)}`],
+      ['truncated escapes', (n) => `10.1/${'%3'.repeat(n / 2)}`],
+      ['percent escapes throughout', (n) => `10.1/${'%3C%2f%5B'.repeat(n / 9)}`],
+      ['an escaped percent before each escape', (n) => `10.1/${'%253C'.repeat(n / 5)}`],
+    ];
+
+    it.each(escapeShapes)('normalizeDoi grows linearly on %s', { timeout: 0 }, (_label, build) => {
+      expectLinearCpu(normalizeDoi, build, { microsPerChar: 1 });
+    });
+
     it.each([
       ['one long line ending in a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`],
       ['breaks throughout', (n: number) => '  \r\n'.repeat(n / 4)],

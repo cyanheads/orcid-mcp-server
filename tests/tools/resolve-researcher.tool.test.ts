@@ -7,6 +7,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
+import { normalizeExpandedSearch } from '@/services/orcid/normalizers.js';
 
 const mockExpandedSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
@@ -22,8 +23,13 @@ beforeEach(() => {
 
 /** The group a `doi-self` clause opens with: its URL and label prefixes, in any letter case. */
 const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
+/** A DOI's slash in a `doi-self` clause: as itself or percent-encoded (#121). */
+const DOI_SLASH = String.raw`(\/|\%2[fF])`;
 /** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
-const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126${DOI_SLASH}[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+/** The relaxed clause for "Jennifer Doudna": up to two extra words, or the two reversed (#116). */
+const DOUDNA_RELAXED =
+  '(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))';
 
 const doudnaResult = {
   orcidId: '0000-0001-9522-8779',
@@ -78,6 +84,39 @@ describe('orcidResolveResearcher', () => {
     expect(result.candidates[0]!.institutionOverlap).toBe(true);
   });
 
+  it('compares the decoded institution name, as the service normalizes it (#120)', async () => {
+    // 0000-0002-1453-7963's institution, as `/expanded-search/` returns it.
+    mockExpandedSearch.mockResolvedValueOnce(
+      normalizeExpandedSearch({
+        'expanded-result': [
+          {
+            'orcid-id': '0000-0002-1453-7963',
+            'given-names': 'Arturo',
+            'family-names': 'Castillo Castillo',
+            'institution-name': ['Universidad Nacional Aut&#x00F3;noma de M&#x00E9;xico'],
+          },
+        ],
+        'num-found': 1,
+      }),
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Arturo Castillo Castillo',
+      affiliation: 'Universidad Nacional Autónoma de México',
+    });
+    const [candidate] = (
+      result.structuredContent as {
+        candidates: { institutionOverlap: boolean; institutionNames: string[] }[];
+      }
+    ).candidates;
+
+    expect(candidate?.institutionOverlap).toBe(true);
+    expect(candidate?.institutionNames).toEqual(['Universidad Nacional Autónoma de México']);
+    const text = result.content.map((block) => ('text' in block ? block.text : '')).join('');
+    expect(text).toContain('**Institutions:** Universidad Nacional Autónoma de México');
+    expect(text).toContain('**Institution Overlap:** Yes');
+  });
+
   it('sets anchorType to doi when doi is provided', async () => {
     mockExpandedSearch.mockResolvedValueOnce({
       numFound: 1,
@@ -101,7 +140,9 @@ describe('orcidResolveResearcher', () => {
   it('falls back to relaxed query when primary returns nothing and affiliation provided', async () => {
     // Primary (with affiliation) returns 0
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
-    // Relaxed (without affiliation) returns 1
+    // The relaxed name with the affiliation returns 0 (#116)
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+    // The exact name without the affiliation returns 1
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
@@ -118,6 +159,7 @@ describe('orcidResolveResearcher', () => {
 
   it('falls back to anchor-only query when name+anchor returns nothing', async () => {
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] }); // name + doi
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] }); // relaxed name + doi
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] }); // other names + doi
     mockExpandedSearch.mockResolvedValueOnce({
       numFound: 1,
@@ -279,8 +321,9 @@ describe('orcidResolveResearcher — count/query pairing (#15)', () => {
   });
 
   it('pairs queryUsed with totalFound from the final response after a drop-affiliation fallback', async () => {
-    // Primary (affiliation-constrained) finds nothing; relaxed (name-only) finds records.
+    // Primary and relaxed (affiliation-constrained) find nothing; the name alone finds records.
     mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 5, results: [doudnaResult] });
 
@@ -304,14 +347,15 @@ describe('orcidResolveResearcher — count/query pairing (#15)', () => {
 
   it('keeps queryUsed/totalFound paired through every relaxed stage in sequence', async () => {
     // Stage 0 primary (name + doi + affiliation) → 0
-    // Stage 1 drop-affiliation (name + doi) → 0
-    // Stage 2 other names (other-names + doi) → 0
-    // Stage 3 anchor-only (doi) → 4
-    mockExpandedSearch
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 4, results: [doudnaResult] });
+    // Stage 1 relaxed name + doi + affiliation → 0
+    // Stage 2 drop-affiliation (name + doi) → 0
+    // Stage 3 relaxed name + doi → 0
+    // Stage 4 other names (other-names + doi) → 0
+    // Stage 5 anchor-only (doi) → 4
+    for (let i = 0; i < 5; i++) {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+    }
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 4, results: [doudnaResult] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     const input = orcidResolveResearcher.input.parse({
@@ -322,10 +366,13 @@ describe('orcidResolveResearcher — count/query pairing (#15)', () => {
     await orcidResolveResearcher.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
 
-    // Four upstream calls: primary, drop-affiliation, other names, anchor-only.
+    // Six upstream calls: primary and relaxed with the affiliation, both without it, other
+    // names, anchor-only.
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
       `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${SCIENCE_DOI} AND affiliation-org-name:"University of California Berkeley"`,
+      `${DOUDNA_RELAXED} AND ${SCIENCE_DOI} AND affiliation-org-name:"University of California Berkeley"`,
       `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${SCIENCE_DOI}`,
+      `${DOUDNA_RELAXED} AND ${SCIENCE_DOI}`,
       `other-names:"Jennifer Doudna" AND ${SCIENCE_DOI}`,
       SCIENCE_DOI,
     ]);
@@ -349,18 +396,16 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', 
 
   it('recovers via the PMID anchor when a wrong DOI zeroes the combined query', async () => {
     // Stage 0 combined (name AND doi AND pmid) → 0 because the DOI is wrong.
-    // Stage 1 other names (other-names AND doi AND pmid) → 0.
-    // Stage 2 single-anchor name union + DOI → 0.
-    // Stage 3 single-anchor name union + PMID → 0 (falls through to anchor-only).
-    // Stage 4 anchor-only DOI → 0 (still the wrong DOI).
-    // Stage 5 anchor-only PMID → 1 (the valid PMID) — must NOT be discarded.
-    mockExpandedSearch
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+    // Stage 1 relaxed name AND doi AND pmid → 0.
+    // Stage 2 other names (other-names AND doi AND pmid) → 0.
+    // Stage 3 single-anchor name union + DOI → 0.
+    // Stage 4 single-anchor name union + PMID → 0 (falls through to anchor-only).
+    // Stage 5 anchor-only DOI → 0 (still the wrong DOI).
+    // Stage 6 anchor-only PMID → 1 (the valid PMID) — must NOT be discarded.
+    for (let i = 0; i < 6; i++) {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+    }
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     const input = orcidResolveResearcher.input.parse({
@@ -372,8 +417,9 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', 
     const result = await orcidResolveResearcher.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
 
-    // Six upstream calls: combined primary, other names, name+DOI, name+PMID, DOI-only, PMID-only.
-    expect(mockExpandedSearch).toHaveBeenCalledTimes(6);
+    // Seven upstream calls: combined primary, relaxed, other names, name+DOI, name+PMID,
+    // DOI-only, PMID-only.
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(7);
     // The valid PMID anchor produced the candidate and is reported as the anchor used.
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]!.anchorType).toBe('pmid');
@@ -383,16 +429,15 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', 
 
   it('prefers the DOI anchor and never tries PMID-only when DOI-only matches', async () => {
     // Stage 0 combined (name AND doi AND pmid) → 0 because the PMID is wrong.
-    // Stage 1 other names (other-names AND doi AND pmid) → 0.
-    // Stage 2 single-anchor name union + DOI → 0.
-    // Stage 3 single-anchor name union + PMID → 0.
-    // Stage 4 anchor-only DOI → matches, so the PMID-only clause is never queried.
-    mockExpandedSearch
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 2, results: [doudnaResult] });
+    // Stage 1 relaxed name AND doi AND pmid → 0.
+    // Stage 2 other names (other-names AND doi AND pmid) → 0.
+    // Stage 3 single-anchor name union + DOI → 0.
+    // Stage 4 single-anchor name union + PMID → 0.
+    // Stage 5 anchor-only DOI → matches, so the PMID-only clause is never queried.
+    for (let i = 0; i < 5; i++) {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+    }
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 2, results: [doudnaResult] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     const input = orcidResolveResearcher.input.parse({
@@ -403,7 +448,7 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', 
     const result = await orcidResolveResearcher.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
 
-    expect(mockExpandedSearch).toHaveBeenCalledTimes(5); // combined, other names, name+DOI, name+PMID, DOI-only (PMID-only skipped)
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(6); // combined, relaxed, other names, name+DOI, name+PMID, DOI-only (PMID-only skipped)
     expect(result.candidates[0]!.anchorType).toBe('doi');
     expect(enrichment.relaxedQuery).toBe(SCIENCE_DOI);
   });
@@ -422,14 +467,229 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', 
     });
     const text = result.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n');
 
-    // Combined primary, other names, name+DOI, name+PMID, DOI-only, PMID-only.
-    expect(mockExpandedSearch).toHaveBeenCalledTimes(6);
+    // Combined primary, relaxed, other names, name+DOI, name+PMID, DOI-only, PMID-only.
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(7);
     expect(result.structuredContent).toMatchObject({
       candidates: [],
       relaxedQuery: 'pmid-self:"00000000"',
       notice,
     });
     expect(text.split('\n').filter((line) => line.startsWith('> '))).toEqual([`> ${notice}`]);
+  });
+});
+
+describe('orcidResolveResearcher — spelling variants that would exceed ORCID request size (#117)', () => {
+  /** The longest search URL the server sends with variants (ORCID refused 7,700 characters from Node). */
+  const LIMIT = 7_600;
+  /** The expanded-search URL every resolver stage sends for `q` with the default 5 rows. */
+  const urlLength = (q: string) =>
+    `https://pub.orcid.org/v3.0/expanded-search/?${new URLSearchParams({ q, rows: '5' })}`.length;
+  const curly = (value: string) => value.replace("'", '’');
+  const both = (value: string) => `("${value}" OR "${curly(value)}")`;
+  const DOUDNA_PHRASE =
+    '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))';
+  const affiliationOf = (length: number) => `King's ${'a'.repeat(length)}`;
+  const spelledPrimary = (affiliation: string) =>
+    `${DOUDNA_PHRASE} AND affiliation-org-name:${both(affiliation)}`;
+  /** The longest affiliation whose primary query still fits with both spellings. */
+  let fits = 0;
+  while (urlLength(spelledPrimary(affiliationOf(fits + 1))) <= LIMIT) fits++;
+  const TYPED =
+    'matched only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.';
+  const noticeLines = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content
+      .flatMap((b) => (b.type === 'text' ? b.text.split('\n') : []))
+      .filter((line) => line.startsWith('> '));
+
+  it('searches every spelling of an affiliation whose request still fits', async () => {
+    const affiliation = affiliationOf(fits);
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      affiliation,
+    });
+
+    expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(spelledPrimary(affiliation));
+    expect(result.structuredContent).toMatchObject({ queryUsed: spelledPrimary(affiliation) });
+    expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+  });
+
+  it('searches one character more only as typed and says so', async () => {
+    const affiliation = affiliationOf(fits + 1);
+    const typed = `${DOUDNA_PHRASE} AND affiliation-org-name:"${affiliation}"`;
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      affiliation,
+    });
+
+    expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(typed);
+    const notice = `The affiliation ${TYPED}`;
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: typed,
+      primaryQuery: typed,
+      notice,
+    });
+    expect(noticeLines(result)).toEqual([`> ${notice}`]);
+  });
+
+  it('decides each stage on its own: a later stage that fits keeps every spelling, without the notice', async () => {
+    const affiliation = affiliationOf(fits + 1);
+    mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      affiliation,
+    });
+
+    // Both stages that carry the affiliation are narrowed; the exact name alone fits.
+    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+      `${DOUDNA_PHRASE} AND affiliation-org-name:"${affiliation}"`,
+      `${DOUDNA_RELAXED} AND affiliation-org-name:"${affiliation}"`,
+      DOUDNA_PHRASE,
+    ]);
+    expect(result.structuredContent).toMatchObject({ queryUsed: DOUDNA_PHRASE });
+    expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+  });
+
+  it('narrows a dual-anchor name union that would not fit to the name as typed, and says so', async () => {
+    const pmid = 'pmid-self:"22745249"';
+    const phraseOf = (name: string) =>
+      `(given-and-family-names:"${name}"^4 OR (credit-name:${both(name)} -given-and-family-names:"${name}"))`;
+    const relaxedOf = (name: string) =>
+      `(given-and-family-names:"${name}"~2^4 OR (credit-name:("${name}"~2 OR "${curly(name)}"~2) -given-and-family-names:"${name}"~2))`;
+    const spelledUnion = (name: string) =>
+      `(${phraseOf(name)} OR ${relaxedOf(name)} OR other-names:${both(name)}) AND ${SCIENCE_DOI}`;
+    // The shortest name whose union with the DOI no longer fits.
+    let length = 1;
+    while (urlLength(spelledUnion(`O'Brien ${'a'.repeat(length)}`)) <= LIMIT) length++;
+    const name = `O'Brien ${'a'.repeat(length)}`;
+    const primary = `${phraseOf(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
+    const relaxedStage = `${relaxedOf(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
+    const otherNamesStage = `other-names:${both(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
+    expect(urlLength(relaxedStage)).toBeLessThanOrEqual(LIMIT);
+    // The DOI as typed, without the escaped spellings of its slash (#121).
+    const typedDoi = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+    const typedUnion = `((given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}")) OR (given-and-family-names:"${name}"~2^4 OR (credit-name:"${name}"~2 -given-and-family-names:"${name}"~2)) OR other-names:"${name}") AND ${typedDoi}`;
+    mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name,
+      doi: '10.1126/science.1225829',
+      pmid: '22745249',
+    });
+
+    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+      primary,
+      relaxedStage,
+      otherNamesStage,
+      typedUnion,
+    ]);
+    const notice = `Credit names and other names matched only as typed, without accent or apostrophe variants, and the DOI only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts. No record matched "${name}" with both DOI 10.1126/science.1225829 and PMID 22745249; these candidates matched the name with the DOI anchor.`;
+    expect(result.structuredContent).toMatchObject({ queryUsed: typedUnion, notice });
+    expect(noticeLines(result)).toEqual([`> ${notice}`]);
+  });
+
+  it('sends a value too long even as typed in that one spelling, and fails with query_failed', async () => {
+    const affiliation = affiliationOf(LIMIT);
+    mockExpandedSearch.mockRejectedValueOnce(
+      new McpError(JsonRpcErrorCode.InvalidParams, 'ORCID returned 400'),
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      affiliation,
+    });
+
+    expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(
+      `${DOUDNA_PHRASE} AND affiliation-org-name:"${affiliation}"`,
+    );
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ error: { data: { reason: 'query_failed' } } });
+  });
+
+  describe('a DOI anchor whose punctuation spellings would not fit (#121)', () => {
+    /** A 158-character DOI of `<` characters, the punctuation ORCID stores in the most spellings. */
+    const LONG_DOI = `10.1000/${'<'.repeat(150)}`;
+    /** The typed clause for it: every character as itself. ORCID answers it. */
+    const TYPED_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1000\/${String.raw`\<`.repeat(150)}/`;
+    const DOI_PUNCTUATION =
+      'only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.';
+    const martinJinek = { ...doudnaResult, givenNames: 'Martin', familyNames: 'Jinek' };
+
+    /** ORCID refuses a request longer than it accepts; `answer` serves the rest. */
+    function serveUpToLimit(answer: (q: string) => { numFound: number; results: unknown[] }) {
+      mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
+        if (urlLength(q) > LIMIT) {
+          throw new McpError(JsonRpcErrorCode.InvalidParams, 'ORCID returned HTTP 400.');
+        }
+        return answer(q);
+      });
+    }
+
+    it.each([
+      ['Jennifer Doudna', DOUDNA_PHRASE, `The DOI matched ${DOI_PUNCTUATION}`],
+      [
+        "O'Brien",
+        `(given-and-family-names:"O'Brien" OR credit-name:"O'Brien")`,
+        `Credit names matched only as typed, without accent or apostrophe variants, and the DOI ${DOI_PUNCTUATION}`,
+      ],
+    ])(
+      'sends %j with the typed DOI clause instead of failing, and says so',
+      async (name, phrase, notice) => {
+        serveUpToLimit(() => ({ numFound: 1, results: [doudnaResult] }));
+
+        const result = await runToolContract(orcidResolveResearcher, { name, doi: LONG_DOI });
+
+        expect(result.isError).toBeFalsy();
+        expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+          `${phrase} AND ${TYPED_DOI}`,
+        ]);
+        expect(result.structuredContent).toMatchObject({ queryUsed: `${phrase} AND ${TYPED_DOI}` });
+        expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
+        expect(noticeLines(result)).toEqual([`> ${notice}`]);
+      },
+    );
+
+    it('narrows the DOI-only stage the same way', async () => {
+      serveUpToLimit((q) =>
+        q === TYPED_DOI ? { numFound: 1, results: [martinJinek] } : { numFound: 0, results: [] },
+      );
+
+      const result = await runToolContract(orcidResolveResearcher, {
+        name: 'Jennifer Doudna',
+        doi: LONG_DOI,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(mockExpandedSearch.mock.calls.at(-1)![0].q).toBe(TYPED_DOI);
+      expect(result.structuredContent).toMatchObject({
+        queryUsed: TYPED_DOI,
+        notice: `The DOI matched ${DOI_PUNCTUATION} No record matched "Jennifer Doudna" with DOI ${LONG_DOI}; these candidates were found by the DOI alone.`,
+      });
+    });
+
+    it('keeps every spelling of a punctuation-heavy DOI whose request fits', async () => {
+      const sici = String.raw`doi-self:/${DOI_PREFIX}10\.1002${DOI_SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1099\-0844(\(|\%28)199912(\)|\%29)17(\:|\%3[aA])4(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)290(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[cC][bB][fF]849(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[pP]/`;
+      serveUpToLimit(() => ({ numFound: 1, results: [doudnaResult] }));
+
+      const result = await runToolContract(orcidResolveResearcher, {
+        name: 'Jennifer Doudna',
+        doi: '10.1002/(SICI)1099-0844(199912)17:4<290::AID-CBF849>3.0.CO;2-P',
+      });
+
+      expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(`${DOUDNA_PHRASE} AND ${sici}`);
+      expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+    });
   });
 });
 
@@ -489,7 +749,7 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
       familyNames: 'Beilsten-Edmands',
       institutionNames: [],
     };
-    const primary = String.raw`(given-and-family-names:"James Beilsten\-Edmands"^4 OR (credit-name:"James Beilsten\-Edmands" -given-and-family-names:"James Beilsten\-Edmands")) AND doi-self:/${DOI_PREFIX}10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`;
+    const primary = String.raw`(given-and-family-names:"James Beilsten\-Edmands"^4 OR (credit-name:"James Beilsten\-Edmands" -given-and-family-names:"James Beilsten\-Edmands")) AND doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193/`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
       if (q !== primary) throw new Error(`unmocked query: ${q}`);
       return { numFound: 1, results: [jamesBeilstenEdmands] };

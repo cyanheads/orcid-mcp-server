@@ -171,6 +171,9 @@ describe('orcidGetFunding', () => {
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 1,
       totalCount: 24,
+      matchedCount: 1,
+      offset: 0,
+      truncated: false,
       funding: sampleFunding,
     });
 
@@ -191,7 +194,9 @@ describe('orcidGetFunding', () => {
     );
     expect(text).toContain('2015');
     expect(text).toContain('2020');
-    expect(text).toContain('**Total Funding Records:** 24\n**Returned:** 1\n');
+    expect(text).toContain(
+      '**Total Funding Records:** 24\n**Matched Funding Records:** 1\n**Returned:** 1 (offset 0)\n**Truncated:** No\n',
+    );
   });
 
   it('carries distinct award periods on both result surfaces', async () => {
@@ -278,6 +283,9 @@ describe('orcidGetFunding', () => {
       view: 'detail',
       fundingCount: 1,
       totalCount: 1,
+      matchedCount: 1,
+      offset: 0,
+      truncated: false,
       funding: [
         {
           putCode: 173219,
@@ -306,7 +314,9 @@ describe('orcidGetFunding', () => {
         '**URI:** https://orcid.org/0000-0001-9540-6625',
         '**View:** detail',
         '**Total Funding Records:** 1',
-        '**Returned:** 1',
+        '**Matched Funding Records:** 1',
+        '**Returned:** 1 (offset 0)',
+        '**Truncated:** No',
         '',
         '### BioCollaborative Life Science Immersion Program',
         '**Put-code:** 173219',
@@ -331,6 +341,9 @@ describe('orcidGetFunding', () => {
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 0,
       totalCount: 24,
+      matchedCount: 0,
+      offset: 0,
+      truncated: false,
       funding: [],
     });
 
@@ -341,7 +354,9 @@ describe('orcidGetFunding', () => {
         '**URI:** https://orcid.org/0000-0002-1825-0097',
         '**View:** summary',
         '**Total Funding Records:** 24',
-        '**Returned:** 0',
+        '**Matched Funding Records:** 0',
+        '**Returned:** 0 (offset 0)',
+        '**Truncated:** No',
       ].join('\n'),
     );
   });
@@ -352,6 +367,9 @@ describe('orcidGetFunding', () => {
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 1,
       totalCount: 1,
+      matchedCount: 1,
+      offset: 0,
+      truncated: false,
       funding: [{ grantNumbers: [], externalIds: [], sources: [] }],
     });
 
@@ -408,10 +426,16 @@ describe('orcidGetFunding grant_number filter (#114)', () => {
       funding: { putCode: number }[];
     };
     expect(structured.funding.map((f) => f.putCode)).toEqual(codes);
-    expect(structured).toMatchObject({ fundingCount: codes.length, totalCount: 4 });
+    expect(structured).toMatchObject({
+      fundingCount: codes.length,
+      matchedCount: codes.length,
+      totalCount: 4,
+    });
     expect(structured.notice === undefined).toBe(codes.length > 0);
     const text = textOf(result);
-    expect(text).toContain(`**Total Funding Records:** 4\n**Returned:** ${codes.length}\n`);
+    expect(text).toContain(
+      `**Total Funding Records:** 4\n**Matched Funding Records:** ${codes.length}\n**Returned:** ${codes.length} (offset 0)\n**Truncated:** No\n`,
+    );
     expect([...text.matchAll(/^\*\*Put-code:\*\* (\d+)$/gm)].map((m) => Number(m[1]))).toEqual(
       codes,
     );
@@ -426,9 +450,31 @@ describe('orcidGetFunding grant_number filter (#114)', () => {
     });
 
     const notice =
-      'No funding group on this record lists a grant number matching "SFRH_BD*" (totalCount 4). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.';
+      'No funding group on this record lists a grant number matching "SFRH_BD*" (totalCount 4). An award can be deposited without its number, so omit grant_number and page through every group before ruling it out.';
     expect(result.structuredContent).toMatchObject({ fundingCount: 0, funding: [], notice });
     expect(textOf(result).split('\n\n').at(-1)).toBe(`> ${notice.replace('BD*', 'BD\\*')}`);
+  });
+
+  it('pages the matches, not the record, and names both counts (#124)', async () => {
+    mockGetFundings.mockResolvedValueOnce(record);
+
+    const result = await runToolContract(orcidGetFunding, {
+      orcid_id: ORCID_ID,
+      grant_number: '1R43*',
+      limit: 1,
+      offset: 1,
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      fundingCount: 1,
+      matchedCount: 2,
+      totalCount: 4,
+      offset: 1,
+      truncated: false,
+      funding: [{ putCode: 4 }],
+    });
+    expect(result.structuredContent).not.toHaveProperty('nextOffset');
+    expect(result.structuredContent).not.toHaveProperty('notice');
   });
 
   it.each([undefined, '1R43DK077393'])(
@@ -446,4 +492,176 @@ describe('orcidGetFunding grant_number filter (#114)', () => {
       });
     },
   );
+});
+
+describe('orcidGetFunding paging (#124)', () => {
+  const ORCID_ID = '0000-0002-2534-0939';
+  // 57 groups, as on the record the issue measured; odd put-codes carry an R01 number.
+  const groups = Array.from({ length: 57 }, (_, i) => ({
+    putCode: 100 + i,
+    grantNumbers: [i % 2 ? `R01GM${100 + i}` : `K99HL${100 + i}`],
+    externalIds: [],
+    sources: [],
+  }));
+  const codes = (from: number, to: number) =>
+    Array.from({ length: to - from }, (_, i) => 100 + from + i);
+
+  type Page = {
+    fundingCount: number;
+    matchedCount: number;
+    totalCount: number;
+    offset: number;
+    nextOffset?: number;
+    truncated: boolean;
+    notice?: string;
+    funding: { putCode: number }[];
+  };
+  const call = async (input: Record<string, unknown>) => {
+    const result = await runToolContract(orcidGetFunding, { orcid_id: ORCID_ID, ...input });
+    expect(result.isError).toBeFalsy();
+    return { page: result.structuredContent as Page, text: textOf(result) };
+  };
+  const putCodesIn = (text: string) =>
+    [...text.matchAll(/^\*\*Put-code:\*\* (\d+)$/gm)].map((m) => Number(m[1]));
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockGetFundings.mockResolvedValue(groups);
+  });
+
+  it('returns the first 25 groups by default and says how many follow, on both surfaces', async () => {
+    const { page, text } = await call({});
+
+    expect(page).toMatchObject({
+      fundingCount: 25,
+      matchedCount: 57,
+      totalCount: 57,
+      offset: 0,
+      nextOffset: 25,
+      truncated: true,
+    });
+    expect(page.funding.map((f) => f.putCode)).toEqual(codes(0, 25));
+    expect(page).not.toHaveProperty('notice');
+    expect(text).toContain(
+      [
+        '**Total Funding Records:** 57',
+        '**Matched Funding Records:** 57',
+        '**Returned:** 25 (offset 0)',
+        '**Truncated:** Yes',
+        '**Next Offset:** 25',
+        '',
+      ].join('\n'),
+    );
+    expect(putCodesIn(text)).toEqual(codes(0, 25));
+  });
+
+  it('returns a middle page and a last page holding exactly what they say', async () => {
+    const middle = await call({ offset: 25 });
+    expect(middle.page).toMatchObject({
+      fundingCount: 25,
+      offset: 25,
+      nextOffset: 50,
+      truncated: true,
+    });
+    expect(putCodesIn(middle.text)).toEqual(codes(25, 50));
+
+    const last = await call({ offset: 50 });
+    expect(last.page).toMatchObject({
+      fundingCount: 7,
+      matchedCount: 57,
+      offset: 50,
+      truncated: false,
+    });
+    expect(last.page).not.toHaveProperty('nextOffset');
+    expect(last.page.funding.map((f) => f.putCode)).toEqual(codes(50, 57));
+    expect(last.text).toContain('**Returned:** 7 (offset 50)\n**Truncated:** No\n');
+    expect(last.text).not.toContain('**Next Offset:**');
+  });
+
+  it.each([1, 25, 1000])(
+    'walks every group once, in the order ORCID lists them, at limit %i',
+    async (limit) => {
+      const seen: number[] = [];
+      let offset: number | undefined = 0;
+      while (offset !== undefined) {
+        const { page, text } = await call({ limit, offset });
+        expect(page.offset).toBe(offset);
+        expect(page.fundingCount).toBe(page.funding.length);
+        expect(page.fundingCount).toBe(Math.min(limit, 57 - offset));
+        expect(page.truncated).toBe(page.nextOffset !== undefined);
+        expect(text).toContain(`**Returned:** ${page.fundingCount} (offset ${offset})\n`);
+        seen.push(...putCodesIn(text));
+        offset = page.nextOffset;
+      }
+      expect(seen).toEqual(codes(0, 57));
+    },
+  );
+
+  it.each([
+    [
+      { offset: 57 },
+      'Offset 57 exceeds matchedCount (57). Reduce offset to page through the funding groups.',
+      57,
+    ],
+    [
+      { offset: 5000, limit: 1 },
+      'Offset 5000 exceeds matchedCount (57). Reduce offset to page through the funding groups.',
+      57,
+    ],
+    [
+      { offset: 28, grant_number: 'R01GM*' },
+      'Offset 28 exceeds matchedCount (28). Reduce offset to page through the funding groups.',
+      28,
+    ],
+  ])(
+    'returns an empty page naming the count for an offset past the end, %j',
+    async (input, notice, matchedCount) => {
+      const { page, text } = await call(input);
+
+      expect(page).toMatchObject({
+        fundingCount: 0,
+        matchedCount,
+        totalCount: 57,
+        truncated: false,
+        funding: [],
+        notice,
+      });
+      expect(page).not.toHaveProperty('nextOffset');
+      expect(text).toContain(`**Returned:** 0 (offset ${input.offset})\n**Truncated:** No`);
+      expect(text.split('\n\n').at(-1)).toBe(`> ${notice}`);
+    },
+  );
+
+  it('filters by grant_number before it pages', async () => {
+    const { page, text } = await call({ grant_number: 'R01GM*', limit: 10, offset: 10 });
+
+    expect(page).toMatchObject({
+      fundingCount: 10,
+      matchedCount: 28,
+      totalCount: 57,
+      offset: 10,
+      nextOffset: 20,
+      truncated: true,
+    });
+    const odd = codes(0, 57).filter((c) => c % 2 === 1);
+    expect(page.funding.map((f) => f.putCode)).toEqual(odd.slice(10, 20));
+    expect(text).toContain('**Total Funding Records:** 57\n**Matched Funding Records:** 28\n');
+  });
+
+  it('returns 1,000 groups for a larger limit and names both sizes', async () => {
+    mockGetFundings.mockResolvedValue(
+      Array.from({ length: 1001 }, (_, i) => ({
+        putCode: i + 1,
+        grantNumbers: [],
+        externalIds: [],
+        sources: [],
+      })),
+    );
+
+    const { page, text } = await call({ limit: 10000 });
+
+    expect(page).toMatchObject({ fundingCount: 1000, nextOffset: 1000, truncated: true });
+    expect(page.notice).toBe('Requested limit 10000; effective cap 1000 funding groups.');
+    expect(text).toContain(page.notice!);
+  });
 });

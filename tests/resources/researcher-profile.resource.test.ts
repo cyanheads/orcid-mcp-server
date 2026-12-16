@@ -185,6 +185,58 @@ describe('researcherProfileResource', () => {
     expect((err as McpError).data).toStrictEqual({ reason: 'profile_not_found' });
   });
 
+  it("says the record was deactivated when its only name is ORCID's placeholder (#125)", async () => {
+    mockGetPerson.mockResolvedValueOnce({
+      namePlaceholder: true,
+      otherNames: [],
+      keywords: [],
+      researcherUrls: [],
+      externalIdentifiers: [],
+      emails: [],
+      countries: ['CL'],
+    });
+
+    const ctx = resourceContext();
+    const params = researcherProfileResource.params!.parse({ orcid_id: '0000-0003-4809-810X' });
+    const err = await Promise.resolve(researcherProfileResource.handler(params, ctx)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBeInstanceOf(McpError);
+    expect((err as McpError).code).toBe(JsonRpcErrorCode.NotFound);
+    expect((err as McpError).message).toBe(
+      'No public name for ORCID iD 0000-0003-4809-810X: the record was deactivated, and ORCID replaced its name with a placeholder.',
+    );
+    expect((err as McpError).data).toStrictEqual({ reason: 'profile_not_found' });
+  });
+
+  it('serves the credit name of a record whose given and family names are the placeholder, with no notice (#125)', async () => {
+    mockGetPerson.mockResolvedValueOnce({
+      namePlaceholder: true,
+      creditName: 'R. Quiroz',
+      otherNames: [],
+      keywords: [],
+      researcherUrls: [],
+      externalIdentifiers: [],
+      emails: [],
+      countries: [],
+    });
+
+    const ctx = resourceContext();
+    const params = researcherProfileResource.params!.parse({ orcid_id: '0000-0003-4809-810X' });
+    const result = await researcherProfileResource.handler(params, ctx);
+
+    expect(result).toStrictEqual({
+      orcidId: '0000-0003-4809-810X',
+      orcidUri: 'https://orcid.org/0000-0003-4809-810X',
+      creditName: 'R. Quiroz',
+      otherNames: [],
+      keywords: [],
+      researcherUrls: [],
+      externalIdentifiers: [],
+    });
+  });
+
   it('propagates service errors', async () => {
     mockGetPerson.mockRejectedValueOnce(new Error('Service down'));
 

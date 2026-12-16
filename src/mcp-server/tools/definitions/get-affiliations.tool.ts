@@ -19,6 +19,7 @@ import {
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
 import type { Affiliation } from '@/services/orcid/types.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 const AFFILIATION_TYPES = [
   'employment',
@@ -46,7 +47,7 @@ const ExternalIdSchema = z
 export const orcidGetAffiliations = tool('orcid_get_affiliations', {
   title: 'Get ORCID Researcher Affiliations',
   description:
-    'Fetch affiliation records for an ORCID researcher. The `types` parameter controls which affiliation sections to return: employment, education, invited-positions, distinctions, memberships, qualifications, services, or all. Default is employment and education. Returns organization names, addresses (including region), disambiguated organization identifiers (ROR/GRID/Ringgold), departments, roles, date ranges, deposited external identifiers (such as journal ISSNs on editorial service entries), and sources. Affiliations come from the researcher or from member organizations such as a university research information system; sources names who added each, and selfAsserted tells the two apart. Absence does not mean no affiliation.',
+    'Fetch affiliation records for an ORCID researcher. The `types` parameter controls which affiliation sections to return: employment, education, invited-positions, distinctions, memberships, qualifications, services, or all. Default is employment and education. Returns organization names, addresses (including region), disambiguated organization identifiers (ROR/GRID/Ringgold), departments, roles, date ranges, when each entry last changed on ORCID (lastModifiedDate), deposited external identifiers (such as journal ISSNs on editorial service entries), and sources. An entry with no end date is open as deposited, which does not establish a current post; lastModifiedDate shows how long it has gone unchanged. Affiliations come from the researcher or from member organizations such as a university research information system; sources names who added each, and selfAsserted tells the two apart. Absence does not mean no affiliation.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -112,7 +113,15 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
             endDate: z
               .string()
               .optional()
-              .describe('End date (YYYY, YYYY-MM, or YYYY-MM-DD). Absent if current.'),
+              .describe(
+                'End date (YYYY, YYYY-MM, or YYYY-MM-DD). Absent when none was deposited, which does not establish that the post is current: an entry nobody closed has no end date either. lastModifiedDate says when the entry last changed.',
+              ),
+            lastModifiedDate: z
+              .string()
+              .optional()
+              .describe(
+                'When this entry last changed on ORCID (ISO 8601 UTC). A change date, not a confirmation: it does not mean anyone confirmed the post then. Omitted when ORCID sends none.',
+              ),
             url: z.string().optional().describe('URL for the affiliation record, if provided.'),
             externalIds: z
               .array(ExternalIdSchema)
@@ -154,6 +163,7 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
       recovery:
         'Verify the ORCID iD is correct and try orcid_search_researchers to find valid iDs.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(input, ctx) {
@@ -223,13 +233,10 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
         lines.push(`**${singleLine(orgName)}**`);
         if (a.department) lines.push(`  Department: ${singleLine(a.department)}`);
         if (a.role) lines.push(`  Role: ${singleLine(a.role)}`);
-        // `present` is an open end, not a standalone claim — it renders only when a
-        // start date anchors it. With neither date, ORCID stated nothing; render nothing.
-        const dateRange =
-          a.startDate && !a.endDate
-            ? `${a.startDate} – present`
-            : formatDateRange(a.startDate, a.endDate);
+        // A missing end date is unstated, not ongoing: a start-only entry renders `Start:`.
+        const dateRange = formatDateRange(a.startDate, a.endDate);
         if (dateRange) lines.push(`  Dates: ${dateRange}`);
+        if (a.lastModifiedDate) lines.push(`  Last modified: ${a.lastModifiedDate}`);
         if (a.organization?.city) lines.push(`  City: ${singleLine(a.organization.city)}`);
         if (a.organization?.region) lines.push(`  Region: ${singleLine(a.organization.region)}`);
         if (a.organization?.country) lines.push(`  Country: ${a.organization.country}`);

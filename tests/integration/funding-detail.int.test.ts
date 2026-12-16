@@ -155,6 +155,31 @@ describe('selected funding detail', () => {
     expect(String(fetchMock.mock.calls[0]?.[0])).toContain('/funding/2329252');
   });
 
+  it('ignores limit and offset in detail and reports a whole one-deposit page (#124)', async () => {
+    vi.stubGlobal('fetch', async () => Response.json({ 'put-code': 2329252 }));
+    const result = await runToolContract(orcidGetFunding, {
+      orcid_id: id,
+      put_code: 2329252,
+      limit: 10000,
+      offset: 5,
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      view: 'detail',
+      fundingCount: 1,
+      matchedCount: 1,
+      totalCount: 1,
+      offset: 0,
+      truncated: false,
+      funding: [{ putCode: 2329252 }],
+    });
+    expect(result.structuredContent).not.toHaveProperty('nextOffset');
+    expect(result.structuredContent).not.toHaveProperty('notice');
+    expect(text(result)).toContain(
+      '**Total Funding Records:** 1\n**Matched Funding Records:** 1\n**Returned:** 1 (offset 0)\n**Truncated:** No\n',
+    );
+  });
+
   it('returns preferred put-code in summary without fetching detail', async () => {
     const fetchMock = vi.fn(async () =>
       Response.json({ group: [{ 'funding-summary': [{ 'put-code': 10 }, { 'put-code': 11 }] }] }),
@@ -555,7 +580,9 @@ describe('funding grant_number filter (#114)', () => {
       });
       expect(result.structuredContent).not.toHaveProperty('notice');
       expect(result.structuredContent).not.toHaveProperty('funding.0.deposits');
-      expect(text(result)).toContain('**Total Funding Records:** 1\n**Returned:** 1\n');
+      expect(text(result)).toContain(
+        '**Total Funding Records:** 1\n**Matched Funding Records:** 1\n**Returned:** 1 (offset 0)\n',
+      );
       expect(text(result)).not.toContain('**Deposits:**');
       expect(fetchMock.mock.calls.map(([u]) => String(u).split(`/${id}/`)[1])).toEqual([
         'funding/10',
@@ -563,7 +590,9 @@ describe('funding grant_number filter (#114)', () => {
     },
   );
 
-  it.each(['...', '-', '*', ' ½ ', '→'])(
+  // ↔ + U+0338 composes to ↮, which ORCID drops: checked in the composed form the matcher and
+  // orcid_search_researchers compare (#117).
+  it.each(['...', '-', '*', ' ½ ', '→', '\u2194\u0338'])(
     'fails on %j, which no grant number can match, before any request',
     async (grant_number) => {
       const fetchMock = vi.fn();
@@ -610,7 +639,7 @@ describe('funding grant_number filter (#114)', () => {
       'the no-match notice',
       [{ 'funding-summary': [summary(1, 'X1')] }],
       1,
-      'No funding group on this record lists a grant number matching "1R99*" (totalCount 1). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.',
+      'No funding group on this record lists a grant number matching "1R99*" (totalCount 1). An award can be deposited without its number, so omit grant_number and page through every group before ruling it out.',
       '1R99\\*',
     ],
     [

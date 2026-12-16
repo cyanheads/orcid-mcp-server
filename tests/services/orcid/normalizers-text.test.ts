@@ -1,20 +1,29 @@
 /**
- * @fileoverview Free-text boundary of the works, funding, and research-resource normalizers
- * (#37): inline markup ORCID relays from depositing systems is stripped to plain text, while
- * unmarked text, identifiers, and the deposited citation pass through untouched. Fixture
- * strings are verbatim values from the live record 0000-0001-9161-999X.
+ * @fileoverview Free-text boundary of the normalizers. Inline markup ORCID relays from
+ * depositing systems is stripped from work, funding, and research-resource titles and
+ * abstracts (#37); organization, department, role, institution, and biography text has its
+ * character references decoded and keeps any tag-shaped text (#120). Unmarked text,
+ * identifiers, and the deposited citation pass through untouched. Title fixtures are verbatim
+ * values from the live record 0000-0001-9161-999X; organization and biography fixtures quote
+ * the live records each test names.
  * @module tests/services/orcid/normalizers-text.test
  */
 
 import { assert, describe, expect, it } from 'vitest';
 import {
+  normalizeActivities,
   normalizeBulkWorks,
+  normalizeExpandedSearch,
+  normalizeFundingDetail,
   normalizeFundings,
+  normalizePeerReviews,
+  normalizePerson,
+  normalizeResearchResourceDetail,
   normalizeResearchResources,
   normalizeWorkDetail,
   normalizeWorks,
 } from '@/services/orcid/normalizers.js';
-import type { RawWorkDetail, RawWorkSummary } from '@/services/orcid/types.js';
+import type { RawActivities, RawWorkDetail, RawWorkSummary } from '@/services/orcid/types.js';
 
 /** Live title of put-code 215949395 — doubled spaces around the `<i>` pair. */
 const IN_VIVO_TITLE = 'Amplified genome editing by  <i>in vivo</i>  editor production';
@@ -103,6 +112,169 @@ describe('work text boundary — unchanged behavior', () => {
   });
 });
 
+describe('organization, institution, and biography text (#120)', () => {
+  /** One employment entry carrying `organization`, `department`, and `role` as given. */
+  function employmentWith(summary: Record<string, unknown>) {
+    const [affiliation] = normalizeActivities(
+      {
+        employments: {
+          'affiliation-group': [{ summaries: [{ 'employment-summary': summary }] }],
+        },
+      } as RawActivities,
+      ['employment'],
+      ORCID_ID,
+    );
+    assert(affiliation);
+    return affiliation;
+  }
+
+  it('passes text with no reference through byte-identical, tag-shaped text included', () => {
+    const affiliation = employmentWith({
+      'department-name': '  Genetics & Genomics <of> Plants',
+      'role-title': 'Professor, Chair of Genetics & Genomics of Plants',
+      organization: {
+        name: 'Foo <Bar> Ltd',
+        address: { city: 'São Paulo', region: 'a < b', country: 'BR' },
+      },
+    });
+    expect(affiliation.organization).toEqual({
+      name: 'Foo <Bar> Ltd',
+      city: 'São Paulo',
+      region: 'a < b',
+      country: 'BR',
+    });
+    expect(affiliation.department).toBe('  Genetics & Genomics <of> Plants');
+    expect(affiliation.role).toBe('Professor, Chair of Genetics & Genomics of Plants');
+
+    const [result] = normalizeExpandedSearch({
+      'expanded-result': [
+        { 'orcid-id': ORCID_ID, 'institution-name': ['Universidad Manuela Beltrán', 'MIT'] },
+      ],
+    }).results;
+    expect(result?.institutionNames).toEqual(['Universidad Manuela Beltrán', 'MIT']);
+
+    expect(normalizePerson({ biography: { content: '  Line one.\n\nLine <two>.  ' } })).toEqual(
+      expect.objectContaining({ biography: 'Line one.\n\nLine <two>.' }),
+    );
+  });
+
+  it('keeps the funding description, subtype, and work citation as deposited', () => {
+    const record = normalizeFundingDetail(
+      {
+        'put-code': 1,
+        'short-description': 'Drug&amp;ndash;drug <i>interactions</i> &#x00E7;',
+        'organization-defined-type': { value: 'R&amp;D grant' },
+      },
+      ORCID_ID,
+    );
+    expect(record.description).toBe('Drug&amp;ndash;drug <i>interactions</i> &#x00E7;');
+    expect(record.organizationDefinedType).toBe('R&amp;D grant');
+
+    const detail = detailWith({
+      citation: { 'citation-type': 'bibtex', 'citation-value': 'title = {Epstein&ndash;Barr}' },
+    });
+    expect(detail.citation?.value).toBe('title = {Epstein&ndash;Barr}');
+  });
+
+  it('decodes organization name, city, region, department, and role, keeping tag-shaped text', () => {
+    // 0000-0002-1453-7963's education entry; the department and role are constructed.
+    const affiliation = employmentWith({
+      'department-name': 'Genetics &amp;amp; Genomics &lt;of&gt; Plants',
+      'role-title': 'Professor &ndash; Chair',
+      organization: {
+        name: 'Universidad Nacional Aut&#x00F3;noma de M&#x00E9;xico',
+        address: { city: 'Ciudad de M&#xE9;xico', region: '&Icirc;le-de-France', country: 'MX' },
+        'disambiguated-organization': {
+          'disambiguated-organization-identifier': 'https://ror.org/01tmp8f25?a=1&amp;b=2',
+          'disambiguation-source': 'ROR',
+        },
+      },
+    });
+    expect(affiliation.organization).toEqual({
+      name: 'Universidad Nacional Autónoma de México',
+      city: 'Ciudad de México',
+      region: 'Île-de-France',
+      country: 'MX',
+      disambiguatedId: 'https://ror.org/01tmp8f25?a=1&amp;b=2',
+      disambiguationSource: 'ROR',
+    });
+    expect(affiliation.department).toBe('Genetics & Genomics <of> Plants');
+    expect(affiliation.role).toBe('Professor – Chair');
+  });
+
+  it('decodes every organization a funding, peer review, or research resource carries', () => {
+    // 0000-0002-3544-0626's funder.
+    const fapesp =
+      'Funda&#x00E7;&#x00E3;o de Amparo &#x00E0; Pesquisa do Estado de S&#x00E3;o Paulo';
+    const decoded = 'Fundação de Amparo à Pesquisa do Estado de São Paulo';
+    const org = { name: fapesp, address: { city: 'S&#x00E3;o Paulo', country: 'BR' } };
+
+    const [funding] = normalizeFundings(
+      { group: [{ 'funding-summary': [{ organization: org }] }] },
+      ORCID_ID,
+    );
+    expect(funding?.funder).toEqual({ name: decoded, city: 'São Paulo', country: 'BR' });
+
+    const [review] = normalizePeerReviews(
+      {
+        group: [
+          { 'peer-review-group': [{ 'peer-review-summary': [{ 'convening-organization': org }] }] },
+        ],
+      },
+      ORCID_ID,
+    );
+    expect(review?.conveningOrganization?.name).toBe(decoded);
+
+    const detail = normalizeResearchResourceDetail(
+      {
+        'put-code': 7001,
+        proposal: { hosts: { organization: [org] } },
+        'resource-item': [{ 'resource-name': 'Beamline', hosts: { organization: [org] } }],
+      },
+      ORCID_ID,
+    );
+    expect(detail.hostOrganization?.name).toBe(decoded);
+    expect(detail.proposalHosts?.[0]?.name).toBe(decoded);
+    expect(detail.items[0]?.hosts[0]?.name).toBe(decoded);
+  });
+
+  it('decodes search institution names, then drops the duplicates decoding makes', () => {
+    // 0000-0001-9171-2553 lists `Rodriguez Franco &amp; cia S.C.S.`.
+    const [result] = normalizeExpandedSearch({
+      'expanded-result': [
+        {
+          'orcid-id': ORCID_ID,
+          'institution-name': [
+            'Rodriguez Franco &amp; cia S.C.S.',
+            'Universidad Nacional Aut&#x00F3;noma de M&#x00E9;xico',
+            'Rodriguez Franco & cia S.C.S.',
+            'Nanjing University of Information Science &amp;amp; Technology',
+            'Foo &lt;Bar&gt; Ltd',
+          ],
+        },
+      ],
+    }).results;
+    expect(result?.institutionNames).toEqual([
+      'Rodriguez Franco & cia S.C.S.',
+      'Universidad Nacional Autónoma de México',
+      'Nanjing University of Information Science & Technology',
+      'Foo <Bar> Ltd',
+    ]);
+  });
+
+  it('decodes the biography, decode only, and trims after decoding', () => {
+    // A line of 0009-0009-7578-7104's biography.
+    const line =
+      '2020 - 2022 &nbsp;&nbsp;&nbsp;&nbsp; Project Team Lead, Government &amp; Enterprise';
+    expect(
+      normalizePerson({ biography: { content: `${line}\n&lt;b&gt;x&lt;/b&gt;` } }).biography,
+    ).toBe(
+      '2020 - 2022 \u00A0\u00A0\u00A0\u00A0 Project Team Lead, Government & Enterprise\n<b>x</b>',
+    );
+    expect(normalizePerson({ biography: { content: ' &nbsp; ' } }).biography).toBeUndefined();
+  });
+});
+
 describe('work text boundary — markup is stripped to plain text', () => {
   it.each([
     [IN_VIVO_TITLE, 'Amplified genome editing by in vivo editor production'],
@@ -161,12 +333,15 @@ describe('work text boundary — markup is stripped to plain text', () => {
     expect(entry.detail.citation?.value).toBe(IN_VIVO_BIBTEX);
   });
 
-  it('decodes entities exactly once', () => {
+  it('decodes named and repeatedly encoded references, keeping decoded tags as text (#120)', () => {
     const summary = summaryWith({
       title: { title: { value: 'Protein &amp; RNA: &amp;lt;tag&amp;gt; &#946;-sheet &#x3B1;' } },
+      // 0000-0002-7459-2956 deposited this title with `&amp;ndash;`.
+      'journal-title': { value: 'drug&amp;ndash;herb/drug&amp;ndash;drug interactions' },
     });
     assert(summary);
-    expect(summary.title).toBe('Protein & RNA: &lt;tag&gt; β-sheet α');
+    expect(summary.title).toBe('Protein & RNA: <tag> β-sheet α');
+    expect(summary.journalTitle).toBe('drug–herb/drug–drug interactions');
   });
 
   it('drops a title that is nothing but markup rather than returning an empty string', () => {

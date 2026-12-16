@@ -2,16 +2,20 @@
  * @fileoverview Normalization functions that convert raw ORCID API shapes to
  * typed domain objects. Preserves absence as unknown rather than inventing defaults.
  * Work, funding, research-resource, and peer-review subject titles/venues and work abstracts
- * pass through the `toPlainText` markup boundary; identifiers, URLs, and the deposited citation
- * do not. Every activity record carries `sources` — who asserted it — so the activity
- * normalizers take the record's ORCID iD — the primary iD when a deprecated one was requested —
- * to decide `selfAsserted`.
+ * pass through the `toPlainText` markup boundary; organization name, city, and region,
+ * affiliation department and role, search institution names, and the biography have their
+ * character references decoded (`decodeEntities`) and keep any tag-shaped text; a DOI has its
+ * escaped punctuation decoded (`decodeDoi`); other identifiers, URLs, the deposited citation, the
+ * funding description, and its organization-defined type are relayed as deposited. Every activity
+ * record carries `sources` — who asserted it — so the
+ * activity normalizers take the record's ORCID iD — the primary iD when a deprecated one was
+ * requested — to decide `selfAsserted`.
  * @module services/orcid/normalizers
  */
 
-import { toPlainText } from './markup-text.js';
+import { decodeEntities, toPlainText } from './markup-text.js';
 import type { AffiliationType } from './orcid-service.js';
-import { normalizeDoi } from './solr-query.js';
+import { decodeDoi, normalizeDoi } from './solr-query.js';
 import type {
   Affiliation,
   AffiliationSummaryKey,
@@ -80,13 +84,16 @@ function normalizeDate(d: OrcidDate | null | undefined): NormalizedDate | undefi
   return y;
 }
 
+/** Epoch milliseconds as ISO 8601 UTC. */
+const isoDate = (epochMs: number) => new Date(epochMs).toISOString();
+
 function normalizeOrg(raw: RawOrganization | null | undefined): Organization | undefined {
   if (!raw) return;
   const dis = raw['disambiguated-organization'];
   const result: Organization = {};
-  if (raw.name) result.name = raw.name;
-  if (raw.address?.city) result.city = raw.address.city;
-  if (raw.address?.region) result.region = raw.address.region;
+  if (raw.name) result.name = decodeEntities(raw.name);
+  if (raw.address?.city) result.city = decodeEntities(raw.address.city);
+  if (raw.address?.region) result.region = decodeEntities(raw.address.region);
   if (raw.address?.country) result.country = raw.address.country;
   if (dis?.['disambiguated-organization-identifier']) {
     result.disambiguatedId = dis['disambiguated-organization-identifier'];
@@ -97,11 +104,21 @@ function normalizeOrg(raw: RawOrganization | null | undefined): Organization | u
   return Object.keys(result).length > 0 ? result : undefined;
 }
 
+/** Identifier type of a DOI. */
+const DOI_TYPE = 'doi';
+
+/**
+ * One deposited identifier. A DOI's escaped punctuation (`&lt;`, `%3C`, `10.1177%2F…`) is
+ * decoded, since the stored spelling is not a valid DOI; every other value, and every URL, is
+ * as deposited.
+ */
 function normalizeExternalId(raw: RawWorkExternalId): ExternalIdentifier | undefined {
-  if (!raw['external-id-type'] || !raw['external-id-value']) return;
+  const type = raw['external-id-type'];
+  const value = raw['external-id-value'];
+  if (!type || !value) return;
   return {
-    type: raw['external-id-type'],
-    value: raw['external-id-value'],
+    type,
+    value: type === DOI_TYPE ? decodeDoi(value) : value,
     ...(raw['external-id-url']?.value && { url: raw['external-id-url'].value }),
     ...(raw['external-id-relationship'] && { relationship: raw['external-id-relationship'] }),
   };
@@ -113,17 +130,32 @@ function normalizeExternalIds(raw: RawWorkExternalId[] | undefined): ExternalIde
 }
 
 /**
+ * The names ORCID writes over a record it deactivates. Reactivating the record keeps them unless
+ * a new name is supplied, so a record ORCID serves can still carry them, and the items that
+ * record asserted carry both joined as their source name.
+ */
+const PLACEHOLDER_GIVEN_NAMES = 'Given Names Deactivated';
+const PLACEHOLDER_FAMILY_NAME = 'Family Name Deactivated';
+const PLACEHOLDER_FULL_NAME = `${PLACEHOLDER_GIVEN_NAMES} ${PLACEHOLDER_FAMILY_NAME}`;
+
+/** A source or origin name, absent when it is ORCID's joined deactivation placeholder. */
+function partyName(value: string | null | undefined): string | undefined {
+  return value && value.trim() !== PLACEHOLDER_FULL_NAME ? value : undefined;
+}
+
+/**
  * Who asserted an item, and whether that party is the record's iD. The asserting party is
  * the assertion origin when one is recorded, otherwise the source. Only an `-orcid` reference
  * can be the researcher: a member client's path can share the iD format (Crossref's does).
+ * A name that is ORCID's deactivation placeholder is left out, as no name.
  */
 function normalizeSource(raw: RawSource, orcidId: string): Source {
   const hasOrigin = Boolean(raw['assertion-origin-orcid'] || raw['assertion-origin-client-id']);
   const assertingOrcid = hasOrigin
     ? raw['assertion-origin-orcid']?.path
     : raw['source-orcid']?.path;
-  const name = raw['source-name']?.value;
-  const assertionOriginName = raw['assertion-origin-name']?.value;
+  const name = partyName(raw['source-name']?.value);
+  const assertionOriginName = partyName(raw['assertion-origin-name']?.value);
   return {
     ...(name && { name }),
     ...(assertionOriginName && { assertionOriginName }),
@@ -191,33 +223,50 @@ function groupDeposits(
 const SOURCE_WORK_ID = 'source-work-id';
 
 /**
+ * The bare lowercase DOI in ORCID's normalized value, decoded, or `''` when ORCID sent none.
+ * ORCID decodes character references there but keeps percent escapes, sends nothing for a value
+ * it cannot parse (`10.1177%2F…`), and ends the value at an ampersand.
+ */
+function orcidDoiKey(raw: RawWorkExternalId): string {
+  const normalized = raw['external-id-normalized']?.value?.trim();
+  return normalized ? normalizeDoi(normalized) : '';
+}
+
+/**
  * Identity of an external identifier for de-duplication: type, relationship, and ORCID's
  * normalized value (the trimmed raw value when absent). The normalized value folds the
- * spellings sources disagree on — DOI case, a `PMC` prefix.
+ * spellings sources disagree on — DOI case, a `PMC` prefix. A DOI's is decoded too, so its
+ * escapings (`&lt;`, `%3C`) are one identifier.
  */
 function externalIdKey(raw: RawWorkExternalId): string {
-  const value = raw['external-id-normalized']?.value || raw['external-id-value']?.trim();
+  const value =
+    raw['external-id-type'] === DOI_TYPE
+      ? orcidDoiKey(raw) || normalizeDoi(raw['external-id-value'] ?? '')
+      : raw['external-id-normalized']?.value || raw['external-id-value']?.trim();
   return JSON.stringify([raw['external-id-type'], raw['external-id-relationship'], value]);
 }
 
 /**
  * A work group's identifiers: the representative summary's own list in upstream order,
- * then each group-level identifier not already present, in group order. A group-level
- * `source-work-id` is skipped — detached from its source it would read as the
- * representative's own.
+ * then each group-level identifier not already present, in group order, each identifier
+ * once. A group-level `source-work-id` is skipped — detached from its source it would read
+ * as the representative's own.
  */
 function workGroupExternalIds(
   group: RawWorksGroup,
   representative: RawWorkSummary,
 ): RawWorkExternalId[] {
-  const own = representative['external-ids']?.['external-id'] ?? [];
-  const seen = new Set(own.map(externalIdKey));
-  const added = (group['external-ids']?.['external-id'] ?? []).filter((id) => {
+  const seen = new Set<string>();
+  const firstSeen = (id: RawWorkExternalId) => {
     const key = externalIdKey(id);
-    if (id['external-id-type'] === SOURCE_WORK_ID || seen.has(key)) return false;
+    if (seen.has(key)) return false;
     seen.add(key);
     return true;
-  });
+  };
+  const own = (representative['external-ids']?.['external-id'] ?? []).filter(firstSeen);
+  const added = (group['external-ids']?.['external-id'] ?? []).filter(
+    (id) => id['external-id-type'] !== SOURCE_WORK_ID && firstSeen(id),
+  );
   return [...own, ...added];
 }
 
@@ -263,13 +312,15 @@ function normalizeSummary(raw: RawAffiliationSummary, type: string, orcidId: str
     sources: normalizeSources([raw], orcidId),
   };
   if (org) aff.organization = org;
-  if (raw['department-name']) aff.department = raw['department-name'];
-  if (raw['role-title']) aff.role = raw['role-title'];
+  if (raw['department-name']) aff.department = decodeEntities(raw['department-name']);
+  if (raw['role-title']) aff.role = decodeEntities(raw['role-title']);
   const start = normalizeDate(raw['start-date']);
   if (start) aff.startDate = start;
   const end = normalizeDate(raw['end-date']);
   if (end) aff.endDate = end;
   if (raw.url?.value) aff.url = raw.url.value;
+  const modified = raw['last-modified-date']?.value;
+  if (modified !== undefined) aff.lastModifiedDate = isoDate(modified);
   return aff;
 }
 
@@ -302,10 +353,25 @@ function extractGroupSummaries(
 // Normalization functions (exported)
 // ---------------------------------------------------------------------------
 
+/**
+ * Whether a given and family name are exactly ORCID's deactivation placeholder, surrounding
+ * whitespace aside. One of the two alone, or either inside a longer name, is a real name.
+ */
+function isDeactivationPlaceholder(
+  givenNames: string | null | undefined,
+  familyName: string | null | undefined,
+): boolean {
+  return (
+    givenNames?.trim() === PLACEHOLDER_GIVEN_NAMES && familyName?.trim() === PLACEHOLDER_FAMILY_NAME
+  );
+}
+
 /** Normalized person fields returned from /person endpoint. */
 export type NormalizedPerson = {
   givenNames?: string;
   familyName?: string;
+  /** Set when both names were ORCID's deactivation placeholder; neither is then present. */
+  namePlaceholder?: true;
   creditName?: string;
   /** Other names in upstream order; entries blank after trimming dropped. */
   otherNames: string[];
@@ -330,12 +396,17 @@ export function normalizePerson(raw: RawPerson): NormalizedPerson {
   };
 
   const givenNames = name?.['given-names']?.value;
-  if (givenNames) result.givenNames = givenNames;
   const familyName = name?.['family-name']?.value;
-  if (familyName) result.familyName = familyName;
+  if (isDeactivationPlaceholder(givenNames, familyName)) {
+    result.namePlaceholder = true;
+  } else {
+    if (givenNames) result.givenNames = givenNames;
+    if (familyName) result.familyName = familyName;
+  }
   const creditName = name?.['credit-name']?.value;
   if (creditName) result.creditName = creditName;
-  const biography = raw.biography?.content?.trim() || undefined;
+  // Decoded before trimming, so a biography of nothing but `&nbsp;` is blank too.
+  const biography = raw.biography?.content && decodeEntities(raw.biography.content).trim();
   if (biography) result.biography = biography;
 
   // An entry blank after trimming carries nothing; every other value is kept verbatim.
@@ -392,9 +463,6 @@ export type RecordHistory = {
 /** The person section and history `/record` carries; `history` is absent when it has none. */
 export type NormalizedRecord = { person: NormalizedPerson; history?: RecordHistory };
 
-/** Epoch milliseconds as ISO 8601 UTC. */
-const isoDate = (epochMs: number) => new Date(epochMs).toISOString();
-
 export function normalizeRecord(raw: RawRecord): NormalizedRecord {
   const record: NormalizedRecord = { person: normalizePerson(raw.person ?? {}) };
   const h = raw.history;
@@ -414,19 +482,20 @@ export function normalizeRecord(raw: RawRecord): NormalizedRecord {
 }
 
 /**
- * Normalized bare lowercase DOI keys for every `type === 'doi'` entry in a work group's
- * identifier union (any relationship), preferring ORCID's `external-id-normalized.value`
- * and falling back to local DOI prefix-stripping and lowercasing when absent.
+ * Bare lowercase DOI keys, escaped punctuation decoded, for every `type === 'doi'` entry in a
+ * work group's identifier union (any relationship): the key of ORCID's
+ * `external-id-normalized.value` and the key of the deposited value. The two differ where ORCID
+ * could not parse the value or cut it short, so the `dois` filter finds the DOI the work lists.
  */
 function workNormalizedDois(rawIds: RawWorkExternalId[]): string[] {
-  const seen = new Set<string>();
+  const keys = new Set<string>();
   for (const id of rawIds) {
-    if (id['external-id-type'] !== 'doi' || !id['external-id-value']) continue;
-    const normalized = id['external-id-normalized']?.value?.trim();
-    const key = (normalized && normalizeDoi(normalized)) || normalizeDoi(id['external-id-value']);
-    if (key) seen.add(key);
+    if (id['external-id-type'] !== DOI_TYPE || !id['external-id-value']) continue;
+    for (const key of [orcidDoiKey(id), normalizeDoi(id['external-id-value'])]) {
+      if (key) keys.add(key);
+    }
   }
-  return [...seen];
+  return [...keys];
 }
 
 function normalizeWorkSummary(
@@ -685,10 +754,15 @@ export function normalizeExpandedSearch(raw: RawExpandedSearchResponse): Expande
         orcidId,
         otherNames: r['other-name'] ?? [],
         emails: r.email ?? [],
-        institutionNames: r['institution-name'] ?? [],
+        // Decoding can make two listed spellings one name; keep its first occurrence.
+        institutionNames: [...new Set((r['institution-name'] ?? []).map((n) => decodeEntities(n)))],
       };
-      if (r['given-names']) result.givenNames = r['given-names'];
-      if (r['family-names']) result.familyNames = r['family-names'];
+      if (isDeactivationPlaceholder(r['given-names'], r['family-names'])) {
+        result.namePlaceholder = true;
+      } else {
+        if (r['given-names']) result.givenNames = r['given-names'];
+        if (r['family-names']) result.familyNames = r['family-names'];
+      }
       if (r['credit-name']) result.creditName = r['credit-name'];
       return [result];
     },

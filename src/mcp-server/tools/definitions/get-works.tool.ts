@@ -30,6 +30,7 @@ import {
 } from '@/services/orcid/orcid-service.js';
 import { DOI_VALUE_PATTERN, normalizeDoi } from '@/services/orcid/solr-query.js';
 import type { Work } from '@/services/orcid/types.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 /** Most works one page returns; a larger `limit` is clamped to it with a notice. */
 const MAX_LIMIT = 1000;
@@ -121,9 +122,11 @@ const WORK_TYPES = [
 const AppliedFiltersSchema = z
   .object({
     dois: z
-      .array(z.string().describe('Normalized bare lowercase DOI.'))
+      .array(z.string().describe('Normalized bare lowercase DOI, escaped punctuation decoded.'))
       .optional()
-      .describe('DOIs kept (dois), normalized to bare lowercase in first-occurrence order.'),
+      .describe(
+        'DOIs kept (dois), normalized to bare lowercase with escaped punctuation decoded, in first-occurrence order.',
+      ),
     workTypes: z.array(z.string()).optional().describe('Work types kept (work_types).'),
     yearFrom: z.number().optional().describe('Earliest publication year kept (year_from).'),
     yearTo: z.number().optional().describe('Latest publication year kept (year_to).'),
@@ -173,7 +176,11 @@ function publicationYear(work: Work): number | undefined {
 const ExternalIdSchema = z
   .object({
     type: z.string().describe('Identifier type (e.g. doi, pmid, arxiv, isbn).'),
-    value: z.string().describe('Identifier value.'),
+    value: z
+      .string()
+      .describe(
+        'Identifier value as deposited; a DOI has punctuation the depositor percent-encoded or wrote as a character reference (%3C, &lt;) decoded.',
+      ),
     url: z.string().optional().describe('Resolver URL for this identifier, if available.'),
     relationship: z.string().optional().describe('Relationship to the work (self or part-of).'),
   })
@@ -256,7 +263,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
               'Each DOI must be a complete bare DOI (10.1126/science.1225829), optionally prefixed by doi: or a doi.org URL.',
             )
             .describe(
-              'Complete DOI, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label.',
+              'Complete DOI, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Percent-encoded or character-reference punctuation (%3C, &lt;) is decoded.',
             ),
         )
         .check(({ issues, value }) => {
@@ -277,7 +284,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
         // They also run while this module is imported, before any config is loaded.
         .meta({
           get description() {
-            return `Keep only works holding at least one of these DOIs (at most ${maxDois(loadedServerConfig()).toLocaleString('en-US')} entries), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds. Accepts bare, doi:, or doi.org, dx.doi.org, or www.doi.org URL forms. Duplicates differing only by case or prefix deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.`;
+            return `Keep only works holding at least one of these DOIs (at most ${maxDois(loadedServerConfig()).toLocaleString('en-US')} entries), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds, whether the entry or the record writes the DOI's punctuation as is, percent-encoded (%3C), or as a character reference (&lt;). Accepts bare, doi:, or doi.org, dx.doi.org, or www.doi.org URL forms. Duplicates differing only by case, prefix, or escaping deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.`;
           },
           get maxItems() {
             return maxDois(loadedServerConfig());
@@ -373,10 +380,16 @@ export const orcidGetWorks = tool('orcid_get_works', {
       'The filters applied before paging, present only when one is set.',
     ),
     unmatchedDois: z
-      .array(z.string().describe('Normalized bare lowercase DOI absent from the record.'))
+      .array(
+        z
+          .string()
+          .describe(
+            'Normalized bare lowercase DOI, escaped punctuation decoded, absent from the record.',
+          ),
+      )
       .optional()
       .describe(
-        'Requested DOIs (normalized bare lowercase, in request order) that no work on the record holds, evaluated record-wide regardless of work_types or year_from/year_to. Omitted when empty or when dois is unset or empty.',
+        'Requested DOIs (normalized bare lowercase with escaped punctuation decoded, in request order) that no work on the record holds, evaluated record-wide regardless of work_types or year_from/year_to. Omitted when empty or when dois is unset or empty.',
       ),
     notice: z
       .string()
@@ -402,6 +415,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
       recovery:
         'Verify the ORCID iD is correct and try orcid_search_researchers to find valid iDs.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(input, ctx) {

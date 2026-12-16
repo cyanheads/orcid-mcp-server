@@ -6,13 +6,15 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { clampNotice, joinNotices } from '@/mcp-server/tools/notices.js';
+import { indexedPlaceholderNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
+import { clampNotice, joinNotices, typedOnlyNotice } from '@/mcp-server/tools/notices.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
 import { unsearchableValue } from '@/mcp-server/tools/unsearchable-value.js';
 import { getOrcidService } from '@/services/orcid/orcid-service.js';
+import { searchFits } from '@/services/orcid/search-url.js';
 import {
   DOI_INPUT_PATTERN,
-  doiSelfClause,
+  doiInputClause,
   escapeSolrValue,
   ISSN_INPUT_PATTERN,
   isExclusionOnlyQuery,
@@ -24,9 +26,12 @@ import {
   normalizeIssn,
   normalizeRorId,
   PMID_INPUT_PATTERN,
+  phraseSpellings,
   ROR_ID_INPUT_PATTERN,
+  type Spelling,
   splitNameWords,
   stripIdentifierPrefix,
+  toNfc,
 } from '@/services/orcid/solr-query.js';
 import type { CsvInstitutionSplit, ExpandedSearchResponse } from '@/services/orcid/types.js';
 
@@ -63,16 +68,16 @@ const SearchResultSchema = z
       .array(z.string().describe('Institution name.'))
       .describe('Affiliated institution names returned inline with each search result.'),
     currentInstitutionNames: z
-      .array(z.string().describe('Current institution name.'))
+      .array(z.string().describe('Organization name of an entry ORCID classifies as current.'))
       .optional()
       .describe(
-        'Current affiliated institution names from ORCID CSV search; empty array when the record lists no current affiliations, omitted when CSV enrichment was unavailable for this row.',
+        "Distinct organization names, from ORCID CSV search, of the entries ORCID classifies as current: entries of any affiliation type, education and distinctions included, with no end date or an end date not yet past on the day ORCID last indexed the record (a year or month end date passes when that year or month ends). This cannot establish that the researcher holds the post now: an entry nobody closed has no end date, and an end date can pass after ORCID indexed the record. orcid_get_affiliations gives each entry's dates and lastModifiedDate. A name can also appear in pastInstitutionNames. Empty array when no entry qualifies; omitted when CSV enrichment was unavailable for this row.",
       ),
     pastInstitutionNames: z
-      .array(z.string().describe('Past institution name.'))
+      .array(z.string().describe('Organization name of an entry ORCID classifies as past.'))
       .optional()
       .describe(
-        'Past affiliated institution names from ORCID CSV search; empty array when the record lists no past affiliations, omitted when CSV enrichment was unavailable for this row.',
+        'Distinct organization names, from ORCID CSV search, of the remaining entries: any affiliation type whose end date had passed on the day ORCID last indexed the record. Empty array when no entry qualifies; omitted when CSV enrichment was unavailable for this row.',
       ),
   })
   .describe('Expanded search result for one researcher.');
@@ -127,27 +132,44 @@ function isAbortError(err: unknown, signal: AbortSignal): boolean {
 /**
  * Build a Solr query string from structured search parameters. Blank values contribute no
  * clause, so an all-blank input compiles to `''` — which the input schema rejects before the
- * handler runs. A value ORCID cannot search still compiles; the handler rejects it.
+ * handler runs. A value ORCID cannot search still compiles; the handler rejects it. With
+ * `spelling` `'typed'`, every name, affiliation, and keyword matches only as typed, in its own
+ * field (#117), and a DOI exactly as the caller supplied it (#121): no added spelling at all.
  */
-function buildSolrQuery(input: {
-  given_name?: string | undefined;
-  family_name?: string | undefined;
-  affiliation?: string | undefined;
-  keyword?: string | undefined;
-  ror_id?: string | undefined;
-  doi?: string | undefined;
-  pmid?: string | undefined;
-  grant_number?: string | undefined;
-  external_id?: string | undefined;
-  peer_review_issn?: string | undefined;
-  query?: string | undefined;
-}): string {
+function buildSolrQuery(
+  input: {
+    given_name?: string | undefined;
+    family_name?: string | undefined;
+    affiliation?: string | undefined;
+    keyword?: string | undefined;
+    ror_id?: string | undefined;
+    doi?: string | undefined;
+    pmid?: string | undefined;
+    grant_number?: string | undefined;
+    external_id?: string | undefined;
+    peer_review_issn?: string | undefined;
+    query?: string | undefined;
+  },
+  spelling: Spelling = 'all',
+): string {
   const clauses: string[] = [];
-  const doi = input.doi && stripIdentifierPrefix('doi', input.doi);
+  // A DOI that is nothing but a prefix anchors nothing.
+  const doi = input.doi && stripIdentifierPrefix('doi', input.doi) ? input.doi : undefined;
   const pmid = input.pmid && stripIdentifierPrefix('pmid', input.pmid);
 
   // Escape and quote phrase values so reserved characters stay literal and whitespace cannot
   // split them into extra terms. DOI regex and prefix terms have their own constrained grammars.
+  /**
+   * A given or family name matches its own field, or the given and family names together on a
+   * record whose other name field does not hold it. The full name is the one name field ORCID's
+   * index folds, so "Joao" also finds "João" and "D'Souza" finds "D’Souza" (#117); the exclusion
+   * keeps out everyone whose other name is the one asked for. Only as typed, it is its own field.
+   */
+  const nameClause = (field: string, otherField: string, value: string): string => {
+    const phrase = `"${escapeSolrValue(value)}"`;
+    if (spelling === 'typed') return `${field}:${phrase}`;
+    return `(${field}:${phrase} OR (given-and-family-names:${phrase} -${otherField}:${phrase}))`;
+  };
   const givenName = input.given_name?.trim();
   if (givenName) {
     // A given name of only initials ("J.", "J. A.", "J.-L.") becomes one prefix term per initial, since
@@ -156,22 +178,28 @@ function buildSolrQuery(input: {
     clauses.push(
       words.length > 0 && words.every(isInitial)
         ? words.map((initial) => `given-names:${initial.normalize('NFC')}*`).join(' AND ')
-        : `given-names:"${escapeSolrValue(givenName)}"`,
+        : nameClause('given-names', 'family-name', givenName),
     );
   }
+  const familyName = input.family_name?.trim();
+  if (familyName) clauses.push(nameClause('family-name', 'given-names', familyName));
   const pushPhrase = (field: string, raw: string | undefined): void => {
     const trimmed = raw?.trim();
     if (trimmed) clauses.push(`${field}:"${escapeSolrValue(trimmed)}"`);
   };
+  // These fields hold a value only as the record spells it, so every spelling is searched (#117).
+  const pushSpellings = (field: string, raw: string | undefined): void => {
+    const trimmed = raw?.trim();
+    if (trimmed) clauses.push(`${field}:${phraseSpellings(trimmed, '', spelling)}`);
+  };
 
-  pushPhrase('family-name', input.family_name);
-  pushPhrase('affiliation-org-name', input.affiliation);
-  pushPhrase('keyword', input.keyword);
+  pushSpellings('affiliation-org-name', input.affiliation);
+  pushSpellings('keyword', input.keyword);
   if (input.ror_id) {
     clauses.push(`ror-org-id:"${escapeSolrValue(normalizeRorId(input.ror_id))}"`);
   }
   if (doi) {
-    clauses.push(doiSelfClause(doi));
+    clauses.push(doiInputClause(doi, spelling));
   }
   if (pmid) {
     clauses.push(`pmid-self:"${escapeSolrValue(pmid)}"`);
@@ -199,6 +227,27 @@ function buildSolrQuery(input: {
   return clauses.join(' AND ');
 }
 
+/**
+ * The fields whose clause carries spelling variants, in input order: accent and apostrophe
+ * variants (#117), and for `doi` the escaped spellings of its punctuation (#121).
+ */
+const SPELLED_FIELDS = ['given_name', 'family_name', 'affiliation', 'keyword', 'doi'] as const;
+
+/**
+ * The notice for a search sent only as typed (#117), naming each field whose clause that
+ * narrows; `''` when none does.
+ */
+function typedOnlyFieldsNotice(input: Parameters<typeof buildSolrQuery>[0]): string {
+  const fields = SPELLED_FIELDS.filter((field) => {
+    const alone = { [field]: input[field] };
+    return buildSolrQuery(alone) !== buildSolrQuery(alone, 'typed');
+  });
+  return typedOnlyNotice(
+    fields.filter((field) => field !== 'doi'),
+    fields.includes('doi') ? 'doi' : undefined,
+  );
+}
+
 export const orcidSearchResearchers = tool('orcid_search_researchers', {
   title: 'Search ORCID Researchers',
   description:
@@ -211,25 +260,25 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          "Researcher's given name. Matches a phrase or, for initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's given name. Matches a phrase in the given names, or in the full name of a record whose family name is not that phrase, where accents and either apostrophe match (Joao finds João); for initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       family_name: z
         .string()
         .optional()
         .describe(
-          "Researcher's family (last) name. Phrase match. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's family (last) name. Matches a phrase in the family name, or in the full name of a record whose given names are not that phrase, where accents and either apostrophe match (Muller finds Müller, D'Souza finds D’Souza). Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       affiliation: z
         .string()
         .optional()
         .describe(
-          'Organization name to filter by. Phrase match. Blank means unset; a value with no letter, digit, or emoji is rejected.',
+          'Organization name to filter by, as a phrase. A straight or curly apostrophe finds either, and an accented name also finds its unaccented spelling, but an unaccented one finds only unaccented records: type accents as the institution writes them (Université de Montréal). Blank means unset; a value with no letter, digit, or emoji is rejected.',
         ),
       keyword: z
         .string()
         .optional()
         .describe(
-          "Keyword to search in the researcher's keyword fields. Phrase match. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Keyword to search in the researcher's keyword fields, as a phrase. A straight or curly apostrophe finds either, and an accented keyword also finds its unaccented spelling, but an unaccented one finds only unaccented keywords: type accents as the researcher writes them. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       // A blank or whitespace-only value from a form client means "unset": it trims to '',
       // which the pattern admits and buildSolrQuery skips. The pattern also admits padding, so
@@ -247,7 +296,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         })
         .optional()
         .describe(
-          'ROR organization ID to filter by, bare (00f54p054) or as a ror.org URL (https://ror.org/00f54p054). Returns researchers affiliated with this organization.',
+          "ROR organization ID to filter by, bare (00f54p054) or as a ror.org URL (https://ror.org/00f54p054). Matches records where an affiliation (past or present), a peer review, or a research resource names an organization deposited with this ROR ID, so it also returns people who only reviewed for the organization. Entries recorded by GRID ID, Ringgold ID, or name alone are not matched: to find people who worked or studied there, search affiliation with the organization's name in place of ror_id.",
         ),
       doi: z
         .string()
@@ -257,7 +306,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         )
         .optional()
         .describe(
-          'Complete DOI to anchor the search, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Requires 10., digits, a slash, and a non-whitespace suffix; blank means unset. Returns researchers who have linked this DOI to their ORCID record, matched in any letter case and whether the record holds it bare or as one of those forms.',
+          'Complete DOI to anchor the search, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Requires 10., digits, a slash, and a non-whitespace suffix; blank means unset. Returns researchers who have linked this DOI to their ORCID record, matched in any letter case, whether the record holds it bare or as one of those forms, and whether the value or the record writes its punctuation as is, percent-encoded (%3C), or as a character reference (&lt;).',
         ),
       pmid: z
         .string()
@@ -382,7 +431,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
       .string()
       .optional()
       .describe(
-        'Requested/effective rows disclosure, current/past institution breakdown unavailability notices, and recovery guidance for empty results, past-end pagination, or the 10,000-offset retrieval ceiling.',
+        "Requested/effective rows disclosure, the given_name, family_name, affiliation, keyword, or doi matched only as typed because its accent and apostrophe variants (for doi, the percent-encoded and character-reference spellings of its punctuation) would make the request longer than ORCID accepts, recovery guidance for empty results, past-end pagination, or the 10,000-offset retrieval ceiling, the iDs on this page that ORCID's search index lists under its deactivation placeholder instead of a name (their givenNames and familyNames are omitted; orcid_get_profile shows each record's current state), and current/past institution breakdown unavailability notices.",
       ),
   },
 
@@ -397,7 +446,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     // broader search would come back reported as a match on every field supplied.
     for (const [field, example] of FREE_TEXT_EXAMPLES) {
       const value = input[field]?.trim();
-      if (value && !isSearchableValue(value)) {
+      if (value && !isSearchableValue(toNfc(value))) {
         // Omitting the only field would leave nothing to search, which input validation refuses.
         const hasOtherFields = buildSolrQuery({ ...input, [field]: undefined }) !== '';
         const { message, data } = unsearchableValue(
@@ -410,8 +459,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     }
 
     const service = getOrcidService();
-    const effectiveQuery = buildSolrQuery(input);
     const rows = Math.min(input.rows, MAX_ROWS);
+    // Every spelling searched lengthens the request (#117). When they would make the csv-search
+    // request, the longer of the two this call sends, longer than ORCID accepts, each value is
+    // sent only as typed and the notice names the fields that narrows.
+    const spelled = buildSolrQuery(input);
+    const fits = searchFits('csv-search', { q: spelled, rows, start: input.start });
+    const effectiveQuery = fits ? spelled : buildSolrQuery(input, 'typed');
 
     ctx.log.info('orcid_search_researchers', {
       effectiveQuery,
@@ -491,7 +545,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     const truncated = numFound > MAX_START;
     const resultNotice =
       numFound === 0
-        ? 'No results found. Try fewer constraints, verify spelling, or use the query field with Solr syntax.'
+        ? joinNotices(
+            'No results found. Try fewer constraints, verify spelling, or use the query field with Solr syntax.',
+            (input.affiliation?.trim() || input.keyword?.trim()) &&
+              'An unaccented affiliation or keyword finds only records that spell it without accents: type accents as the institution or researcher writes them (Université de Montréal).',
+            input.ror_id &&
+              "ror_id matches only organizations deposited with this ROR ID, so affiliations recorded by GRID ID, Ringgold ID, or name alone are missed: to find people who worked or studied there, search affiliation with the organization's name in place of ror_id.",
+          )
         : response.results.length === 0 && input.start > 0 && input.start >= numFound
           ? `Offset ${input.start} exceeds numFound (${numFound}). Reduce start to page through results.`
           : truncated
@@ -500,7 +560,9 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
 
     const notice = joinNotices(
       clampNotice('rows', input.rows, rows, 'results'),
+      !fits && typedOnlyFieldsNotice(input),
       resultNotice,
+      indexedPlaceholderNotice(pageRows.filter((r) => r.namePlaceholder).map((r) => r.orcidId)),
       csvNotice,
     );
     const returned = results.length;

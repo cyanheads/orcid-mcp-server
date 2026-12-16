@@ -343,25 +343,96 @@ describe('orcidGetAffiliations', () => {
     expect(text).not.toContain('present');
   });
 
-  it('renders present as the open end only when a start date anchors it', () => {
+  it('renders a start-only entry of every type as its start date, never as present (#123)', () => {
+    const types = [
+      'employment',
+      'education',
+      'invited-positions',
+      'distinctions',
+      'memberships',
+      'qualifications',
+      'services',
+    ];
     const output = orcidGetAffiliations.output.parse({
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
-      affiliationCount: 1,
-      affiliations: [
-        {
-          type: 'employment',
-          organization: { name: 'Universität Bielefeld' },
-          startDate: '2003-02-01',
-          externalIds: [],
-          sources: [],
-        },
-      ],
-      requestedTypes: ['employment'],
+      affiliationCount: types.length,
+      affiliations: types.map((type, i) => ({
+        type,
+        organization: { name: `Org ${i}` },
+        startDate: `200${i}-02-01`,
+        externalIds: [],
+        sources: [],
+      })),
+      requestedTypes: ['all'],
     });
 
     const text = (orcidGetAffiliations.format!(output)[0] as { text: string }).text;
-    expect(text).toContain('Dates: 2003-02-01 – present');
+    expect(text.match(/^ {2}Dates: .*$/gm)).toEqual(
+      types.map((_, i) => `  Dates: Start: 200${i}-02-01`),
+    );
+    expect(text).not.toContain('present');
+  });
+
+  it('carries when each entry last changed on ORCID on both surfaces, omitted when ORCID sends none (#123)', async () => {
+    const id = '0000-0002-6739-0176';
+    mockGetAffiliations.mockResolvedValueOnce(
+      normalizeActivities(
+        {
+          employments: {
+            'affiliation-group': [
+              {
+                summaries: [
+                  {
+                    'employment-summary': {
+                      'role-title': 'Dottorandi',
+                      'start-date': {
+                        year: { value: '2018' },
+                        month: { value: '11' },
+                        day: { value: '01' },
+                      },
+                      'end-date': null,
+                      organization: { name: 'Politecnico di MILANO' },
+                      'last-modified-date': { value: 1629745273902 },
+                    },
+                  },
+                  {
+                    'employment-summary': {
+                      'role-title': 'Undated change',
+                      organization: { name: 'Politecnico di Milano' },
+                      'last-modified-date': null,
+                    },
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        ['employment'],
+        id,
+      ),
+    );
+
+    const result = await runToolContract(orcidGetAffiliations, {
+      orcid_id: id,
+      types: ['employment'],
+    });
+
+    expect(result.isError).toBeFalsy();
+    const { affiliations } = result.structuredContent as { affiliations: object[] };
+    expect(affiliations[0]).toMatchObject({
+      role: 'Dottorandi',
+      startDate: '2018-11-01',
+      lastModifiedDate: '2021-08-23T19:01:13.902Z',
+    });
+    expect(affiliations[0]).not.toHaveProperty('endDate');
+    expect(affiliations[1]).not.toHaveProperty('lastModifiedDate');
+    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+    expect(text).toContain(
+      '**Politecnico di MILANO**\n  Role: Dottorandi\n  Dates: Start: 2018-11-01\n  Last modified: 2021-08-23T19:01:13.902Z\n',
+    );
+    expect(text.match(/Last modified:/g)).toHaveLength(1);
+    expect(text).not.toContain('present');
   });
 
   it('renders a closed range when both dates are present', () => {

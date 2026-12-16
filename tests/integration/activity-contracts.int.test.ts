@@ -438,7 +438,9 @@ toolContractSuite(orcidGetFunding, {
         ]);
         expect(funding[0]).not.toHaveProperty('periods');
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-        expect(text).toContain('**Total Funding Records:** 4\n**Returned:** 1\n');
+        expect(text).toContain(
+          '**Total Funding Records:** 4\n**Matched Funding Records:** 1\n**Returned:** 1 (offset 0)\n**Truncated:** No\n',
+        );
         expect(text).toContain(
           '**Deposits:** 191954 (2006-09-30 – 2008-09-29) from Paul Hamilton via DimensionsWizard (self-asserted); 217039 (2006-09-30 – 2008-09-29) from Paul Hamilton via DimensionsWizard (self-asserted)\n',
         );
@@ -459,10 +461,12 @@ toolContractSuite(orcidGetFunding, {
       expected: { fundingCount: 0, totalCount: 4, funding: [] },
       assert: (result) => {
         const notice =
-          'No funding group on this record lists a grant number matching "1R99XX000000" (totalCount 4). An award can be deposited without its number, so omit grant_number and check the whole list before ruling it out.';
+          'No funding group on this record lists a grant number matching "1R99XX000000" (totalCount 4). An award can be deposited without its number, so omit grant_number and page through every group before ruling it out.';
         expect(result.structuredContent).toHaveProperty('notice', notice);
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
-        expect(text).toContain('**Total Funding Records:** 4\n**Returned:** 0');
+        expect(text).toContain(
+          '**Total Funding Records:** 4\n**Matched Funding Records:** 0\n**Returned:** 0 (offset 0)\n**Truncated:** No',
+        );
         expect(text).toContain(`\n\n> ${notice}`);
       },
     },

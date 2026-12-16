@@ -15,6 +15,7 @@ import {
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
 import type { Work } from '@/services/orcid/types.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 /**
  * Cap on works returned inline — the resource is compact prompt context, not an
@@ -83,6 +84,7 @@ export const researcherWorksResource = resource('orcid://researcher/{orcid_id}/w
       when: 'ORCID has no record for the iD.',
       recovery: 'Verify the ORCID iD or use orcid_search_researchers to find a public record.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(params, ctx) {

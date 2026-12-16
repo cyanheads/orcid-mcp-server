@@ -42,7 +42,7 @@ describe('resolver candidate bounds', () => {
       rows: 10000,
     });
     expect(result.isError).not.toBe(true);
-    const doiClause = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000\/[wW][rR][oO][nN][gG]/`;
+    const doiClause = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000(\/|\%2[fF])[wW][rR][oO][nN][gG]/`;
     const anchors = `${doiClause} AND pmid-self:"22745249"`;
     const phrase =
       '(given-and-family-names:"J. Doudna"^4 OR (credit-name:"J. Doudna" -given-and-family-names:"J. Doudna"))';

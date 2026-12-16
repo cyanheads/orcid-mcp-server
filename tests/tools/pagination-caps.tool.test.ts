@@ -5,6 +5,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { orcidGetFunding } from '@/mcp-server/tools/definitions/get-funding.tool.js';
 import { orcidGetPeerReviews } from '@/mcp-server/tools/definitions/get-peer-reviews.tool.js';
 import { orcidGetWorkDetail } from '@/mcp-server/tools/definitions/get-work-detail.tool.js';
 import { orcidGetWorks } from '@/mcp-server/tools/definitions/get-works.tool.js';
@@ -12,6 +13,7 @@ import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-r
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 
 const api = vi.hoisted(() => ({
+  getFundings: vi.fn(),
   getPeerReviews: vi.fn(),
   getWorks: vi.fn(),
   getWorkDetails: vi.fn(),
@@ -25,6 +27,7 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
     getOrcidService: () => ({
       expandedSearch: api.expandedSearch,
       csvSearch: api.csvSearch,
+      getFundings: served(api.getFundings, normalizeOrcidId),
       getPeerReviews: served(api.getPeerReviews, normalizeOrcidId),
       getWorks: served(api.getWorks, normalizeOrcidId),
       getWorkDetails: served(api.getWorkDetails, normalizeOrcidId),
@@ -239,12 +242,13 @@ describe('pagination caps', () => {
     expect(over.structuredContent).not.toHaveProperty('nextOffset');
     expect(over.structuredContent).not.toHaveProperty('notice');
   });
-  it.each([0, -1, 1.5, 10001])(
+  it.each([0, -1, 1.5, 10001, 1e20])(
     'rejects invalid page size %s without upstream I/O',
     async (size) => {
       for (const [tool, input] of [
         [orcidGetPeerReviews, { orcid_id: ID, limit: size }],
         [orcidGetWorks, { orcid_id: ID, limit: size }],
+        [orcidGetFunding, { orcid_id: ID, limit: size }],
         [orcidSearchResearchers, { family_name: 'Smith', rows: size }],
       ] as const) {
         const result = await runToolContract(tool, input);
@@ -320,6 +324,12 @@ describe('pagination caps', () => {
         'limit',
         25,
         'Reviews per page. Default 25; a larger value returns at most 1,000 and says so. Ignored when put_code is set.',
+      ],
+      [
+        orcidGetFunding,
+        'limit',
+        25,
+        'Funding groups per page. Default 25; a larger value returns at most 1,000 and says so. Ignored when put_code is set.',
       ],
     ] as const;
     for (const [definition, key, defaultValue, description] of counts) {

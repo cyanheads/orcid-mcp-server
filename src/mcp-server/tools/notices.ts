@@ -9,6 +9,29 @@ export function joinNotices(...parts: (string | false | undefined)[]): string {
   return parts.filter(Boolean).join(' ');
 }
 
+/** Joins items as an English "and" list: `a, b, and c`. */
+export const andList = new Intl.ListFormat('en', { type: 'conjunction' });
+
+/**
+ * Notice part for a search sent with each value only as typed because every spelling would make
+ * the request longer than ORCID accepts (#117): `texts` name the values that lost their accent and
+ * apostrophe variants, `doi` the DOI that lost the other spellings of its punctuation (#121).
+ * Starts with the first name as given; `''` when nothing was narrowed.
+ */
+export function typedOnlyNotice(texts: readonly string[], doi?: string): string {
+  const doiPart =
+    'only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference)';
+  if (texts.length === 0) {
+    return doi
+      ? `${doi} matched ${doiPart}, because adding those spellings would make the request longer than ORCID accepts.`
+      : '';
+  }
+  const textPart = `${andList.format(texts)} matched only as typed, without accent or apostrophe variants`;
+  return doi
+    ? `${textPart}, and ${doi} ${doiPart}, because adding those spellings would make the request longer than ORCID accepts.`
+    : `${textPart}, because adding them would make the request longer than ORCID accepts.`;
+}
+
 /**
  * Notice naming a page-size input a call reduced to its cap, e.g. `Requested limit 5000;
  * effective cap 1000 works.`; an empty string when `requested` is within `cap`.

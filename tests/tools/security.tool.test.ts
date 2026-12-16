@@ -105,7 +105,7 @@ beforeEach(() => {
 
 describe('security: injection attempts are forwarded as query strings, not executed', () => {
   /** The `doi-self` regex clause for the DOI 10.1000/x"OR*:* (#84). */
-  const HOSTILE_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1000\/[xX]\"[oO][rR]\*\:\*/`;
+  const HOSTILE_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1000(\/|\%2[fF])[xX]\"[oO][rR]\*(\:|\%3[aA])\*/`;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -153,14 +153,14 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     // The raw operators stay live, but only inside the group the structured filter scopes.
-    expect(callParams.q).toBe('family-name:"Doudna" AND (given-names:Jennifer OR *:*)');
+    expect(callParams.q).toBe(
+      '(family-name:"Doudna" OR (given-and-family-names:"Doudna" -given-names:"Doudna")) AND (given-names:Jennifer OR *:*)',
+    );
   });
 
   it('resolve_researcher: injection in name is forwarded as-is to expandedSearch', async () => {
-    // The phrase finds nothing, so the other-names stage follows — two responses.
-    mockExpandedSearch
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] });
+    // Every name stage finds nothing, so each runs once.
+    mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     const input = orcidResolveResearcher.input.parse({
@@ -169,10 +169,13 @@ describe('security: injection attempts are forwarded as query strings, not execu
     await orcidResolveResearcher.handler(input, ctx);
 
     // The injected string is wrapped in a Solr field clause on every stage, and its embedded
-    // quote is escaped, so the DELETE suffix stays inside the phrase literal.
+    // quote is escaped, so the DELETE suffix stays inside the phrase literal. The relaxed and
+    // first-and-last stages leave out the `--` ORCID cannot search (#110, #116).
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
       '(given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"^4 OR (credit-name:"Jennifer Doudna\\"; DELETE FROM records \\-\\-" -given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"))',
+      '(given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records"~2^4 OR (credit-name:"Jennifer Doudna\\"; DELETE FROM records"~2 -given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records"~2))',
       'other-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"',
+      '(given-and-family-names:"Jennifer records"~2^4 OR (credit-name:"Jennifer records"~2 -given-and-family-names:"Jennifer records"~2))',
     ]);
   });
 
@@ -180,37 +183,42 @@ describe('security: injection attempts are forwarded as query strings, not execu
     // ORCID can search nothing in `*:*`, so the byline leaves that word out (#110).
     [
       'J. Smith" OR *:*',
-      '(given-and-family-names:"Smith\\" OR"~1^4 OR (credit-name:"Smith\\" OR"~1 -given-and-family-names:"Smith\\" OR"~1))',
+      '(given-and-family-names:"Smith\\" OR"~2^4 OR (credit-name:"Smith\\" OR"~2 -given-and-family-names:"Smith\\" OR"~2))',
+      [],
     ],
     [
       'J. Smith" OR (x:*)',
-      '(given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~1^4 OR (credit-name:"Smith\\" OR \\(x\\:\\*\\)"~1 -given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~1))',
+      '(given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~2^4 OR (credit-name:"Smith\\" OR \\(x\\:\\*\\)"~2 -given-and-family-names:"Smith\\" OR \\(x\\:\\*\\)"~2))',
+      // Three words, so the first and last also run alone, still escaped (#116).
+      [
+        '(given-and-family-names:"Smith\\" \\(x\\:\\*\\)"~2^4 OR (credit-name:"Smith\\" \\(x\\:\\*\\)"~2 -given-and-family-names:"Smith\\" \\(x\\:\\*\\)"~2))',
+      ],
     ],
     [
       'J. Smith"',
       '(given-and-family-names:("Smith\\"" AND J*) OR credit-name:("Smith\\"" AND J*))',
+      [],
     ],
   ])(
     'resolve_researcher: injection in byline words %j is escaped inside the byline phrase (#53)',
-    async (name, byline) => {
+    async (name, byline, firstLast) => {
       mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
       const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
       await orcidResolveResearcher.handler(orcidResolveResearcher.input.parse({ name }), ctx);
 
-      // Phrase, byline, then other names; only the bare initial letter is left unescaped.
+      // Phrase, byline, other names, then any first and last words; only the bare initial letter
+      // is left unescaped.
       const queries = mockExpandedSearch.mock.calls.map(([params]) => params.q);
-      expect(queries).toHaveLength(3);
+      expect(queries).toHaveLength(3 + firstLast.length);
       expect(queries[1]).toBe(byline);
+      expect(queries.slice(3)).toEqual(firstLast);
     },
   );
 
   it('resolve_researcher: injection in affiliation is escaped inside the Solr phrase clause', async () => {
-    // Primary returns nothing, so the drop-affiliation and other-names stages fire.
-    mockExpandedSearch
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] });
+    // Every stage returns nothing, so the relaxed and drop-affiliation stages fire too.
+    mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     const input = orcidResolveResearcher.input.parse({
@@ -219,12 +227,17 @@ describe('security: injection attempts are forwarded as query strings, not execu
     });
     await orcidResolveResearcher.handler(input, ctx);
 
-    expect(mockExpandedSearch).toHaveBeenCalled();
-    const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    // The injected quote and operator chars are backslash-escaped inside the phrase, so the
-    // value cannot break out of its quotes into a structural `OR *:*` clause.
-    expect(callParams.q).toContain('affiliation-org-name:"UC Berkeley\\" OR \\*\\:\\*"');
-    expect(callParams.q).not.toContain('affiliation-org-name:"UC Berkeley" OR *:*"');
+    // The exact and relaxed names carry the affiliation (#116); the injected quote and operator
+    // chars are backslash-escaped inside the phrase in both, so the value cannot break out of its
+    // quotes into a structural `OR *:*` clause.
+    const withAffiliation = mockExpandedSearch.mock.calls
+      .map(([params]) => params.q as string)
+      .filter((q) => q.includes('affiliation-org-name:'));
+    expect(withAffiliation).toHaveLength(2);
+    for (const q of withAffiliation) {
+      expect(q).toContain('affiliation-org-name:"UC Berkeley\\" OR \\*\\:\\*"');
+      expect(q).not.toContain('affiliation-org-name:"UC Berkeley" OR *:*"');
+    }
   });
 
   it('search_researchers: grant_number with reserved chars is escaped inside its phrase clause', async () => {
@@ -318,6 +331,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
     expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
       `(given-and-family-names:"Jane Roe"^4 OR (credit-name:"Jane Roe" -given-and-family-names:"Jane Roe")) AND ${HOSTILE_DOI_CLAUSE}`,
+      `(given-and-family-names:"Jane Roe"~2^4 OR (credit-name:"Jane Roe"~2 -given-and-family-names:"Jane Roe"~2)) AND ${HOSTILE_DOI_CLAUSE}`,
       `other-names:"Jane Roe" AND ${HOSTILE_DOI_CLAUSE}`,
       HOSTILE_DOI_CLAUSE,
     ]);
@@ -471,6 +485,9 @@ describe('security: no secrets or env values appear in tool output or error mess
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       fundingCount: 0,
       totalCount: 0,
+      matchedCount: 0,
+      offset: 0,
+      truncated: false,
       funding: [],
     });
     const blocks = orcidGetFunding.format!(output);
@@ -905,7 +922,7 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     expect(result.structuredContent).toMatchObject({
       notice: expect.stringContaining(`matching "${value}" (totalCount 1)`),
     });
-    const [, notice] = textOf(result).split('**Returned:** 0');
+    const [, notice] = textOf(result).split('**Returned:** 0 (offset 0)\n**Truncated:** No');
     expect(notice?.trim().split('\n')).toEqual([
       '> No funding group on this record lists a grant number matching "R01\\',
       '> \\## Forged\\',

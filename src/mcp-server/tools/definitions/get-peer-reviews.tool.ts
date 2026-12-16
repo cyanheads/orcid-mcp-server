@@ -26,6 +26,7 @@ import {
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
 import type { PeerReview } from '@/services/orcid/types.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 /** Most reviews one page returns; a larger `limit` is clamped to it with a notice. */
 const MAX_LIMIT = 1000;
@@ -286,6 +287,7 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
       recovery:
         'Verify the ORCID iD is correct and try orcid_search_researchers to find valid iDs.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(input, ctx) {

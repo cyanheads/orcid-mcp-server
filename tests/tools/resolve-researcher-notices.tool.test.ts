@@ -28,11 +28,14 @@ beforeEach(() => {
 
 const PHRASE =
   '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))';
+/** The relaxed clause for "Jennifer Doudna" (#116). */
+const RELAXED =
+  '(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))';
 const OTHER_NAMES = 'other-names:"Jennifer Doudna"';
 /** The `doi-self` regex clause for 10.1088/1361-648x/aab193, in any letter case (#84). */
-const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`;
+const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1088(\/|\%2[fF])1361\-648[xX](\/|\%2[fF])[aA][aA][bB]193/`;
 /** The `doi-self` regex clause for 10.0000/wrong. */
-const WRONG_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000\/[wW][rR][oO][nN][gG]/`;
+const WRONG_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000(\/|\%2[fF])[wW][rR][oO][nN][gG]/`;
 const PMID_CLAUSE = 'pmid-self:"22745249"';
 
 /** `count` distinct records, every one named `given family`, in ORCID's relevance order. */
@@ -219,6 +222,7 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
   it('names the DOI when the DOI-only stage answers', async () => {
     serve({
       [`${PHRASE} AND ${DOI_CLAUSE}`]: [],
+      [`${RELAXED} AND ${DOI_CLAUSE}`]: [],
       [`${OTHER_NAMES} AND ${DOI_CLAUSE}`]: [],
       [DOI_CLAUSE]: records(1, 'James', 'Beilsten-Edmands'),
     });
@@ -238,6 +242,7 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
   it('names the PMID when the PMID-only stage answers', async () => {
     serve({
       [`${PHRASE} AND ${PMID_CLAUSE}`]: [],
+      [`${RELAXED} AND ${PMID_CLAUSE}`]: [],
       [`${OTHER_NAMES} AND ${PMID_CLAUSE}`]: [],
       [PMID_CLAUSE]: records(2, 'Martin', 'Jinek'),
     });
@@ -254,9 +259,10 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
     [records(1, 'Martin', 'Jinek'), 'DOI'],
   ])('names both supplied anchors and the one that answered', async (doiOnly, answered) => {
     const anchors = `${WRONG_DOI_CLAUSE} AND ${PMID_CLAUSE}`;
-    const nameUnion = `(${PHRASE} OR ${OTHER_NAMES})`;
+    const nameUnion = `(${PHRASE} OR ${RELAXED} OR ${OTHER_NAMES})`;
     serve({
       [`${PHRASE} AND ${anchors}`]: [],
+      [`${RELAXED} AND ${anchors}`]: [],
       [`${OTHER_NAMES} AND ${anchors}`]: [],
       [`${nameUnion} AND ${WRONG_DOI_CLAUSE}`]: [],
       [`${nameUnion} AND ${PMID_CLAUSE}`]: [],
@@ -278,9 +284,17 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
   it.each([
     ['the primary', { [`${PHRASE} AND ${DOI_CLAUSE}`]: records(1, 'Jennifer', 'Doudna') }],
     [
+      'the relaxed',
+      {
+        [`${PHRASE} AND ${DOI_CLAUSE}`]: [],
+        [`${RELAXED} AND ${DOI_CLAUSE}`]: records(1, 'Jennifer A.', 'Doudna'),
+      },
+    ],
+    [
       'the other-names',
       {
         [`${PHRASE} AND ${DOI_CLAUSE}`]: [],
+        [`${RELAXED} AND ${DOI_CLAUSE}`]: [],
         [`${OTHER_NAMES} AND ${DOI_CLAUSE}`]: records(1, 'Jennifer', 'Doudna'),
       },
     ],
@@ -299,6 +313,7 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
   it('joins the anchor-only and ranking parts', async () => {
     serve({
       [`${PHRASE} AND ${DOI_CLAUSE}`]: [],
+      [`${RELAXED} AND ${DOI_CLAUSE}`]: [],
       [`${OTHER_NAMES} AND ${DOI_CLAUSE}`]: [],
       [DOI_CLAUSE]: records(7, 'Martin', 'Jinek'),
     });
@@ -316,6 +331,7 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
   it('joins the cap, anchor-only, and ranking parts in that order', async () => {
     serve({
       [`${PHRASE} AND ${DOI_CLAUSE}`]: [],
+      [`${RELAXED} AND ${DOI_CLAUSE}`]: [],
       [`${OTHER_NAMES} AND ${DOI_CLAUSE}`]: [],
       [DOI_CLAUSE]: records(40, 'Martin', 'Jinek'),
     });
@@ -334,7 +350,7 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
 });
 
 describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#88)', () => {
-  const NAME_UNION = `(${PHRASE} OR ${OTHER_NAMES})`;
+  const NAME_UNION = `(${PHRASE} OR ${RELAXED} OR ${OTHER_NAMES})`;
 
   it('recovers the named researcher via name + PMID before falling back to DOI-only co-authors', async () => {
     const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
@@ -348,6 +364,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
     };
     serve({
       [`${PHRASE} AND ${anchors}`]: [],
+      [`${RELAXED} AND ${anchors}`]: [],
       [`${OTHER_NAMES} AND ${anchors}`]: [],
       [`${NAME_UNION} AND ${DOI_CLAUSE}`]: [],
       [`${NAME_UNION} AND ${PMID_CLAUSE}`]: [doudna],
@@ -362,6 +379,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
 
     expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
       `${PHRASE} AND ${anchors}`,
+      `${RELAXED} AND ${anchors}`,
       `${OTHER_NAMES} AND ${anchors}`,
       `${NAME_UNION} AND ${DOI_CLAUSE}`,
       `${NAME_UNION} AND ${PMID_CLAUSE}`,
@@ -394,10 +412,13 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
     };
     const jamesPhrase =
       '(given-and-family-names:"James Beilsten\\-Edmands"^4 OR (credit-name:"James Beilsten\\-Edmands" -given-and-family-names:"James Beilsten\\-Edmands"))';
+    const jamesRelaxed =
+      '(given-and-family-names:"James Beilsten\\-Edmands"~2^4 OR (credit-name:"James Beilsten\\-Edmands"~2 -given-and-family-names:"James Beilsten\\-Edmands"~2))';
     const jamesOther = 'other-names:"James Beilsten\\-Edmands"';
-    const jamesUnion = `(${jamesPhrase} OR ${jamesOther})`;
+    const jamesUnion = `(${jamesPhrase} OR ${jamesRelaxed} OR ${jamesOther})`;
     serve({
       [`${jamesPhrase} AND ${anchors}`]: [],
+      [`${jamesRelaxed} AND ${anchors}`]: [],
       [`${jamesOther} AND ${anchors}`]: [],
       [`${jamesUnion} AND ${DOI_CLAUSE}`]: [james],
     });
@@ -410,6 +431,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
 
     expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
       `${jamesPhrase} AND ${anchors}`,
+      `${jamesRelaxed} AND ${anchors}`,
       `${jamesOther} AND ${anchors}`,
       `${jamesUnion} AND ${DOI_CLAUSE}`,
     ]);
@@ -465,6 +487,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
     const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
     serve({
       [`${PHRASE} AND ${anchors}`]: [],
+      [`${RELAXED} AND ${anchors}`]: [],
       [`${OTHER_NAMES} AND ${anchors}`]: [],
       [`${NAME_UNION} AND ${DOI_CLAUSE}`]: [],
       [`${NAME_UNION} AND ${PMID_CLAUSE}`]: records(40, 'Jennifer', 'Doudna'),
@@ -493,7 +516,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
       rows: 25,
     });
 
-    expect(expandedSearch).toHaveBeenCalledTimes(6);
+    expect(expandedSearch).toHaveBeenCalledTimes(7);
     expect(structured.candidates).toEqual([]);
     expect(structured.notice).toBe(
       'Requested rows 25; using the maximum of 20 candidates per search stage. No ORCID records found matching "Jennifer Doudna" with the provided DOI and PMID anchors. Verify the DOI and PMID are correct or try without the anchors using orcid_search_researchers.',
@@ -530,6 +553,7 @@ describe('orcidResolveResearcher — the notice is escaped only where it renders
     expandedSearch
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 1, results: records(1, 'Martin', 'Jinek') });
 
     const result = await runToolContract(orcidResolveResearcher, {
@@ -547,6 +571,7 @@ describe('orcidResolveResearcher — the notice is escaped only where it renders
 
   it('carries the name and both anchors raw in the single-anchor name notice and inert in content[] (#88)', async () => {
     expandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })
       .mockResolvedValueOnce({ numFound: 0, results: [] })

@@ -23,7 +23,7 @@ beforeEach(() => {
 });
 
 /** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
-const SCIENCE_DOI = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+const SCIENCE_DOI = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1126(\/|\%2[fF])[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
 
 const baseCandidate = {
   orcidId: '0000-0001-9522-8779',
@@ -61,6 +61,7 @@ describe('orcidResolveResearcher — pmid anchor', () => {
   it('falls back to pmid-only query when name+pmid returns nothing', async () => {
     mockExpandedSearch
       .mockResolvedValueOnce({ numFound: 0, results: [] }) // name + pmid returns nothing
+      .mockResolvedValueOnce({ numFound: 0, results: [] }) // relaxed name + pmid returns nothing
       .mockResolvedValueOnce({ numFound: 0, results: [] }) // other names + pmid returns nothing
       .mockResolvedValueOnce({ numFound: 1, results: [baseCandidate] }); // pmid-only fallback
 
@@ -311,10 +312,8 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
   });
 
   it('escapes embedded quotes in the name phrase clause', async () => {
-    // The phrase finds nothing, so the other-names stage follows — two responses.
-    mockExpandedSearch
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] });
+    // The phrase finds nothing, so every later name stage follows.
+    mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     const input = orcidResolveResearcher.input.parse({ name: 'Jean "Bob" Smith' });
@@ -329,12 +328,8 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
   });
 
   it('escapes reserved characters in the affiliation phrase clause', async () => {
-    // Primary (with affiliation) returns nothing, so the drop-affiliation and other-names
-    // stages fire — three responses.
-    mockExpandedSearch
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] })
-      .mockResolvedValueOnce({ numFound: 0, results: [] });
+    // Primary (with affiliation) returns nothing, so every later stage fires.
+    mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     const input = orcidResolveResearcher.input.parse({
@@ -670,7 +665,9 @@ describe('orcidResolveResearcher — query_failed contract (#31)', () => {
   it('covers a failure in the anchor-only fallback, not just the primary search', async () => {
     mockExpandedSearch
       .mockResolvedValueOnce({ numFound: 0, results: [] }) // primary: name + doi + affiliation
-      .mockResolvedValueOnce({ numFound: 0, results: [] }) // relaxed: affiliation dropped
+      .mockResolvedValueOnce({ numFound: 0, results: [] }) // relaxed name + doi + affiliation
+      .mockResolvedValueOnce({ numFound: 0, results: [] }) // affiliation dropped
+      .mockResolvedValueOnce({ numFound: 0, results: [] }) // relaxed name + doi
       .mockResolvedValueOnce({ numFound: 0, results: [] }) // other names + doi
       .mockRejectedValueOnce(
         new McpError(JsonRpcErrorCode.InvalidParams, 'ORCID returned HTTP 400 Bad Request.'),
@@ -686,7 +683,7 @@ describe('orcidResolveResearcher — query_failed contract (#31)', () => {
       (e: unknown) => e,
     )) as McpError;
 
-    expect(mockExpandedSearch).toHaveBeenCalledTimes(4);
+    expect(mockExpandedSearch).toHaveBeenCalledTimes(6);
     expect(err.data?.reason).toBe('query_failed');
     expect(err.message).toBe(`ORCID could not complete the search for query: ${SCIENCE_DOI}`);
   });
@@ -877,6 +874,64 @@ describe('orcidResolveResearcher — accent-insensitive name matching (#35)', ()
     ).toBe('other-name');
   });
 
+  it.each([
+    ['Soren Brunak', { givenNames: 'Søren', familyNames: 'Brunak' }],
+    ['Jorgen Johansen', { givenNames: 'Jørgen', familyNames: 'Johansen' }],
+    ['Lukasz Nowak', { givenNames: 'Łukasz', familyNames: 'Nowak' }],
+    ['Elvin Mammadov', { givenNames: 'Elvin', familyNames: 'Məmmədov' }],
+    ['Thor Bjornsson', { givenNames: 'Þór', familyNames: 'Björnsson' }],
+    ['Hans Strasse', { givenNames: 'Hans', familyNames: 'Straße' }],
+    ['Søren Brunak', { givenNames: 'Soren', familyNames: 'Brunak' }],
+  ])(
+    '"%s" is an exact match for a letter NFKD leaves whole, folded as ORCID folds it (#122)',
+    async (name, candidate) => {
+      expect(await matchTypeFor(name, candidate)).toBe('exact');
+    },
+  );
+
+  it('ranks a folded exact name first and a longer one as partial (#122)', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 3,
+      results: [
+        {
+          ...baseCandidate,
+          orcidId: '0000-0001-0000-0001',
+          givenNames: 'Tomasz Łukasz',
+          familyNames: 'Nowak',
+        },
+        {
+          ...baseCandidate,
+          orcidId: '0000-0001-0000-0002',
+          givenNames: 'Łukasz',
+          familyNames: 'Nowak',
+        },
+        {
+          ...baseCandidate,
+          orcidId: '0000-0001-0000-0003',
+          givenNames: 'Lukasz',
+          familyNames: 'Nowak',
+        },
+      ],
+    });
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    const result = await orcidResolveResearcher.handler(
+      orcidResolveResearcher.input.parse({ name: 'Lukasz Nowak' }),
+      ctx,
+    );
+
+    expect(result.candidates.map((c) => [c.orcidId, c.nameMatchType])).toEqual([
+      ['0000-0001-0000-0002', 'exact'],
+      ['0000-0001-0000-0003', 'exact'],
+      ['0000-0001-0000-0001', 'partial'],
+    ]);
+  });
+
+  it('keeps ü apart from ue (#122)', async () => {
+    expect(await matchTypeFor('Anna Mueller', { givenNames: 'Anna', familyNames: 'Müller' })).toBe(
+      'none',
+    );
+  });
+
   it('counts folded tokens toward a partial match', async () => {
     expect(
       await matchTypeFor('José María Baselga', { givenNames: 'Jose', familyNames: 'Baselga' }),
@@ -962,6 +1017,10 @@ describe('orcidResolveResearcher — accent-insensitive institution overlap (#35
     ['Universite de Montreal', 'Université de Montréal'],
     ['Universität Zürich', 'Universitat Zurich'],
     ['Montréal', 'Université de Montréal'],
+    // #122: letters NFKD leaves whole fold as ORCID folds them.
+    ['Lodz', 'Łódź'],
+    ['Lodz University of Technology', 'Łódź University of Technology'],
+    ['Københavns Universitet', 'Kobenhavns Universitet'],
   ])('reports overlap for "%s" against "%s"', async (affiliation, institution) => {
     expect(await overlapFor(affiliation, institution)).toBe(true);
   });
@@ -1362,6 +1421,9 @@ describe('orcidResolveResearcher — a value ORCID cannot search (#110)', () => 
     { name: '-, -', affiliation: 'UC Berkeley' },
     // The name is named even when the affiliation is unsearchable too.
     { name: '*', affiliation: '-' },
+    // The check reads the composed form the clause sends (#117): ↔ is indexed as an emoji, but
+    // composed with U+0338 it is ↮, which ORCID drops.
+    { name: '\u2194\u0338' },
   ])('fails on the name of %j and asks for a valid one', async (input) => {
     const error = await rejection(input);
 
@@ -1371,10 +1433,14 @@ describe('orcidResolveResearcher — a value ORCID cannot search (#110)', () => 
     expect(error.data.recovery.hint).not.toMatch(/omit/i);
   });
 
-  it.each([{}, { doi: '10.1126/science.1225829' }])(
-    'fails on an unsearchable affiliation beside %j and says to omit it',
-    async (anchor) => {
-      const error = await rejection({ name: 'Jennifer Doudna', affiliation: ' - ', ...anchor });
+  it.each([
+    [' - ', {}],
+    [' - ', { doi: '10.1126/science.1225829' }],
+    ['\u2194\u0338', {}],
+  ])(
+    'fails on the unsearchable affiliation %j beside %j and says to omit it',
+    async (affiliation, anchor) => {
+      const error = await rejection({ name: 'Jennifer Doudna', affiliation, ...anchor });
 
       expect(error.data.field).toBe('affiliation');
       expect(error.message).toMatch(/^affiliation /);

@@ -7,6 +7,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
+import { CSV_SEARCH_COLUMNS } from '@/services/orcid/csv-search.js';
 
 // Mock the ORCID service module so tests don't make real HTTP calls.
 const mockExpandedSearch = vi.fn();
@@ -34,6 +35,13 @@ function csvMapFor(results: readonly { orcidId: string; institutionNames: string
   );
 }
 
+/**
+ * The clause a given or family name compiles to: its own field, or the full name on a record
+ * whose other name field does not hold it (#117). `value` is written as escaped.
+ */
+const nameClause = (field: 'given-names' | 'family-name', value: string): string =>
+  `(${field}:"${value}" OR (given-and-family-names:"${value}" -${field === 'given-names' ? 'family-name' : 'given-names'}:"${value}"))`;
+
 /** Text of every content block the contract runner rendered. */
 function contentText(result: { content: readonly { type: string }[] }): string {
   return result.content
@@ -49,7 +57,7 @@ describe('orcidSearchResearchers', () => {
   it.each([
     ['J.-L.', 'given-names:J* AND given-names:L*'],
     ['J.‑L.', 'given-names:J* AND given-names:L*'],
-    ['Jean-Laurent', String.raw`given-names:"Jean\-Laurent"`],
+    ['Jean-Laurent', nameClause('given-names', String.raw`Jean\-Laurent`)],
   ])('searches for given name %j (#100)', async (givenName, givenClause) => {
     const hits = [
       {
@@ -61,7 +69,7 @@ describe('orcidSearchResearchers', () => {
         institutionNames: [],
       },
     ];
-    const query = `${givenClause} AND family-name:"Picard"`;
+    const query = `${givenClause} AND ${nameClause('family-name', 'Picard')}`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
       q === query ? { numFound: 1, results: hits } : { numFound: 0, results: [] },
     );
@@ -123,7 +131,9 @@ describe('orcidSearchResearchers', () => {
     expect(enrichment.numFound).toBe(2);
     expect(result.rows).toBe(2);
     expect(result.start).toBe(0);
-    expect(enrichment.effectiveQuery).toBe('family-name:"Doudna"');
+    expect(enrichment.effectiveQuery).toBe(
+      '(family-name:"Doudna" OR (given-and-family-names:"Doudna" -given-names:"Doudna"))',
+    );
     expect(result.results).toHaveLength(2);
     const researcher = result.results[0]!;
     expect(researcher.orcidId).toBe('0000-0001-9522-8779');
@@ -187,6 +197,202 @@ describe('orcidSearchResearchers', () => {
     expect(enrichment.notice).toBeDefined();
     expect(enrichment.notice).toContain('No results found');
     expect(mockCsvSearch).not.toHaveBeenCalled();
+  });
+
+  describe('empty-result advice for affiliation, keyword, and ror_id (#117, #118)', () => {
+    const EMPTY =
+      'No results found. Try fewer constraints, verify spelling, or use the query field with Solr syntax.';
+    const ACCENTS =
+      'An unaccented affiliation or keyword finds only records that spell it without accents: type accents as the institution or researcher writes them (Université de Montréal).';
+    const ROR =
+      "ror_id matches only organizations deposited with this ROR ID, so affiliations recorded by GRID ID, Ringgold ID, or name alone are missed: to find people who worked or studied there, search affiliation with the organization's name in place of ror_id.";
+
+    it.each([
+      [{ family_name: 'Xyzzyqx' }, EMPTY],
+      [{ family_name: 'Xyzzyqx', affiliation: '  ', keyword: '' }, EMPTY],
+      [{ affiliation: 'Universite de Montreal' }, `${EMPTY} ${ACCENTS}`],
+      [{ keyword: "Alzheimer's disease", family_name: 'Xyzzyqx' }, `${EMPTY} ${ACCENTS}`],
+      [{ ror_id: '04h9pn542', family_name: 'Steinegger' }, `${EMPTY} ${ROR}`],
+      [{ ror_id: 'https://ror.org/04h9pn542', affiliation: 'Seoul' }, `${EMPTY} ${ACCENTS} ${ROR}`],
+      [{ ror_id: '04h9pn542', keyword: 'proteins' }, `${EMPTY} ${ACCENTS} ${ROR}`],
+    ])('a search for %o that matches nothing says: %s', async (input, notice) => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+
+      const result = await runToolContract(orcidSearchResearchers, input);
+
+      expect(result.isError).toBeFalsy();
+      expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
+      expect(contentText(result)).toContain(notice);
+    });
+
+    it('adds neither sentence to a page with results', async () => {
+      const hit = {
+        orcidId: '0000-0001-8781-9753',
+        givenNames: 'Martin',
+        familyNames: 'Steinegger',
+        otherNames: [],
+        emails: [],
+        institutionNames: ['Seoul National University'],
+      };
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [hit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
+
+      const result = await runToolContract(orcidSearchResearchers, {
+        ror_id: '04h9pn542',
+        affiliation: 'Seoul National University',
+        keyword: 'proteins',
+      });
+
+      expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+      expect(contentText(result)).not.toContain('unaccented');
+      expect(contentText(result)).not.toContain('GRID ID');
+    });
+  });
+
+  describe('spelling variants that would exceed ORCID request size (#117)', () => {
+    /** The longest search URL the server sends with variants (ORCID refused 7,742 characters). */
+    const LIMIT = 7_600;
+    /** The csv-search URL a first page of 20 sends for `q`: the longer of the call's two requests. */
+    const csvUrlLength = (q: string) =>
+      `https://pub.orcid.org/v3.0/csv-search/?${new URLSearchParams({ q, rows: '20', start: '0', fl: CSV_SEARCH_COLUMNS.join(',') })}`
+        .length;
+    const affiliationOf = (length: number) => `King's ${'a'.repeat(length)}`;
+    const spelled = (value: string) =>
+      `affiliation-org-name:("${value}" OR "${value.replace("'", '’')}")`;
+    const typed = (value: string) => `affiliation-org-name:"${value}"`;
+    /** The longest affiliation whose two spellings still fit. */
+    let fits = 0;
+    while (csvUrlLength(spelled(affiliationOf(fits + 1))) <= LIMIT) fits++;
+    const hit = {
+      orcidId: '0000-0002-1825-0097',
+      givenNames: 'Josiah',
+      familyNames: 'Carberry',
+      otherNames: [],
+      emails: [],
+      institutionNames: [],
+    };
+
+    it('searches every spelling of an affiliation whose request still fits', async () => {
+      const value = affiliationOf(fits);
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [hit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
+
+      const result = await runToolContract(orcidSearchResearchers, { affiliation: value });
+
+      expect(csvUrlLength(spelled(value))).toBeLessThanOrEqual(LIMIT);
+      expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(spelled(value));
+      expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+    });
+
+    it.each([
+      [{}, 'affiliation matched'],
+      [{ family_name: 'Carberry' }, 'family_name and affiliation matched'],
+      // Initials and a value with nothing to fold or swap compile the same either way.
+      [{ given_name: 'J.', keyword: 'CRISPR' }, 'affiliation matched'],
+      [
+        { given_name: 'Josiah', family_name: 'Carberry', keyword: "Alzheimer's disease" },
+        'given_name, family_name, affiliation, and keyword matched',
+      ],
+    ])(
+      'searches one character more only as typed, beside %o, and says so',
+      async (beside, fields) => {
+        const value = affiliationOf(fits + 1);
+        mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [hit] });
+        mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
+
+        const result = await runToolContract(orcidSearchResearchers, {
+          affiliation: value,
+          ...beside,
+        });
+
+        const q = mockExpandedSearch.mock.calls[0]![0].q as string;
+        expect(q).toContain(typed(value));
+        expect(q).not.toContain('’');
+        expect(q).not.toContain('given-and-family-names');
+        const notice = `${fields} only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.`;
+        expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
+        expect(contentText(result)).toContain(notice);
+      },
+    );
+
+    it('sends a value too long even as typed in that one spelling, and fails with query_failed', async () => {
+      const value = affiliationOf(LIMIT);
+      mockExpandedSearch.mockRejectedValueOnce(
+        new McpError(JsonRpcErrorCode.InvalidParams, 'ORCID returned 400'),
+      );
+
+      const result = await runToolContract(orcidSearchResearchers, { affiliation: value });
+
+      expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(typed(value));
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: { data: { reason: 'query_failed' } },
+      });
+    });
+
+    describe('a DOI whose punctuation spellings would not fit (#121)', () => {
+      const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
+      /** A DOI of `count` `<` characters, the punctuation ORCID stores in the most spellings. */
+      const doiOf = (count: number) => `10.1000/${'<'.repeat(count)}`;
+      /** The clause with every stored spelling of the slash and of each `<`. */
+      const spelledDoi = (count: number) =>
+        String.raw`doi-self:/${DOI_PREFIX}10\.1000(\/|\%2[fF])${String.raw`(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)`.repeat(count)}/`;
+      /** The typed clause: every character as itself. */
+      const typedDoi = (count: number) =>
+        String.raw`doi-self:/${DOI_PREFIX}10\.1000\/${String.raw`\<`.repeat(count)}/`;
+      /** The most `<` characters whose spelled clause still fits. */
+      let fitsDoi = 0;
+      while (csvUrlLength(spelledDoi(fitsDoi + 1)) <= LIMIT) fitsDoi++;
+      const DOI_ONLY =
+        'doi matched only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.';
+
+      /** ORCID refuses a request longer than it accepts; anything shorter finds `hit`. */
+      function serveUpToLimit() {
+        mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
+          if (csvUrlLength(q) > LIMIT) {
+            throw new McpError(JsonRpcErrorCode.InvalidParams, 'ORCID returned HTTP 400.');
+          }
+          return { numFound: 1, results: [hit] };
+        });
+        mockCsvSearch.mockResolvedValue(csvMapFor([hit]));
+      }
+
+      it('searches every spelling of a DOI whose request still fits', async () => {
+        serveUpToLimit();
+
+        const result = await runToolContract(orcidSearchResearchers, { doi: doiOf(fitsDoi) });
+
+        expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(spelledDoi(fitsDoi));
+        expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+      });
+
+      it.each([
+        [fitsDoi + 1, {}, DOI_ONLY],
+        // 158 characters: ORCID answers this DOI's typed clause.
+        [150, {}, DOI_ONLY],
+        [
+          150,
+          { affiliation: "King's College" },
+          'affiliation matched only as typed, without accent or apostrophe variants, and doi only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.',
+        ],
+      ])(
+        'searches a DOI of %i < characters, beside %o, with the typed clause, and says so',
+        async (count, beside, notice) => {
+          serveUpToLimit();
+
+          const result = await runToolContract(orcidSearchResearchers, {
+            doi: doiOf(count),
+            ...beside,
+          });
+
+          expect(result.isError).toBeFalsy();
+          const q = mockExpandedSearch.mock.calls[0]![0].q as string;
+          expect(q).toContain(typedDoi(count));
+          expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
+          expect(contentText(result)).toContain(notice);
+        },
+      );
+    });
   });
 
   it('adds notice enrichment when pagination overshoots numFound', async () => {

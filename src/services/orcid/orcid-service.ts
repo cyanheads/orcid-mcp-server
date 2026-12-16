@@ -4,7 +4,7 @@
  * @module services/orcid/orcid-service
  */
 
-import type { Context, z } from '@cyanheads/mcp-ts-core';
+import { type Context, z } from '@cyanheads/mcp-ts-core';
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
 import {
   JsonRpcErrorCode,
@@ -18,8 +18,7 @@ import {
   requestContextService,
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
-import { getServerConfig } from '@/config/server-config.js';
-import { CSV_SEARCH_COLUMNS, CsvSearchParseError, parseCsvSearch } from './csv-search.js';
+import { CsvSearchParseError, parseCsvSearch } from './csv-search.js';
 import type { NormalizedPerson, NormalizedRecord } from './normalizers.js';
 import {
   normalizeActivities,
@@ -36,6 +35,7 @@ import {
   normalizeWorks,
 } from './normalizers.js';
 import { isValidOrcidId, normalizeOrcidId } from './orcid-id.js';
+import { apiBaseUrl, type SearchParams, searchUrl } from './search-url.js';
 import type {
   Affiliation,
   BulkWorkResult,
@@ -49,6 +49,7 @@ import type {
   Work,
 } from './types.js';
 import { upstreamSchemas } from './upstream-schemas.js';
+import { withheldRecordError } from './withheld-record.js';
 
 /**
  * Marker in ORCID's error body when its Solr backend rejected the query. ORCID relays a
@@ -56,6 +57,19 @@ import { upstreamSchemas } from './upstream-schemas.js';
  * alone cannot tell a bad query from an outage.
  */
 const SOLR_QUERY_REJECTION = 'RemoteSolrException';
+
+/**
+ * The one field read from a 409 body. Its `developer-message` echoes ORCID's internal validation
+ * text, and its `user-message` and `more-info` carry links, so none of them is read.
+ */
+const ConflictBodySchema = z.object({ 'error-code': z.number().int() });
+
+/**
+ * Longest a 409 body's read may take. ORCID sends the body with the headers (measured on live
+ * 409s: under 0.1 ms after them, on round trips of 80–110 ms), so the bound only ends a body
+ * that has stalled; the call deadline still bounds it from outside.
+ */
+const CONFLICT_BODY_WAIT_MS = 2_000;
 
 /**
  * Wall-clock budget for every ORCID request one tool call makes, covering each attempt,
@@ -70,9 +84,6 @@ const CALL_DEADLINE_MS = 25_000;
 /** Default per-request ceiling for the secondary `/csv-search/` enrichment call (#95). */
 const CSV_SEARCH_MAX_WAIT_MS = 10_000;
 
-/** `fl` query parameter sent to `/csv-search/`, derived from the parser's column contract. */
-const CSV_SEARCH_FIELDS = CSV_SEARCH_COLUMNS.join(',');
-
 /** Re-exported from the shared ORCID iD parser/validator (`./orcid-id.js`). */
 export { normalizeOrcidId };
 
@@ -86,13 +97,6 @@ export type AffiliationType =
   | 'qualifications'
   | 'services'
   | 'all';
-
-/** Search parameters for expanded-search endpoint. */
-export type SearchParams = {
-  q: string;
-  rows?: number;
-  start?: number;
-};
 
 /**
  * A record-section result and the iD ORCID served it under: the requested iD, or the primary
@@ -116,7 +120,7 @@ export class OrcidService {
   private readonly callDeadlines = new WeakMap<Context, number>();
 
   constructor(config: AppConfig, _storage: StorageService) {
-    this.baseUrl = getServerConfig().orcidApiBaseUrl.replace(/\/$/, '');
+    this.baseUrl = apiBaseUrl();
     this.version = config.mcpServerVersion;
   }
 
@@ -163,24 +167,98 @@ export class OrcidService {
    * A 500 classifies as transient `ServiceUnavailable`, which `withRetry` retries. A 500
    * whose body names a Solr query rejection is reclassified `InvalidParams`: the same query
    * fails on every attempt, so retrying it only delays the caller's recovery hint.
+   *
+   * A 409 whose body's `error-code` says ORCID withholds the record becomes the
+   * {@link withheldRecordError} for that code, so no text from ORCID's body reaches the client.
+   * Any other 409 keeps the generic `Conflict`.
    */
   private async upstreamError(
     response: Response,
     endpoint: string,
     ctx: Context,
+    signal: AbortSignal,
   ): Promise<McpError> {
+    const { status } = response;
+    const errorCode = status === 409 ? await this.conflictErrorCode(response, signal) : undefined;
+    const withheld = errorCode === undefined ? undefined : withheldRecordError(errorCode);
     const queryRejected =
-      response.status === 500 &&
-      (await response.text().catch(() => '')).includes(SOLR_QUERY_REJECTION);
+      status === 500 &&
+      ((await this.errorBodyText(response, signal)) ?? '').includes(SOLR_QUERY_REJECTION);
+    ctx.log.warning('ORCID request failed.', {
+      endpoint,
+      status,
+      ...(errorCode !== undefined && { errorCode }),
+    });
+    if (withheld) return withheld;
     // captureBody: false — ORCID's Solr error body echoes its internal Solr host
     // and Java exception classes; keep that upstream diagnostic text off the wire.
-    const error = await httpErrorFromResponse(response, {
+    return await httpErrorFromResponse(response, {
       service: 'ORCID',
       captureBody: false,
       ...(queryRejected && { codeOverride: () => JsonRpcErrorCode.InvalidParams }),
     });
-    ctx.log.warning('ORCID request failed.', { endpoint, status: response.status });
-    return error;
+  }
+
+  /**
+   * The `error-code` of a 409 body; undefined when the body is empty, is not JSON, carries no
+   * integer code, breaks off mid-read, or is still arriving {@link CONFLICT_BODY_WAIT_MS} after
+   * the read began. The code only refines what the status already answered, so a body that
+   * never arrives leaves the generic `Conflict` instead of holding the call.
+   */
+  private async conflictErrorCode(
+    response: Response,
+    signal: AbortSignal,
+  ): Promise<number | undefined> {
+    const text = await this.errorBodyText(response, signal, CONFLICT_BODY_WAIT_MS);
+    if (text === undefined) return;
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return;
+    }
+    const parsed = ConflictBodySchema.safeParse(body);
+    return parsed.success ? parsed.data['error-code'] : undefined;
+  }
+
+  /**
+   * The text of an error response's body; undefined when the body breaks off mid-read or,
+   * given `waitMs`, has not finished that long after the read began, in which case the read is
+   * cancelled. An abort of `signal` — the caller's or the call deadline's — rethrows, so
+   * `withRetry` reports it as the cancellation or as `Timeout`.
+   */
+  private async errorBodyText(
+    response: Response,
+    signal: AbortSignal,
+    waitMs?: number,
+  ): Promise<string | undefined> {
+    signal.throwIfAborted();
+    if (!response.body) return '';
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const { promise: stopped, resolve: stop } = Promise.withResolvers<'aborted' | 'expired'>();
+    const onAbort = () => stop('aborted');
+    signal.addEventListener('abort', onAbort, { once: true });
+    const timer = waitMs === undefined ? undefined : setTimeout(() => stop('expired'), waitMs);
+    try {
+      let text = '';
+      for (;;) {
+        const next = await Promise.race([reader.read(), stopped]);
+        if (next === 'aborted') throw signal.reason;
+        if (next === 'expired') {
+          await reader.cancel();
+          return;
+        }
+        if (next.done) return text + decoder.decode();
+        text += decoder.decode(next.value, { stream: true });
+      }
+    } catch (error) {
+      if (signal.aborted) throw error;
+      return;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**
@@ -248,7 +326,7 @@ export class OrcidService {
         };
         const response = await fetch(url, { headers, signal }).catch(unreachable);
         if (!response.ok) {
-          throw await this.upstreamError(response, endpoint, ctx);
+          throw await this.upstreamError(response, endpoint, ctx, signal);
         }
         const text = await response.text().catch(unreachable);
         this.assertNotHtml(text, endpoint, ctx, options.expectedFormat);
@@ -362,10 +440,7 @@ export class OrcidService {
    * Returns inline name and institution data in one call.
    */
   async expandedSearch(params: SearchParams, ctx: Context): Promise<ExpandedSearchResponse> {
-    const qs = new URLSearchParams({ q: params.q });
-    if (params.rows != null) qs.set('rows', String(params.rows));
-    if (params.start != null) qs.set('start', String(params.start));
-    const url = `${this.baseUrl}/expanded-search/?${qs}`;
+    const url = searchUrl(this.baseUrl, 'expanded-search', params);
     ctx.log.debug('ORCID expanded-search', { q: params.q, rows: params.rows, start: params.start });
     const { data: raw } = await this.fetchJson<RawExpandedSearchResponse>(
       url,
@@ -386,11 +461,7 @@ export class OrcidService {
     ctx: Context,
     options?: { maxWaitMs?: number },
   ): Promise<Map<string, CsvInstitutionSplit>> {
-    const qs = new URLSearchParams({ q: params.q });
-    if (params.rows != null) qs.set('rows', String(params.rows));
-    if (params.start != null) qs.set('start', String(params.start));
-    qs.set('fl', CSV_SEARCH_FIELDS);
-    const url = `${this.baseUrl}/csv-search/?${qs}`;
+    const url = searchUrl(this.baseUrl, 'csv-search', params);
     ctx.log.debug('ORCID csv-search', { q: params.q, rows: params.rows, start: params.start });
     const text = await this.fetchWithRetry(url, 'csv-search', ctx, {
       accept: 'text/csv',

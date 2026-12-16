@@ -189,6 +189,69 @@ describe('normalizePerson', () => {
   });
 });
 
+describe('normalizePerson — the deactivation placeholder (#125)', () => {
+  /** `/person` of 0000-0003-4809-810X, reactivated with ORCID's placeholder name in place. */
+  const placeholder: RawPerson = {
+    name: {
+      'given-names': { value: 'Given Names Deactivated' },
+      'family-name': { value: 'Family Name Deactivated' },
+      'credit-name': { value: 'R. Quiroz' },
+    },
+    'other-names': { 'other-name': [{ content: 'Rodrigo Quiroz' }] },
+    keywords: { keyword: [{ content: 'Oceanography' }] },
+    addresses: { address: [{ country: { value: 'CL' } }] },
+  };
+
+  it('omits both name fields, marks the name a placeholder, and keeps every other field', () => {
+    expect(normalizePerson(placeholder)).toStrictEqual({
+      namePlaceholder: true,
+      creditName: 'R. Quiroz',
+      otherNames: ['Rodrigo Quiroz'],
+      keywords: ['Oceanography'],
+      researcherUrls: [],
+      externalIdentifiers: [],
+      emails: [],
+      countries: ['CL'],
+    });
+  });
+
+  it('reads the pair through surrounding whitespace', () => {
+    const person = normalizePerson({
+      name: {
+        'given-names': { value: ' Given Names Deactivated' },
+        'family-name': { value: 'Family Name Deactivated ' },
+      },
+    });
+    expect(person.namePlaceholder).toBe(true);
+    expect(person).not.toHaveProperty('givenNames');
+    expect(person).not.toHaveProperty('familyName');
+  });
+
+  it('marks the person section of /record the same way', () => {
+    expect(normalizeRecord({ person: placeholder }).person).toStrictEqual(
+      normalizePerson(placeholder),
+    );
+  });
+
+  it.each([
+    ['only the given names are the placeholder', 'Given Names Deactivated', 'Quiroz'],
+    ['only the family name is the placeholder', 'Rodrigo', 'Family Name Deactivated'],
+    [
+      'the word sits inside a longer name',
+      'Given Names Deactivated Rodrigo',
+      'Family Name Deactivated',
+    ],
+    ['the pair differs in letter case', 'given names deactivated', 'family name deactivated'],
+  ])('keeps the name as published when %s', (_label, given, family) => {
+    const person = normalizePerson({
+      name: { 'given-names': { value: given }, 'family-name': { value: family } },
+    });
+    expect(person.givenNames).toBe(given);
+    expect(person.familyName).toBe(family);
+    expect(person).not.toHaveProperty('namePlaceholder');
+  });
+});
+
 // ---------------------------------------------------------------------------
 // normalizeRecord
 // ---------------------------------------------------------------------------
@@ -702,6 +765,118 @@ describe('normalizeWorks group identifiers', () => {
       '10.9000/group-only',
     ]);
     expect(withoutDois.normalizedDois).toEqual([]);
+  });
+
+  describe('escaped DOI punctuation (#121)', () => {
+    const SICI = '10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U';
+    const SICI_ESCAPED = '10.1002/(SICI)1097-4644(20000201)76:2&lt;194::AID-JCB4&gt;3.0.CO;2-U';
+    const SICI_PERCENT = '10.1002/(SICI)1097-4644(20000201)76:2%3C194::AID-JCB4%3E3.0.CO;2-U';
+    /** ORCID's normalized value: references decoded, percent escapes kept, lowercased. */
+    const orcidNormalized = (value: string) =>
+      value.replaceAll('&lt;', '<').replaceAll('&gt;', '>').toLowerCase();
+
+    it('returns each DOI decoded and every URL and other identifier as deposited', () => {
+      const urlOf = 'https://doi.org/10.1002/(SICI)1097-4644(20000201)76:2&lt;194';
+      const raw: RawWorksResponse = {
+        group: [
+          {
+            'work-summary': [
+              {
+                'external-ids': {
+                  'external-id': [
+                    rawId('doi', SICI_ESCAPED, {
+                      normalized: orcidNormalized(SICI_ESCAPED),
+                      url: urlOf,
+                    }),
+                    rawId('source-work-id', 'a&lt;b%3Cc'),
+                    {
+                      'external-id-type': 'doi',
+                      'external-id-value': 'https://doi.org/10.1177%2F002248718303400302',
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const [work] = normalizeWorks(raw, ORCID_ID);
+      assert(work);
+      expect(work.externalIds).toEqual([
+        { type: 'doi', value: SICI, url: urlOf, relationship: 'self' },
+        { type: 'source-work-id', value: 'a&lt;b%3Cc', relationship: 'self' },
+        { type: 'doi', value: 'https://doi.org/10.1177/002248718303400302' },
+      ]);
+    });
+
+    it('lists a DOI once when the group holds it in several escapings', () => {
+      const raw: RawWorksResponse = {
+        group: [
+          {
+            'external-ids': {
+              'external-id': [
+                rawId('doi', SICI_ESCAPED, { normalized: orcidNormalized(SICI_ESCAPED) }),
+                rawId('doi', SICI_PERCENT, { normalized: orcidNormalized(SICI_PERCENT) }),
+                rawId('doi', SICI.toUpperCase(), { normalized: SICI.toLowerCase() }),
+                rawId('pmid', '10681575'),
+              ],
+            },
+            'work-summary': [
+              {
+                'external-ids': {
+                  'external-id': [
+                    rawId('doi', SICI_ESCAPED, { normalized: orcidNormalized(SICI_ESCAPED) }),
+                    rawId('doi', SICI_PERCENT, { normalized: orcidNormalized(SICI_PERCENT) }),
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const [work] = normalizeWorks(raw, ORCID_ID);
+      assert(work);
+      expect(work.externalIds).toEqual([
+        { type: 'doi', value: SICI, relationship: 'self' },
+        { type: 'pmid', value: '10681575', relationship: 'self' },
+      ]);
+      expect(work.normalizedDois).toEqual([SICI.toLowerCase()]);
+    });
+
+    it('keys a DOI by its decoded deposit as well as by ORCID’s normalized value', () => {
+      const raw: RawWorksResponse = {
+        group: [
+          {
+            'work-summary': [
+              {
+                'external-ids': {
+                  'external-id': [
+                    rawId('doi', SICI_PERCENT, { normalized: orcidNormalized(SICI_PERCENT) }),
+                    // ORCID sends no normalized value for a percent-encoded prefix slash.
+                    {
+                      'external-id-type': 'doi',
+                      'external-id-value': '10.1177%2F002248718303400302',
+                    },
+                    // ORCID's normalized value ends at the ampersand.
+                    rawId('doi', '10.1207/s15327051hci2001&amp;2_7', {
+                      normalized: '10.1207/s15327051hci2001',
+                    }),
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const [work] = normalizeWorks(raw, ORCID_ID);
+      assert(work);
+      expect(work.normalizedDois).toEqual([
+        SICI.toLowerCase(),
+        '10.1177/002248718303400302',
+        '10.1207/s15327051hci2001',
+        '10.1207/s15327051hci2001&2_7',
+      ]);
+    });
   });
 });
 
@@ -1927,6 +2102,54 @@ describe('normalizeExpandedSearch', () => {
     expect(r.otherNames).toEqual([]);
     expect(r.emails).toEqual([]);
     expect(r.institutionNames).toEqual([]);
+  });
+});
+
+describe('normalizeExpandedSearch — the deactivation placeholder (#125)', () => {
+  it('omits both name fields of a placeholder row and marks it, leaving the other rows unmarked', () => {
+    const result = normalizeExpandedSearch({
+      'num-found': 2,
+      'expanded-result': [
+        // As ORCID's expanded search returned 0000-0003-4809-810X on 2026-12-16.
+        {
+          'orcid-id': '0000-0003-4809-810X',
+          'given-names': 'Given Names Deactivated',
+          'family-names': 'Family Name Deactivated',
+          'credit-name': 'R. Quiroz',
+          'other-name': ['Rodrigo Quiroz'],
+          email: [],
+          'institution-name': ['Universidad Viña del Mar'],
+        },
+        { 'orcid-id': '0000-0002-1825-0097', 'given-names': 'Josiah', 'family-names': 'Carberry' },
+      ],
+    });
+
+    expect(result.numFound).toBe(2);
+    expect(result.results[0]).toStrictEqual({
+      orcidId: '0000-0003-4809-810X',
+      namePlaceholder: true,
+      creditName: 'R. Quiroz',
+      otherNames: ['Rodrigo Quiroz'],
+      emails: [],
+      institutionNames: ['Universidad Viña del Mar'],
+    });
+    expect(result.results[1]).not.toHaveProperty('namePlaceholder');
+    expect(result.results[1]?.familyNames).toBe('Carberry');
+  });
+
+  it.each([
+    ['only the given names are the placeholder', 'Given Names Deactivated', 'Quiroz'],
+    ['only the family name is the placeholder', 'Rodrigo', 'Family Name Deactivated'],
+    ['the word sits inside a longer name', 'Rodrigo Deactivated', 'Family Name Deactivated'],
+  ])('keeps the name as published when %s', (_label, given, family) => {
+    const [row] = normalizeExpandedSearch({
+      'expanded-result': [
+        { 'orcid-id': '0000-0003-4809-810X', 'given-names': given, 'family-names': family },
+      ],
+    }).results;
+    expect(row?.givenNames).toBe(given);
+    expect(row?.familyNames).toBe(family);
+    expect(row).not.toHaveProperty('namePlaceholder');
   });
 });
 

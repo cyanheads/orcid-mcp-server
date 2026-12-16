@@ -76,6 +76,8 @@ export type RawAffiliationSummary = {
     | null;
   url?: undefined | { value?: undefined | string } | null;
   source?: undefined | RawSource | null;
+  /** Epoch milliseconds of the entry's last change on ORCID. */
+  'last-modified-date'?: undefined | { value?: undefined | number } | null;
 };
 
 /**
@@ -628,6 +630,8 @@ export type Affiliation = {
   startDate?: NormalizedDate;
   endDate?: NormalizedDate;
   url?: string;
+  /** When the entry last changed on ORCID, ISO 8601 UTC. */
+  lastModifiedDate?: string;
   externalIds: ExternalIdentifier[];
   sources: Source[];
 };
@@ -651,9 +655,9 @@ export type Work = {
   url?: string;
   externalIds: ExternalIdentifier[];
   /**
-   * Internal-only normalized bare lowercase DOI keys for every `type === 'doi'` entry in the
-   * work group's identifier union (preferring ORCID's `external-id-normalized.value`, falling
-   * back to local DOI normalization). Stripped before returning tool or resource outputs.
+   * Internal-only bare lowercase DOI keys, escaped punctuation decoded, for every `type === 'doi'`
+   * entry in the work group's identifier union: from ORCID's `external-id-normalized.value` and
+   * from the deposited value. Stripped before returning tool or resource outputs.
    */
   normalizedDois?: string[];
   /** Every distinct source in the work group, the representative summary's first. */
@@ -749,6 +753,11 @@ export type ExpandedSearchResult = {
   orcidId: string;
   givenNames?: string;
   familyNames?: string;
+  /**
+   * Set when both names were ORCID's deactivation placeholder; neither is then present. Read by
+   * the page notice, never returned as a field of its own.
+   */
+  namePlaceholder?: true;
   creditName?: string;
   otherNames: string[];
   emails: string[];

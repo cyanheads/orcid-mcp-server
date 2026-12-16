@@ -408,15 +408,17 @@ describe('orcid_search_researchers input contract', () => {
   };
 
   /**
-   * Field → the clause its non-blank value compiles to. A given name of only initials (the
-   * generator emits single letters) compiles to `given-names:J*` terms instead of a phrase
-   * (#53), and a DOI to a regex term (#84); a raw query's `given-names:Jo*` matches neither form.
+   * Field → the clause its non-blank value compiles to. A given or family name opens a group
+   * that also searches the full name, excluding the other name field (#117); a given name of
+   * only initials (the generator emits single letters) compiles to `given-names:J*` terms
+   * instead (#53). An affiliation or keyword may be a group of its spellings (#117), and a DOI
+   * compiles to a regex term (#84). A raw query's `given-names:Jo*` matches none of these forms.
    */
   const CLAUSE: Record<keyof typeof fields, RegExp | undefined> = {
-    given_name: /given-names:(?:"|\p{L}\p{M}*\*)/u,
-    family_name: /family-name:"/,
-    affiliation: /affiliation-org-name:"/,
-    keyword: /keyword:"/,
+    given_name: /\(given-names:"|(?:^| )given-names:\p{L}\p{M}*\*/u,
+    family_name: /\(family-name:"/,
+    affiliation: /affiliation-org-name:[("]/,
+    keyword: /keyword:[("]/,
     ror_id: /ror-org-id:"/,
     doi: /doi-self:\//,
     pmid: /pmid-self:"/,

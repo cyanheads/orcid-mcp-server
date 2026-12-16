@@ -23,6 +23,7 @@ import type {
   ResearchResource,
   ResearchResourceItem,
 } from '@/services/orcid/types.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 const ExternalIdSchema = z
   .object({
@@ -198,6 +199,7 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
       recovery:
         'Verify the ORCID iD is correct and try orcid_search_researchers to find valid iDs.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(input, ctx) {

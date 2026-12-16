@@ -14,6 +14,7 @@ import {
   normalizeOrcidId,
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
+import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 export const researcherProfileResource = resource('orcid://researcher/{orcid_id}/profile', {
   name: 'orcid-researcher-profile',
@@ -73,6 +74,7 @@ export const researcherProfileResource = resource('orcid://researcher/{orcid_id}
       when: 'ORCID has no record for the iD, or its person section has no public name.',
       recovery: 'Verify the ORCID iD or use orcid_search_researchers to find a public record.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(params, ctx) {
@@ -112,7 +114,9 @@ export const researcherProfileResource = resource('orcid://researcher/{orcid_id}
     if (!person.givenNames && !person.familyName && !person.creditName) {
       throw ctx.fail(
         'profile_not_found',
-        `No public profile found for ORCID iD ${bareId}. The record may not exist or may be fully private.`,
+        person.namePlaceholder
+          ? `No public name for ORCID iD ${orcidId}: the record was deactivated, and ORCID replaced its name with a placeholder.`
+          : `No public profile found for ORCID iD ${bareId}. The record may not exist or may be fully private.`,
       );
     }
 

@@ -1,8 +1,9 @@
 /**
- * @fileoverview orcidResolveResearcher name forms (#53): the exact phrase stays the first
- * query, a "Family, Given" name is reordered before any clause is built, and byline initials
- * and other-names aliases are reached through later stages that run only when every earlier
- * stage found nothing. Also pins how an initial counts toward nameMatchType.
+ * @fileoverview orcidResolveResearcher name forms (#53, #116): the exact phrase stays the first
+ * query, a "Family, Given" name is reordered before any clause is built, and the relaxed name
+ * (byline initials, extra or dropped words, two words reversed), other-names aliases, and a
+ * long name's first and last words are reached through later stages that run only when every
+ * earlier stage found nothing. Also pins how an initial counts toward nameMatchType.
  * @module tests/tools/resolve-researcher-name-forms.tool.test
  */
 
@@ -21,7 +22,7 @@ type Response = { numFound: number; results: ExpandedSearchResult[] };
 const NONE: Response = { numFound: 0, results: [] };
 
 /** The `doi-self` regex clause for the DOI 10.1/x, in any letter case (#84). */
-const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1\/[xX]/`;
+const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1(\/|\%2[fF])[xX]/`;
 const found = (...results: ExpandedSearchResult[]): Response => ({
   numFound: results.length,
   results,
@@ -187,9 +188,9 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     expect(text).not.toContain('**Name Match:** exact');
   });
 
-  it('"Jennifer A. Doudna" drops the initial into the phrase slop', async () => {
+  it('"Jennifer A. Doudna" drops the initial and sends the phrase with slop 2 (#116)', async () => {
     const byline =
-      '(given-and-family-names:"Jennifer Doudna"~1^4 OR (credit-name:"Jennifer Doudna"~1 -given-and-family-names:"Jennifer Doudna"~1))';
+      '(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))';
     route({
       '(given-and-family-names:"Jennifer A. Doudna"^4 OR (credit-name:"Jennifer A. Doudna" -given-and-family-names:"Jennifer A. Doudna"))':
         NONE,
@@ -211,7 +212,7 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     ]);
     expect(structured.queryUsed).toBe(byline);
     expect(contentText(result)).toContain(
-      '**Query Used:** `(given-and-family-names:"Jennifer Doudna"~1^4 OR (credit-name:"Jennifer Doudna"~1 -given-and-family-names:"Jennifer Doudna"~1))`',
+      '**Query Used:** `(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))`',
     );
   });
 
@@ -227,10 +228,8 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     ['Doudna J.', '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))'],
     [
       'Mary A. Ann Smith',
-      '(given-and-family-names:"Mary Ann Smith"~1^4 OR (credit-name:"Mary Ann Smith"~1 -given-and-family-names:"Mary Ann Smith"~1))',
+      '(given-and-family-names:"Mary Ann Smith"~2^4 OR (credit-name:"Mary Ann Smith"~2 -given-and-family-names:"Mary Ann Smith"~2))',
     ],
-    // A decomposed accented initial is sent in its composed form.
-    ['É. Durand', '(given-and-family-names:("Durand" AND É*) OR credit-name:("Durand" AND É*))'],
   ])('"%s" compiles the byline stage %s', async (name, byline) => {
     route({
       [`(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`]:
@@ -245,6 +244,22 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
       `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`,
       byline,
     ]);
+  });
+
+  // A decomposed accented initial is sent in its composed form, and the credit name is also
+  // searched without the accent (#117).
+  it.each([
+    ['É. Durand', '(given-and-family-names:("Durand" AND É*) OR credit-name:("Durand" AND É*))'],
+  ])('"%s" compiles the composed phrase, then the byline stage %s', async (name, byline) => {
+    const phrase =
+      '(given-and-family-names:"É. Durand"^4 OR (credit-name:("É. Durand" OR "E. Durand") -given-and-family-names:"É. Durand"))';
+    expect(name).not.toBe(name.normalize('NFC'));
+    route({ [phrase]: NONE, [byline]: found(jenniferDoudna) });
+
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    await orcidResolveResearcher.handler(orcidResolveResearcher.input.parse({ name }), ctx);
+
+    expect(queriesSent()).toEqual([phrase, byline]);
   });
 
   it('runs the byline with the affiliation before dropping the affiliation', async () => {
@@ -281,17 +296,16 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     expect(enrichment.queryUsed).toBe(bylineWithAffiliation);
   });
 
-  it('builds no byline when every word is an initial or none is', async () => {
+  it('builds no relaxed stage for an initials-only or one-word name (#116)', async () => {
     route({
       '(given-and-family-names:"J. D."^4 OR (credit-name:"J. D." -given-and-family-names:"J. D."))':
         NONE,
       'other-names:"J. D."': NONE,
-      '(given-and-family-names:"Jennifer Doudna Smith"^4 OR (credit-name:"Jennifer Doudna Smith" -given-and-family-names:"Jennifer Doudna Smith"))':
-        NONE,
-      'other-names:"Jennifer Doudna Smith"': NONE,
+      '(given-and-family-names:"Suharto" OR credit-name:"Suharto")': NONE,
+      'other-names:"Suharto"': NONE,
     });
 
-    for (const name of ['J. D.', 'Jennifer Doudna Smith']) {
+    for (const name of ['J. D.', 'Suharto']) {
       const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
       await orcidResolveResearcher.handler(orcidResolveResearcher.input.parse({ name }), ctx);
     }
@@ -299,17 +313,36 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     expect(queriesSent()).toEqual([
       '(given-and-family-names:"J. D."^4 OR (credit-name:"J. D." -given-and-family-names:"J. D."))',
       'other-names:"J. D."',
-      '(given-and-family-names:"Jennifer Doudna Smith"^4 OR (credit-name:"Jennifer Doudna Smith" -given-and-family-names:"Jennifer Doudna Smith"))',
-      'other-names:"Jennifer Doudna Smith"',
+      '(given-and-family-names:"Suharto" OR credit-name:"Suharto")',
+      'other-names:"Suharto"',
     ]);
   });
 
+  it('relaxes a name without initials, then tries its first and last words after other names (#116)', async () => {
+    const stages = [
+      '(given-and-family-names:"Jennifer Doudna Smith"^4 OR (credit-name:"Jennifer Doudna Smith" -given-and-family-names:"Jennifer Doudna Smith"))',
+      '(given-and-family-names:"Jennifer Doudna Smith"~2^4 OR (credit-name:"Jennifer Doudna Smith"~2 -given-and-family-names:"Jennifer Doudna Smith"~2))',
+      'other-names:"Jennifer Doudna Smith"',
+      '(given-and-family-names:"Jennifer Smith"~2^4 OR (credit-name:"Jennifer Smith"~2 -given-and-family-names:"Jennifer Smith"~2))',
+    ];
+    route(Object.fromEntries(stages.map((q) => [q, NONE])));
+
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    await orcidResolveResearcher.handler(
+      orcidResolveResearcher.input.parse({ name: 'Jennifer Doudna Smith' }),
+      ctx,
+    );
+
+    expect(queriesSent()).toEqual(stages);
+  });
+
   it('treats a one-character CJK given name as a word, not an initial', async () => {
-    route({
-      '(given-and-family-names:"山中 伸"^4 OR (credit-name:"山中 伸" -given-and-family-names:"山中 伸"))':
-        NONE,
-      'other-names:"山中 伸"': NONE,
-    });
+    const stages = [
+      '(given-and-family-names:"山中 伸"^4 OR (credit-name:"山中 伸" -given-and-family-names:"山中 伸"))',
+      '(given-and-family-names:"山中 伸"~2^4 OR (credit-name:"山中 伸"~2 -given-and-family-names:"山中 伸"~2))',
+      'other-names:"山中 伸"',
+    ];
+    route(Object.fromEntries(stages.map((q) => [q, NONE])));
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     await orcidResolveResearcher.handler(
@@ -317,10 +350,8 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
       ctx,
     );
 
-    expect(queriesSent()).toEqual([
-      '(given-and-family-names:"山中 伸"^4 OR (credit-name:"山中 伸" -given-and-family-names:"山中 伸"))',
-      'other-names:"山中 伸"',
-    ]);
+    // Two words, so a relaxed phrase and no byline prefix term.
+    expect(queriesSent()).toEqual(stages);
   });
 
   it.each([
@@ -329,7 +360,7 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     ['Doudna, J. *', '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))'],
     [
       'Jennifer A. – Doudna',
-      '(given-and-family-names:"Jennifer Doudna"~1^4 OR (credit-name:"Jennifer Doudna"~1 -given-and-family-names:"Jennifer Doudna"~1))',
+      '(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))',
     ],
     // ORCID searches a symbol such as ★, so it stays in the byline.
     ['J. ★', '(given-and-family-names:("★" AND J*) OR credit-name:("★" AND J*))'],
@@ -349,6 +380,8 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     ['-, J.', String.raw`"J. \-"`],
     ['J.,', '"J.,"'],
     [', J.', '", J."'],
+    // The composed ↮ is not a word ORCID searches (#117).
+    ['J. \u2194\u0338', '"J. \u21AE"'],
   ])('reads %j as a lone initial: no byline stage searches a bare J* (#110)', async (name, e) => {
     mockExpandedSearch.mockResolvedValue(NONE);
 
@@ -453,6 +486,8 @@ describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
     route({
       '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))':
         NONE,
+      '(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))':
+        NONE,
       'other-names:"Jennifer Doudna"': NONE,
     });
 
@@ -484,9 +519,12 @@ describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
 describe('orcidResolveResearcher — other-names aliases (#53)', () => {
   it('"Josiah Stinkney Carberry" resolves through the other-names stage', async () => {
     const alias = 'other-names:"Josiah Stinkney Carberry"';
+    const relaxed =
+      '(given-and-family-names:"Josiah Stinkney Carberry"~2^4 OR (credit-name:"Josiah Stinkney Carberry"~2 -given-and-family-names:"Josiah Stinkney Carberry"~2))';
     route({
       '(given-and-family-names:"Josiah Stinkney Carberry"^4 OR (credit-name:"Josiah Stinkney Carberry" -given-and-family-names:"Josiah Stinkney Carberry"))':
         NONE,
+      [relaxed]: NONE,
       [alias]: found(carberry),
     });
 
@@ -502,6 +540,7 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
 
     expect(queriesSent()).toEqual([
       '(given-and-family-names:"Josiah Stinkney Carberry"^4 OR (credit-name:"Josiah Stinkney Carberry" -given-and-family-names:"Josiah Stinkney Carberry"))',
+      relaxed,
       alias,
     ]);
     // Given and family names overlap two input words, so the tier is partial, not other-name;
@@ -523,11 +562,15 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
   it('keeps every anchor on the other-names stage but no affiliation', async () => {
     const anchors = `${DOI_CLAUSE} AND pmid-self:"123"`;
     const affiliation = 'affiliation-org-name:"Wesleyan University"';
+    const phrase =
+      '(given-and-family-names:"Josiah Stinkney Carberry"^4 OR (credit-name:"Josiah Stinkney Carberry" -given-and-family-names:"Josiah Stinkney Carberry"))';
+    const relaxed =
+      '(given-and-family-names:"Josiah Stinkney Carberry"~2^4 OR (credit-name:"Josiah Stinkney Carberry"~2 -given-and-family-names:"Josiah Stinkney Carberry"~2))';
     route({
-      [`(given-and-family-names:"Josiah Stinkney Carberry"^4 OR (credit-name:"Josiah Stinkney Carberry" -given-and-family-names:"Josiah Stinkney Carberry")) AND ${anchors} AND ${affiliation}`]:
-        NONE,
-      [`(given-and-family-names:"Josiah Stinkney Carberry"^4 OR (credit-name:"Josiah Stinkney Carberry" -given-and-family-names:"Josiah Stinkney Carberry")) AND ${anchors}`]:
-        NONE,
+      [`${phrase} AND ${anchors} AND ${affiliation}`]: NONE,
+      [`${relaxed} AND ${anchors} AND ${affiliation}`]: NONE,
+      [`${phrase} AND ${anchors}`]: NONE,
+      [`${relaxed} AND ${anchors}`]: NONE,
       [`other-names:"Josiah Stinkney Carberry" AND ${anchors}`]: found(carberry),
     });
 
@@ -542,17 +585,19 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
       ctx,
     );
 
-    expect(queriesSent()).toHaveLength(3);
-    expect(queriesSent()[2]).toBe(`other-names:"Josiah Stinkney Carberry" AND ${anchors}`);
+    expect(queriesSent()).toHaveLength(5);
+    expect(queriesSent()[4]).toBe(`other-names:"Josiah Stinkney Carberry" AND ${anchors}`);
     expect(result.candidates[0]!.anchorType).toBe('doi');
   });
 
-  it('escapes the name inside the other-names phrase', async () => {
-    route({
-      '(given-and-family-names:"Jean \\"Bob\\" Smith"^4 OR (credit-name:"Jean \\"Bob\\" Smith" -given-and-family-names:"Jean \\"Bob\\" Smith"))':
-        NONE,
-      'other-names:"Jean \\"Bob\\" Smith"': NONE,
-    });
+  it('escapes the name inside the other-names phrase and every relaxed phrase', async () => {
+    const stages = [
+      '(given-and-family-names:"Jean \\"Bob\\" Smith"^4 OR (credit-name:"Jean \\"Bob\\" Smith" -given-and-family-names:"Jean \\"Bob\\" Smith"))',
+      '(given-and-family-names:"Jean \\"Bob\\" Smith"~2^4 OR (credit-name:"Jean \\"Bob\\" Smith"~2 -given-and-family-names:"Jean \\"Bob\\" Smith"~2))',
+      'other-names:"Jean \\"Bob\\" Smith"',
+      '(given-and-family-names:"Jean Smith"~2^4 OR (credit-name:"Jean Smith"~2 -given-and-family-names:"Jean Smith"~2))',
+    ];
+    route(Object.fromEntries(stages.map((q) => [q, NONE])));
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     await orcidResolveResearcher.handler(
@@ -560,10 +605,7 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
       ctx,
     );
 
-    expect(queriesSent()).toEqual([
-      '(given-and-family-names:"Jean \\"Bob\\" Smith"^4 OR (credit-name:"Jean \\"Bob\\" Smith" -given-and-family-names:"Jean \\"Bob\\" Smith"))',
-      'other-names:"Jean \\"Bob\\" Smith"',
-    ]);
+    expect(queriesSent()).toEqual(stages);
   });
 });
 
@@ -644,12 +686,14 @@ describe('orcidResolveResearcher — the full stage chain (#53, #88)', () => {
     });
   });
 
-  it('reports the other-names stage as the last query when nothing matches anywhere', async () => {
-    route({
-      '(given-and-family-names:"Extremely Rare Name"^4 OR (credit-name:"Extremely Rare Name" -given-and-family-names:"Extremely Rare Name"))':
-        NONE,
-      'other-names:"Extremely Rare Name"': NONE,
-    });
+  it('reports the first-and-last stage as the last query when nothing matches anywhere', async () => {
+    const stages = [
+      '(given-and-family-names:"Extremely Rare Name"^4 OR (credit-name:"Extremely Rare Name" -given-and-family-names:"Extremely Rare Name"))',
+      '(given-and-family-names:"Extremely Rare Name"~2^4 OR (credit-name:"Extremely Rare Name"~2 -given-and-family-names:"Extremely Rare Name"~2))',
+      'other-names:"Extremely Rare Name"',
+      '(given-and-family-names:"Extremely Name"~2^4 OR (credit-name:"Extremely Name"~2 -given-and-family-names:"Extremely Name"~2))',
+    ];
+    route(Object.fromEntries(stages.map((q) => [q, NONE])));
 
     const result = await runToolContract(orcidResolveResearcher, { name: 'Extremely Rare Name' });
     const structured = result.structuredContent as {
@@ -661,19 +705,58 @@ describe('orcidResolveResearcher — the full stage chain (#53, #88)', () => {
       notice?: string;
     };
 
-    expect(queriesSent()).toEqual([
-      '(given-and-family-names:"Extremely Rare Name"^4 OR (credit-name:"Extremely Rare Name" -given-and-family-names:"Extremely Rare Name"))',
-      'other-names:"Extremely Rare Name"',
-    ]);
+    expect(queriesSent()).toEqual(stages);
     expect(structured.candidates).toEqual([]);
     expect(structured).toMatchObject({
-      queryUsed: 'other-names:"Extremely Rare Name"',
-      relaxedQuery: 'other-names:"Extremely Rare Name"',
+      queryUsed: stages[3],
+      relaxedQuery: stages[3],
       totalFound: 0,
       primaryTotalFound: 0,
     });
     expect(structured.notice).toContain('Extremely Rare Name');
     expect(contentText(result)).toContain('No candidates found.');
+  });
+
+  it('searches credit names, other names, and the affiliation in every spelling, in every stage (#117)', async () => {
+    const affiliation = `affiliation-org-name:("King's College London" OR "King’s College London")`;
+    const phrase =
+      '(given-and-family-names:"S. Ørsted"^4 OR (credit-name:("S. Ørsted" OR "S. Orsted") -given-and-family-names:"S. Ørsted"))';
+    const byline =
+      '(given-and-family-names:("Ørsted" AND S*) OR credit-name:(("Ørsted" OR "Orsted") AND S*))';
+    const stages = [
+      `${phrase} AND ${affiliation}`,
+      `${byline} AND ${affiliation}`,
+      phrase,
+      byline,
+      'other-names:("S. Ørsted" OR "S. Orsted")',
+    ];
+    route(Object.fromEntries(stages.map((q) => [q, NONE])));
+
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    await orcidResolveResearcher.handler(
+      orcidResolveResearcher.input.parse({
+        name: 'S. Ørsted',
+        affiliation: "King's College London",
+      }),
+      ctx,
+    );
+
+    expect(queriesSent()).toEqual(stages);
+  });
+
+  it.each([
+    ['Ørsted', '(given-and-family-names:"Ørsted" OR credit-name:("Ørsted" OR "Orsted"))'],
+    [
+      'Søren A. Brunak',
+      '(given-and-family-names:"Søren Brunak"~2^4 OR (credit-name:("Søren Brunak"~2 OR "Soren Brunak"~2) -given-and-family-names:"Søren Brunak"~2))',
+    ],
+  ])('spells the credit name of %j, its slop on every phrase (#117)', async (name, clause) => {
+    mockExpandedSearch.mockResolvedValue(NONE);
+
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    await orcidResolveResearcher.handler(orcidResolveResearcher.input.parse({ name }), ctx);
+
+    expect(queriesSent()).toContain(clause);
   });
 });
 
@@ -797,7 +880,7 @@ describe('orcidResolveResearcher — an initial in nameMatchType (#53)', () => {
     route({
       [`(given-and-family-names:"Alice M. Steinegger"^4 OR (credit-name:"Alice M. Steinegger" -given-and-family-names:"Alice M. Steinegger")) AND ${DOI_CLAUSE}`]:
         NONE,
-      [`(given-and-family-names:"Alice Steinegger"~1^4 OR (credit-name:"Alice Steinegger"~1 -given-and-family-names:"Alice Steinegger"~1)) AND ${DOI_CLAUSE}`]:
+      [`(given-and-family-names:"Alice Steinegger"~2^4 OR (credit-name:"Alice Steinegger"~2 -given-and-family-names:"Alice Steinegger"~2)) AND ${DOI_CLAUSE}`]:
         NONE,
       [`other-names:"Alice M. Steinegger" AND ${DOI_CLAUSE}`]: NONE,
       [DOI_CLAUSE]: found(steinegger),
@@ -821,4 +904,224 @@ describe('orcidResolveResearcher — an initial in nameMatchType (#53)', () => {
     ]);
     expect(contentText(result)).toContain('**Name Match:** none');
   });
+});
+
+describe('orcidResolveResearcher — extra, dropped, and reordered words (#116)', () => {
+  /** The exact-phrase clause of a name of two or more words, written as escaped. */
+  const phraseOf = (name: string) =>
+    `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`;
+  /** The same clause with slop, as the relaxed and first-and-last stages send it. */
+  const relaxedOf = (name: string, slop = 2) =>
+    `(given-and-family-names:"${name}"~${slop}^4 OR (credit-name:"${name}"~${slop} -given-and-family-names:"${name}"~${slop}))`;
+
+  const relman = researcher('0000-0001-8331-1354', 'David A.', 'Relman', {
+    institutionNames: ['Stanford University'],
+  });
+  const shih = researcher('0000-0002-9802-4937', 'David J. H.', 'Shih', {
+    institutionNames: ['Broad Institute'],
+  });
+  const steinegger = researcher('0000-0001-8781-9753', 'Martin', 'Steinegger');
+  const doudnaA = researcher('0000-0001-9161-999X', 'Jennifer A.', 'Doudna');
+
+  it.each([
+    ['David Relman', 'Stanford University', relman],
+    ['David Shih', 'Broad Institute', shih],
+  ])(
+    '%j at %j: the relaxed name at the institution runs before the exact name anywhere',
+    async (name, institution, record) => {
+      const affiliation = `affiliation-org-name:"${institution}"`;
+      route({
+        [`${phraseOf(name)} AND ${affiliation}`]: NONE,
+        [`${relaxedOf(name)} AND ${affiliation}`]: found(record),
+      });
+
+      const result = await runToolContract(orcidResolveResearcher, {
+        name,
+        affiliation: institution,
+      });
+
+      expect(queriesSent()).toEqual([
+        `${phraseOf(name)} AND ${affiliation}`,
+        `${relaxedOf(name)} AND ${affiliation}`,
+      ]);
+      expect(result.structuredContent).toMatchObject({
+        queryUsed: `${relaxedOf(name)} AND ${affiliation}`,
+        candidates: [
+          { orcidId: record.orcidId, nameMatchType: 'partial', institutionOverlap: true },
+        ],
+      });
+      expect(contentText(result)).toContain('**Name Match:** partial');
+    },
+  );
+
+  it('"Steinegger Martin" finds Martin Steinegger with the two words reversed', async () => {
+    route({
+      [phraseOf('Steinegger Martin')]: NONE,
+      [relaxedOf('Steinegger Martin')]: found(steinegger),
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, { name: 'Steinegger Martin' });
+
+    expect(queriesSent()).toEqual([phraseOf('Steinegger Martin'), relaxedOf('Steinegger Martin')]);
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ orcidId: '0000-0001-8781-9753', nameMatchType: 'partial' }],
+    });
+  });
+
+  it('answers "David Relman" with a DOI at the relaxed stage, without the anchor-only notice', async () => {
+    route({
+      [`${phraseOf('David Relman')} AND ${DOI_CLAUSE}`]: NONE,
+      [`${relaxedOf('David Relman')} AND ${DOI_CLAUSE}`]: found(relman),
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'David Relman',
+      doi: '10.1/x',
+    });
+
+    expect(queriesSent()).toHaveLength(2);
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ orcidId: '0000-0001-8331-1354', nameMatchType: 'partial', anchorType: 'doi' }],
+    });
+    expect(result.structuredContent).not.toHaveProperty('notice');
+  });
+
+  it('"Jennifer Anne Doudna" at an institution reaches its first and last words only after every other name stage', async () => {
+    const affiliation = 'affiliation-org-name:"University of California, Berkeley"';
+    const stages = [
+      `${phraseOf('Jennifer Anne Doudna')} AND ${affiliation}`,
+      `${relaxedOf('Jennifer Anne Doudna')} AND ${affiliation}`,
+      phraseOf('Jennifer Anne Doudna'),
+      relaxedOf('Jennifer Anne Doudna'),
+      'other-names:"Jennifer Anne Doudna"',
+      relaxedOf('Jennifer Doudna'),
+    ];
+    route({
+      ...Object.fromEntries(stages.slice(0, -1).map((q) => [q, NONE])),
+      [relaxedOf('Jennifer Doudna')]: found(doudnaA),
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Anne Doudna',
+      affiliation: 'University of California, Berkeley',
+    });
+
+    expect(queriesSent()).toEqual(stages);
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: relaxedOf('Jennifer Doudna'),
+      relaxedQuery: relaxedOf('Jennifer Doudna'),
+      candidates: [{ orcidId: '0000-0001-9161-999X', nameMatchType: 'partial' }],
+    });
+  });
+
+  it.each([
+    ['Josiah Stinkney Carberry', carberry],
+    [
+      'Maria Muzquiz Garcia',
+      researcher('0000-0002-8657-6101', 'María', 'Múzquiz García', {
+        otherNames: ['Maria Muzquiz Garcia'],
+      }),
+    ],
+  ])(
+    '%j still resolves through other names, before its first and last words run',
+    async (name, record) => {
+      route({
+        [phraseOf(name)]: NONE,
+        [relaxedOf(name)]: NONE,
+        [`other-names:"${name}"`]: found(record),
+      });
+
+      const result = await runToolContract(orcidResolveResearcher, { name });
+
+      expect(queriesSent()).toEqual([phraseOf(name), relaxedOf(name), `other-names:"${name}"`]);
+      expect(result.structuredContent).toMatchObject({
+        queryUsed: `other-names:"${name}"`,
+        candidates: [{ orcidId: record.orcidId }],
+      });
+    },
+  );
+
+  it.each([
+    ['David Relman', relaxedOf('David Relman')],
+    ['Jennifer A. Doudna', relaxedOf('Jennifer Doudna')],
+    ['Jennifer A. B. C. Doudna', relaxedOf('Jennifer Doudna', 3)],
+    ['J. Doudna', '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))'],
+    // Reordering reaches only two words: three tokens in the other order need more slop.
+    ['Kim Min-Jun', relaxedOf(String.raw`Kim Min\-Jun`)],
+    ['山中 伸', relaxedOf('山中 伸')],
+  ])('"%s" sends the relaxed clause %s second', async (name, relaxed) => {
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      q === relaxed ? found(jenniferDoudna) : NONE,
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, { name });
+
+    expect(queriesSent()).toHaveLength(2);
+    expect(queriesSent()[1]).toBe(relaxed);
+    expect(result.structuredContent).toMatchObject({ queryUsed: relaxed });
+  });
+
+  it('sends at most 10 searches: six name stages, the name with each anchor, and each anchor alone', async () => {
+    const anchors = `${DOI_CLAUSE} AND pmid-self:"123"`;
+    const affiliation = 'affiliation-org-name:"MIT"';
+    const nameUnion = `(${phraseOf('Jennifer Anne Doudna')} OR ${relaxedOf('Jennifer Anne Doudna')} OR other-names:"Jennifer Anne Doudna" OR ${relaxedOf('Jennifer Doudna')})`;
+    const stages = [
+      `${phraseOf('Jennifer Anne Doudna')} AND ${anchors} AND ${affiliation}`,
+      `${relaxedOf('Jennifer Anne Doudna')} AND ${anchors} AND ${affiliation}`,
+      `${phraseOf('Jennifer Anne Doudna')} AND ${anchors}`,
+      `${relaxedOf('Jennifer Anne Doudna')} AND ${anchors}`,
+      `other-names:"Jennifer Anne Doudna" AND ${anchors}`,
+      `${relaxedOf('Jennifer Doudna')} AND ${anchors}`,
+      `${nameUnion} AND ${DOI_CLAUSE}`,
+      `${nameUnion} AND pmid-self:"123"`,
+      DOI_CLAUSE,
+      'pmid-self:"123"',
+    ];
+    route(Object.fromEntries(stages.map((q) => [q, NONE])));
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Anne Doudna',
+      affiliation: 'MIT',
+      doi: '10.1/x',
+      pmid: '123',
+    });
+
+    expect(queriesSent()).toEqual(stages);
+    expect(result.structuredContent).toMatchObject({
+      candidates: [],
+      relaxedQuery: 'pmid-self:"123"',
+    });
+  });
+
+  it.each([
+    [[jenniferDoudna, doudnaA], 'and 2 of them match the name by nameMatchType.'],
+    [[johnDoudna, carberry, doudnaA], 'and 1 of them matches the name by nameMatchType.'],
+  ])(
+    'counts the anchor-only candidates that match the name, and no longer says no record matched it',
+    async (records, count) => {
+      const placeholder: ExpandedSearchResult = {
+        orcidId: '0000-0002-0000-0060',
+        otherNames: [],
+        emails: [],
+        institutionNames: [],
+        namePlaceholder: true,
+      };
+      route({
+        [`${phraseOf('Jennifer Doudna')} AND ${DOI_CLAUSE}`]: NONE,
+        [`${relaxedOf('Jennifer Doudna')} AND ${DOI_CLAUSE}`]: NONE,
+        [`other-names:"Jennifer Doudna" AND ${DOI_CLAUSE}`]: NONE,
+        [DOI_CLAUSE]: found(...records, placeholder),
+      });
+
+      const result = await runToolContract(orcidResolveResearcher, {
+        name: 'Jennifer Doudna',
+        doi: '10.1/x',
+        rows: 20,
+      });
+
+      const notice = `No name search matched "Jennifer Doudna" with DOI 10.1/x; these candidates were found by the DOI alone, ${count} ORCID's search index lists ORCID iD 0000-0002-0000-0060 under the placeholder name ORCID writes on deactivation, so no name is given for it here; orcid_get_profile shows the record's current state.`;
+      expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
+      expect(contentText(result)).toContain('No name search matched');
+    },
+  );
 });

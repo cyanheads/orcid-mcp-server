@@ -195,6 +195,43 @@ describe('selfAsserted', () => {
   });
 });
 
+describe('a source name that is ORCID’s deactivation placeholder', () => {
+  const PLACEHOLDER = 'Given Names Deactivated Family Name Deactivated';
+  const sourcesOf = (source: RawSource) => {
+    const raw: RawWorksResponse = { group: [{ 'work-summary': [{ source }] }] };
+    return normalizeWorks(raw, RESEARCHER)[0]?.sources;
+  };
+
+  it('leaves out a placeholder source name, keeping selfAsserted (live on 0000-0003-4809-810X)', () => {
+    expect(sourcesOf({ ...RESEARCHER_ENTERED, 'source-name': { value: PLACEHOLDER } })).toEqual([
+      { selfAsserted: true },
+    ]);
+    expect(
+      sourcesOf({ ...RESEARCHER_ENTERED, 'source-name': { value: `  ${PLACEHOLDER} ` } }),
+    ).toEqual([{ selfAsserted: true }]);
+  });
+
+  it('leaves out a placeholder assertion-origin name the same way', () => {
+    const onBehalf: RawSource = {
+      ...CROSSREF,
+      'assertion-origin-orcid': orcidPath(RESEARCHER),
+      'assertion-origin-name': { value: PLACEHOLDER },
+    };
+    expect(sourcesOf(onBehalf)).toEqual([{ name: 'Crossref', selfAsserted: true }]);
+  });
+
+  it.each([
+    'Given Names Deactivated',
+    'Family Name Deactivated',
+    'Given Names Deactivated Family Name Deactivated Jr',
+    'given names deactivated family name deactivated',
+  ])('keeps %j as published', (value) => {
+    expect(sourcesOf({ ...RESEARCHER_ENTERED, 'source-name': { value } })).toEqual([
+      { name: value, selfAsserted: true },
+    ]);
+  });
+});
+
 describe('sources on the other activity normalizers', () => {
   it('normalizeActivities: an employment asserted by the university system', () => {
     // Put-code 30902661 on 0000-0003-3632-5512.

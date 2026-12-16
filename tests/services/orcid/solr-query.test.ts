@@ -24,9 +24,11 @@ import {
   normalizeDoi,
   normalizeIssn,
   normalizeRorId,
+  phraseSpellings,
   ROR_ID_PATTERN,
   splitNameWords,
   stripIdentifierPrefix,
+  toNfc,
 } from '@/services/orcid/solr-query.js';
 import { expectLinearCpu } from '../../helpers/cpu-growth.js';
 
@@ -80,6 +82,141 @@ describe('escapeSolrValue', () => {
 
   it('returns an empty string unchanged', () => {
     expect(escapeSolrValue('')).toBe('');
+  });
+
+  it('sends a decomposed letter in its composed form (#117)', () => {
+    expect(escapeSolrValue('Joa\u0303o Magueijo')).toBe('João Magueijo');
+    expect(escapeSolrValue('Joa\u0303o Magueijo')).toBe(escapeSolrValue('João Magueijo'));
+  });
+});
+
+describe('toNfc (#117)', () => {
+  it.each([
+    ['Joa\u0303o', 'João'],
+    ['Jose\u0301', 'José'],
+    ['Ива\u0306н', 'Ив\u04D1н'],
+    ['João', 'João'],
+    ['King’s', 'King’s'],
+    ['Ω', 'Ω'],
+  ])('composes %j to %j', (input, expected) => {
+    expect(toNfc(input)).toBe(expected);
+  });
+
+  it('keeps every mark of a run of 30 or fewer', () => {
+    const run = `a${'\u0301'.repeat(30)}`;
+    expect(toNfc(run)).toBe(run.normalize('NFC'));
+  });
+
+  it('separates each further 30 marks of a longer run with U+034F, as Stream-Safe Text Format does', () => {
+    expect(toNfc(`a${'\u0301'.repeat(31)}`)).toBe(`á${'\u0301'.repeat(29)}\u034F\u0301`);
+    expect(toNfc(`a${'\u0301'.repeat(61)}`)).toBe(
+      `á${'\u0301'.repeat(29)}\u034F${'\u0301'.repeat(30)}\u034F\u0301`,
+    );
+  });
+
+  // The searchable check runs on the value as sent, so ORCID never drops a clause it reports.
+  it('leaves isSearchableValue unchanged for every precomposed and decomposed letter but one', () => {
+    const changed: string[] = [];
+    for (let cp = 0; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const char = String.fromCodePoint(cp);
+      for (const form of new Set([char, char.normalize('NFD')])) {
+        if (isSearchableValue(form) !== isSearchableValue(toNfc(form))) changed.push(form);
+      }
+    }
+    // ↔ is indexed as an emoji; ORCID drops the ↮ it composes to with U+0338.
+    expect(changed).toEqual(['\u2194\u0338']);
+  });
+});
+
+describe('phraseSpellings (#117)', () => {
+  it.each([
+    ['Kings College London', '"Kings College London"'],
+    ['CRISPR', '"CRISPR"'],
+    ['Московский университет', '"Московский университет"'],
+    ['山中 伸弥', '"山中 伸弥"'],
+  ])('leaves %j, with nothing to fold and no apostrophe, as one phrase', (value, expected) => {
+    expect(phraseSpellings(value)).toBe(expected);
+  });
+
+  it.each([
+    ["King's College London", `("King's College London" OR "King’s College London")`],
+    ['King’s College London', `("King’s College London" OR "King's College London")`],
+    ["Alzheimer's disease", `("Alzheimer's disease" OR "Alzheimer’s disease")`],
+  ])('ORs both apostrophes of %j, as typed first', (value, expected) => {
+    expect(phraseSpellings(value)).toBe(expected);
+  });
+
+  it.each([
+    ['Université de Montréal', '("Université de Montréal" OR "Universite de Montreal")'],
+    ['Łódź', '("Łódź" OR "Lodz")'],
+    ['Søren', '("Søren" OR "Soren")'],
+    ['Straße', '("Straße" OR "Strasse")'],
+  ])('ORs %j with its folded spelling, as typed first', (value, expected) => {
+    expect(phraseSpellings(value)).toBe(expected);
+  });
+
+  it('ORs four spellings for an accented value with an apostrophe', () => {
+    expect(phraseSpellings('Université d’Évry')).toBe(
+      `("Université d’Évry" OR "Université d'Évry" OR "Universite d’Evry" OR "Universite d'Evry")`,
+    );
+  });
+
+  it('keeps a value mixing both apostrophes as typed, beside each single-apostrophe spelling', () => {
+    expect(phraseSpellings("King’s College's")).toBe(
+      `("King’s College's" OR "King's College's" OR "King’s College’s")`,
+    );
+  });
+
+  it('composes a decomposed value before spelling it', () => {
+    expect(phraseSpellings('Joa\u0303o')).toBe('("João" OR "Joao")');
+  });
+
+  it('applies the suffix to every phrase', () => {
+    expect(phraseSpellings("O'Brien", '~1')).toBe(`("O'Brien"~1 OR "O’Brien"~1)`);
+    expect(phraseSpellings('Jose Garcia', '^4')).toBe('"Jose Garcia"^4');
+  });
+
+  it('escapes every spelling', () => {
+    expect(phraseSpellings('Ö"Brien (Bonn)')).toBe(
+      '("Ö\\"Brien \\(Bonn\\)" OR "O\\"Brien \\(Bonn\\)")',
+    );
+  });
+
+  it.each([
+    ['Université d’Évry', '', '"Université d’Évry"'],
+    ["King's College London", '', `"King's College London"`],
+    ["O'Brien", '~1', `"O'Brien"~1`],
+    ['Joa\u0303o', '^4', '"João"^4'],
+    ['Ö"Brien (Bonn)', '', '"Ö\\"Brien \\(Bonn\\)"'],
+    ['CRISPR', '', '"CRISPR"'],
+  ])('sends %j with suffix %j only as typed when asked: %s', (value, suffix, expected) => {
+    expect(phraseSpellings(value, suffix, 'typed')).toBe(expected);
+  });
+
+  describe('cost stays linear in input length', () => {
+    const shapes: [string, (n: number) => string][] = [
+      ['one long line ending in a break', (n) => `${'§1 x'.repeat(n / 4)}\ny`],
+      ['breaks throughout', (n) => '  \r\n'.repeat(n / 4)],
+      ['mark run 1', (n) => `e${'\u0301\u0308'.repeat(n / 2)}`],
+      ['mark run 2', (n) => `e${'\u0301\u0323'.repeat(n / 2)}`],
+      ['mark run 3', (n) => `ø${'\u0323\u0301\u0334'.repeat(n / 3)}`],
+      ['decomposed letters', (n) => 'e\u0301'.repeat(n / 2)],
+      ['accents and apostrophes', (n) => "é'’ø".repeat(n / 4)],
+      ['reserved characters', (n) => '\\"()'.repeat(n / 4)],
+    ];
+
+    it.each(shapes)('toNfc grows linearly on %s', { timeout: 0 }, (_, build) => {
+      expectLinearCpu(toNfc, build, { microsPerChar: 1 });
+    });
+
+    it.each(shapes)('escapeSolrValue grows linearly on %s', { timeout: 0 }, (_, build) => {
+      expectLinearCpu(escapeSolrValue, build, { microsPerChar: 1 });
+    });
+
+    it.each(shapes)('phraseSpellings grows linearly on %s', { timeout: 0 }, (_, build) => {
+      expectLinearCpu(phraseSpellings, build, { microsPerChar: 2 });
+    });
   });
 });
 
@@ -156,6 +293,68 @@ describe('stripIdentifierPrefix', () => {
     expect(stripIdentifierPrefix(kind, value)).toBe('');
   });
 
+  describe('escaped DOI punctuation (#121)', () => {
+    /** The DOI of the issue's first reproduction, as registered. */
+    const SICI = '10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U';
+
+    it.each([
+      // Character references, an encoded-ampersand chain of any depth included.
+      ['10.1002/(SICI)1097-4644(20000201)76:2&lt;194::AID-JCB4&gt;3.0.CO;2-U'],
+      ['10.1002/(SICI)1097-4644(20000201)76:2&amp;lt;194::AID-JCB4&amp;gt;3.0.CO;2-U'],
+      [
+        '10.1002/(SICI)1097-4644(20000201)76:2&amp;amp;amp;lt;194::AID-JCB4&amp;amp;amp;gt;3.0.CO;2-U',
+      ],
+      ['10.1002/(SICI)1097-4644(20000201)76:2&#60;194::AID-JCB4&#62;3.0.CO;2-U'],
+      ['10.1002/(SICI)1097-4644(20000201)76:2&amp;#60;194::AID-JCB4&amp;#62;3.0.CO;2-U'],
+      // Percent escapes of DOI punctuation, in either hex case.
+      ['10.1002/(SICI)1097-4644(20000201)76:2%3C194::AID-JCB4%3E3.0.CO;2-U'],
+      ['10.1002/(SICI)1097-4644(20000201)76:2%3c194::AID-JCB4%3e3.0.CO;2-U'],
+      ['10.1002%2F%28SICI%291097-4644%2820000201%2976%3A2%3C194%3a%3AAID-JCB4%3E3.0.CO%3B2-U'],
+      // Both kinds in one value, behind a prefix the strip removes.
+      ['https://doi.org/10.1002/(SICI)1097-4644(20000201)76:2%3C194::AID-JCB4&gt;3.0.CO;2-U'],
+      ['doi:10.1002/(SICI)1097-4644(20000201)76:2&amp;lt;194::AID-JCB4%3e3.0.CO;2-U'],
+    ])('reduces %s to the registered DOI', (value) => {
+      expect(stripIdentifierPrefix('doi', value)).toBe(SICI);
+      expect(normalizeDoi(value)).toBe(SICI.toLowerCase());
+    });
+
+    it.each([
+      ['10.1002/(SICI)1097-0142(19960315)77:6<1066::AID-CNCR10>3.0.CO;2-%23', '2-#'],
+      ['10.1890/0012-9658(2002)083%5B1234:ABCD%5D2.0.CO;2', '083[1234:ABCD]2.0.CO;2'],
+      ['10.1890/0012-9658(2002)083%5b1234:ABCD%5d2.0.CO;2', '083[1234:ABCD]2.0.CO;2'],
+      ['10.1177%2F002248718303400302', '10.1177/002248718303400302'],
+      ['https://doi.org/10.1177%2f002248718303400302', '10.1177/002248718303400302'],
+      ['10.1000/a&amp;b', '10.1000/a&b'],
+      ['10.1000/a&ndash;b', '10.1000/a–b'],
+    ])('decodes %s', (value, decoded) => {
+      expect(stripIdentifierPrefix('doi', value).endsWith(decoded)).toBe(true);
+      expect(stripIdentifierPrefix('doi', value)).not.toMatch(/%(?:23|2F|5B|5D)|&amp;|&ndash;/i);
+    });
+
+    it.each([
+      '10.1000/a%20b',
+      '10.1000/100%25',
+      '10.1000/%41BC',
+      '10.1000/caf%C3%A9',
+      '10.1000/%253C',
+      '10.1000/%3G',
+      '10.1000/50%',
+      '10.1000/x%3',
+      '10.1000/a&lt',
+      '10.1000/a&notanentity;',
+    ])('keeps %s literal', (value) => {
+      expect(stripIdentifierPrefix('doi', value)).toBe(value);
+    });
+
+    it('decodes percent escapes once', () => {
+      expect(stripIdentifierPrefix('doi', '10.1000/%253C%3C')).toBe('10.1000/%253C<');
+    });
+
+    it('keeps a PMID as it is', () => {
+      expect(stripIdentifierPrefix('pmid', '%3C22745249')).toBe('%3C22745249');
+    });
+  });
+
   describe('cost stays linear in input length', () => {
     /** Best-of-three wall-clock for stripping `value`. */
     function timeFor(kind: 'doi' | 'pmid', value: string): number {
@@ -194,6 +393,9 @@ describe('stripIdentifierPrefix', () => {
 describe('doiSelfClause (#84)', () => {
   /** The prefix group: every form `stripIdentifierPrefix` strips, in any letter case, or none. */
   const PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
+
+  /** A DOI's slash: as itself or percent-encoded in either hex case (#121). */
+  const SLASH = String.raw`(\/|\%2[fF])`;
 
   /** The Lucene regex between the slashes of a `doi-self:/…/` clause. */
   function regexBody(clause: string): string {
@@ -253,7 +455,16 @@ describe('doiSelfClause (#84)', () => {
 
   it('compiles the DOI to one regex: two-case letters, escaped punctuation, optional prefix', () => {
     expect(doiSelfClause('10.1088/1361-648X/aab193')).toBe(
-      String.raw`doi-self:/${PREFIX}10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`,
+      String.raw`doi-self:/${PREFIX}10\.1088${SLASH}1361\-648[xX]${SLASH}[aA][aA][bB]193/`,
+    );
+  });
+
+  it('compiles each stored spelling of DOI punctuation into one group per character (#121)', () => {
+    expect(doiSelfClause('10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U')).toBe(
+      String.raw`doi-self:/${PREFIX}10\.1002${SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1097\-4644(\(|\%28)20000201(\)|\%29)76(\:|\%3[aA])2(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)194(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[jJ][cC][bB]4(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[uU]/`,
+    );
+    expect(doiSelfClause('10.1000/#&[x]')).toBe(
+      String.raw`doi-self:/${PREFIX}10\.1000${SLASH}(\#|\%23)\&(amp\;)*(\[|\%5[bB])[xX](\]|\%5[dD])/`,
     );
   });
 
@@ -363,12 +574,87 @@ describe('doiSelfClause (#84)', () => {
   });
 
   it('writes a backslash as a class, so the term never ends in a backslash', () => {
-    expect(doiSelfClause('10.1000/x\\')).toBe(String.raw`doi-self:/${PREFIX}10\.1000\/[xX][\\]/`);
+    expect(doiSelfClause('10.1000/x\\')).toBe(
+      String.raw`doi-self:/${PREFIX}10\.1000${SLASH}[xX][\\]/`,
+    );
   });
 
   it('escapes non-ASCII characters and leaves their case alone', () => {
-    expect(doiSelfClause('10.1000/é')).toBe(String.raw`doi-self:/${PREFIX}10\.1000\/\é/`);
+    expect(doiSelfClause('10.1000/é')).toBe(String.raw`doi-self:/${PREFIX}10\.1000${SLASH}\é/`);
     expect(matches(doiSelfClause('10.1000/é'), '10.1000/É')).toBe(false);
+  });
+
+  describe('escaped punctuation (#121)', () => {
+    const SICI = '10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U';
+
+    /** The typed clause: every character as itself, letters in both cases. */
+    const TYPED_SICI = String.raw`doi-self:/${PREFIX}10\.1002\/\([sS][iI][cC][iI]\)1097\-4644\(20000201\)76\:2\<194\:\:[aA][iI][dD]\-[jJ][cC][bB]4\>3\.0\.[cC][oO]\;2\-[uU]/`;
+
+    it('writes every character as itself when spelled only as typed', () => {
+      expect(doiSelfClause(SICI, 'typed')).toBe(TYPED_SICI);
+    });
+
+    // Each spelling ORCID's doi-self index holds a DOI's punctuation in.
+    it.each([
+      '10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U',
+      '10.1002/(SICI)1097-4644(20000201)76:2&lt;194::AID-JCB4&gt;3.0.CO;2-U',
+      '10.1002/(SICI)1097-4644(20000201)76:2&amp;lt;194::AID-JCB4&amp;gt;3.0.CO;2-U',
+      '10.1002/(SICI)1097-4644(20000201)76:2&amp;amp;amp;lt;194::AID-JCB4&amp;amp;gt;3.0.CO;2-U',
+      '10.1002/(SICI)1097-4644(20000201)76:2&#60;194::AID-JCB4&#62;3.0.CO;2-U',
+      '10.1002/(SICI)1097-4644(20000201)76:2&amp;#60;194::AID-JCB4&amp;#62;3.0.CO;2-U',
+      '10.1002/(SICI)1097-4644(20000201)76:2%3C194::AID-JCB4%3E3.0.CO;2-U',
+      '10.1002/(sici)1097-4644(20000201)76:2%3c194::aid-jcb4%3e3.0.co;2-u',
+      '10.1002/(SICI)1097-4644(20000201)76:2%3C194::AID-JCB4&gt;3.0.CO;2-U',
+      '10.1002%2F(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U',
+      'https://doi.org/10.1002%2f(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U',
+      '10.1002/%28SICI%291097-4644%2820000201%2976%3A2<194%3a%3AAID-JCB4>3.0.CO%3B2-U',
+    ])('matches the deposit %s', (deposit) => {
+      expect(matches(doiSelfClause(SICI), deposit)).toBe(true);
+    });
+
+    it.each([
+      [
+        '10.1002/(SICI)1097-0142(19960315)77:6<1066::AID-CNCR10>3.0.CO;2-#',
+        '10.1002/(sici)1097-0142(19960315)77:6<1066::aid-cncr10>3.0.co;2-%23',
+      ],
+      [
+        '10.1890/0012-9658(2002)083[1234:ABCD]2.0.CO;2',
+        '10.1890/0012-9658(2002)083%5B1234:ABCD%5D2.0.CO;2',
+      ],
+      [
+        '10.1890/0012-9658(2002)083[1234:ABCD]2.0.CO;2',
+        '10.1890/0012-9658(2002)083%5b1234:ABCD%5d2.0.CO;2',
+      ],
+      ['10.1207/s15327051hci2001&2_7', '10.1207/s15327051hci2001&amp;2_7'],
+      ['10.1207/s15327051hci2001&2_7', '10.1207/s15327051hci2001&amp;amp;2_7'],
+      ['10.1177/002248718303400302', '10.1177%2F002248718303400302'],
+    ])('the clause for %s matches the deposit %s', (doi, deposit) => {
+      expect(matches(doiSelfClause(doi), deposit)).toBe(true);
+      expect(matches(doiSelfClause(doi, 'typed'), deposit)).toBe(false);
+    });
+
+    it.each([
+      ['an escaped percent before 3C', SICI.replace('<', '%253C')],
+      ['a reference without its semicolon', SICI.replace('<', '&lt')],
+      ['the other bracket as an escape', SICI.replace('<', '%3E')],
+      ['the other bracket as a reference', SICI.replace('<', '&gt;')],
+      ['an encoded ampersand alone', SICI.replace('<', '&amp;')],
+      ['a truncated escape', SICI.replace('/', '%2')],
+      ['a bracket for a parenthesis', SICI.replace('(', '%5B')],
+      ['an extra trailing escape', `${SICI}%3C`],
+    ])('does not match %s', (_label, deposit) => {
+      expect(matches(doiSelfClause(SICI), deposit)).toBe(false);
+    });
+
+    it.each(['10.1000/a&b', '10.1000/a&&<b', '10.1000/#@&~<1-9>{2}|.+?^$[a]'])(
+      'never lets %s match a different DOI through an ampersand chain',
+      (doi) => {
+        const clause = doiSelfClause(doi);
+        expect(matches(clause, doi.replaceAll('&', '&amp;'))).toBe(true);
+        expect(matches(clause, doi.replaceAll('&', '&amp;x'))).toBe(false);
+        expect(matches(clause, doi.replaceAll('&', ''))).toBe(false);
+      },
+    );
   });
 
   describe('build cost', () => {
@@ -376,12 +662,22 @@ describe('doiSelfClause (#84)', () => {
       ['a long digit run', (n: number) => `10.1/${'1'.repeat(n)}`, 320_000],
       ['a long letter run', (n: number) => `10.1/${'aB'.repeat(n / 2)}`, 320_000],
       ['a punctuation run', (n: number) => `10.1/${'(<"*\\/'.repeat(n / 6)}`, 320_000],
+      [
+        'characters stored in several spellings',
+        (n: number) => `10.1/${'<>&#/;:()[]'.repeat(n / 11)}`,
+        320_000,
+      ],
       ['repeated prefix openers', (n: number) => `${'doi:'.repeat(n / 4)}10.1/x`, 320_000],
       ['non-ASCII text', (n: number) => `10.1/${'é𝐀漢'.repeat(n / 4)}`, 320_000],
       ['one long line ending in a break', (n: number) => `${'§1 x'.repeat(n / 4)}\ny`, 320_000],
       ['breaks throughout', (n: number) => '  \r\n'.repeat(n / 4), 320_000],
     ])('grows linearly on %s', { timeout: 0 }, (_label, build, maxSize) => {
       expectLinearCpu(doiSelfClause, build, { maxSize, microsPerChar: 1 });
+      // The form a search sends when every spelling would not fit (#121).
+      expectLinearCpu((doi) => doiSelfClause(doi, 'typed'), build, {
+        maxSize,
+        microsPerChar: 1,
+      });
     });
   });
 });
@@ -792,6 +1088,12 @@ describe('grant-number matching (#114)', () => {
 
   it('matches nothing when the value has no parts, rather than everything', () => {
     for (const value of ['', '---', '★']) expect(grantNumberMatcher(value)('1R43-01')).toBe(false);
+  });
+
+  it('compares the composed form of both sides, as the search clause does (#117)', () => {
+    expect(grantNumberMatcher('U\u0308BA-2020')('ÜBA-2020-01')).toBe(true);
+    expect(grantNumberMatcher('ÜBA-2020')('U\u0308BA-2020-01')).toBe(true);
+    expect(grantNumberMatcher('U\u0308B*')('ÜBA-2020-01')).toBe(false);
   });
 
   it.each([

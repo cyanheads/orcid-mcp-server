@@ -130,6 +130,16 @@ describe('ORCID endpoint boundaries', () => {
       },
     ],
     [
+      3,
+      {
+        services: {
+          'affiliation-group': [
+            { summaries: [{ 'service-summary': { 'last-modified-date': { value: 1.5 } } }] },
+          ],
+        },
+      },
+    ],
+    [
       5,
       {
         group: [
@@ -231,6 +241,62 @@ describe('ORCID endpoint boundaries', () => {
       methods[index]!(new OrcidService(config, createInMemoryStorage())),
     ).rejects.toMatchObject({ data: { reason: 'invalid_upstream_response', retryable: false } });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries each affiliation entry's last-modified-date as ISO 8601 UTC in all seven sections, omitting a null or absent one (#123)", async () => {
+    const sections = [
+      ['employments', 'employment-summary'],
+      ['educations', 'education-summary'],
+      ['invited-positions', 'invited-position-summary'],
+      ['distinctions', 'distinction-summary'],
+      ['memberships', 'membership-summary'],
+      ['qualifications', 'qualification-summary'],
+      ['services', 'service-summary'],
+    ] as const;
+    const payload = Object.fromEntries(
+      sections.map(([section, key], i) => [
+        section,
+        {
+          'affiliation-group': [
+            {
+              summaries: [
+                {
+                  [key]: {
+                    'role-title': `dated ${i}`,
+                    'last-modified-date': { value: 1629745273902 + i },
+                  },
+                },
+                { [key]: { 'role-title': `null ${i}`, 'last-modified-date': null } },
+                {
+                  [key]: { 'role-title': `null value ${i}`, 'last-modified-date': { value: null } },
+                },
+                { [key]: { 'role-title': `absent ${i}` } },
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json(payload)),
+    );
+    const { data } = await new OrcidService(config, createInMemoryStorage()).getAffiliations(
+      id,
+      ['all'],
+      createMockContext(),
+    );
+    expect(data.map((a) => [a.role, a.lastModifiedDate])).toEqual(
+      sections.flatMap((_, i) => [
+        [`dated ${i}`, `2021-08-23T19:01:13.90${2 + i}Z`],
+        [`null ${i}`, undefined],
+        [`null value ${i}`, undefined],
+        [`absent ${i}`, undefined],
+      ]),
+    );
+    for (const a of data.filter((a) => !a.role?.startsWith('dated'))) {
+      expect(a).not.toHaveProperty('lastModifiedDate');
+    }
   });
 
   it('reads only the history and person of a record, whatever shape its activities summary takes', async () => {

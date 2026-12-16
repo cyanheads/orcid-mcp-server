@@ -8,14 +8,17 @@
  */
 
 import type { AppConfig } from '@cyanheads/mcp-ts-core/config';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import type { StorageService } from '@cyanheads/mcp-ts-core/storage';
 import { createMockContext, type MockContextLogger } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
 import {
   checkMerge,
+  deactivatedNameNotice,
   deprecatedIdNotice,
   existenceCheckFailedNotice,
+  indexedPlaceholderNotice,
   mergeCheckFailedNotice,
 } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { OrcidService } from '@/services/orcid/orcid-service.js';
@@ -28,6 +31,41 @@ describe('deprecatedIdNotice', () => {
   it('names the deprecated iD and the primary iD that replaces it', () => {
     expect(deprecatedIdNotice('0000-0002-7759-8499', '0000-0001-8143-9338')).toBe(
       'ORCID iD 0000-0002-7759-8499 is deprecated: ORCID merged it into 0000-0001-8143-9338, and this response reports that primary record. Use 0000-0001-8143-9338 in later calls.',
+    );
+  });
+});
+
+describe('deactivatedNameNotice', () => {
+  it('names the record whose /person name is the placeholder', () => {
+    expect(deactivatedNameNotice('0000-0003-4809-810X')).toBe(
+      "ORCID iD 0000-0003-4809-810X was deactivated: ORCID replaced the name on this record with a placeholder, so the person's name is not available.",
+    );
+  });
+});
+
+describe('indexedPlaceholderNotice', () => {
+  it('is empty when no row carries the placeholder', () => {
+    expect(indexedPlaceholderNotice([])).toBe('');
+  });
+
+  it('says what the index lists for one iD, not the record’s current state', () => {
+    expect(indexedPlaceholderNotice(['0000-0003-4809-810X'])).toBe(
+      "ORCID's search index lists ORCID iD 0000-0003-4809-810X under the placeholder name ORCID writes on deactivation, so no name is given for it here; orcid_get_profile shows the record's current state.",
+    );
+  });
+
+  it('names every iD in one sentence, in the order given', () => {
+    expect(indexedPlaceholderNotice(['0000-0003-4809-810X', '0000-0002-1825-0097'])).toBe(
+      "ORCID's search index lists ORCID iDs 0000-0003-4809-810X and 0000-0002-1825-0097 under the placeholder name ORCID writes on deactivation, so no names are given for them here; orcid_get_profile shows each record's current state.",
+    );
+    expect(
+      indexedPlaceholderNotice([
+        '0000-0003-4809-810X',
+        '0000-0002-1825-0097',
+        '0000-0001-5109-3700',
+      ]),
+    ).toContain(
+      'ORCID iDs 0000-0003-4809-810X, 0000-0002-1825-0097, and 0000-0001-5109-3700 under',
     );
   });
 });
@@ -153,6 +191,12 @@ describe('checkMerge', () => {
     ],
     ['a 400', () => new Response('', { status: 400 }), 1],
     ['an incompatible body', () => Response.json([]), 1],
+    [
+      'a 409 whose error-code is not a withheld record',
+      () => Response.json({ 'error-code': 9021 }, { status: 409 }),
+      1,
+    ],
+    ['a 409 with no readable body', () => new Response('conflict', { status: 409 }), 1],
   ])('reports %s as failed and logs it', async (_label, respond, attempts) => {
     vi.useFakeTimers();
     const fetchMock = stub(respond);
@@ -170,6 +214,34 @@ describe('checkMerge', () => {
         data: { orcidId: REQUESTED },
       }),
     );
+  });
+
+  it('rethrows the failure when /person says ORCID withholds the record, without logging a failed check', async () => {
+    const fetchMock = stub(() =>
+      Response.json(
+        {
+          'response-code': 409,
+          'developer-message': `409 Conflict: The ORCID record is locked and cannot be edited. ORCID ${REQUESTED}`,
+          'user-message': 'The ORCID record is locked.',
+          'error-code': 9018,
+          'more-info': 'https://members.orcid.org/api/resources/troubleshooting',
+        },
+        { status: 409 },
+      ),
+    );
+    const ctx = createMockContext();
+
+    const error = await checkMerge(service, REQUESTED, ctx).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.Conflict,
+      data: { reason: 'record_locked', retryable: false },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(warnings(ctx)).not.toContain(FAILED_WARNING);
   });
 
   it('stops waiting on a /person that never answers after 10 s, well inside the 25 s call deadline', async () => {

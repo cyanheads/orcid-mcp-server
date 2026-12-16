@@ -37,8 +37,21 @@ async function compiledQuery(raw: Record<string, unknown>): Promise<string> {
 
 /** The group a `doi-self` clause opens with: its URL and label prefixes, in any letter case. */
 const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
+/** A DOI's slash in a `doi-self` clause: as itself or percent-encoded (#121). */
+const DOI_SLASH = String.raw`(\/|\%2[fF])`;
 /** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
-const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126${DOI_SLASH}[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+
+/**
+ * The clause a given or family name compiles to: its own field, or the full name on a record
+ * whose other name field does not hold it (#117). `value` is written as escaped.
+ */
+const givenClause = (value: string) =>
+  `(given-names:"${value}" OR (given-and-family-names:"${value}" -family-name:"${value}"))`;
+const familyClause = (value: string) =>
+  `(family-name:"${value}" OR (given-and-family-names:"${value}" -given-names:"${value}"))`;
+/** The family_name clause for Doudna. */
+const DOUDNA = familyClause('Doudna');
 
 /** Whether a compiled `doi-self:/…/` clause matches a deposited DOI string, as Lucene matches a whole term. */
 const matchesDeposit = (clause: string, deposit: string) =>
@@ -105,10 +118,10 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('family-name:"Doudna" AND (email:*berkeley.edu)');
+    expect(callParams.q).toBe(`${DOUDNA} AND (email:*berkeley.edu)`);
   });
 
-  it('phrase-quotes given_name so multi-word names phrase-match (#9)', async () => {
+  it('phrase-quotes given_name so multi-word names phrase-match (#9, #117)', async () => {
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
@@ -117,10 +130,12 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('given-names:"Mary Ann"');
+    expect(callParams.q).toBe(
+      '(given-names:"Mary Ann" OR (given-and-family-names:"Mary Ann" -family-name:"Mary Ann"))',
+    );
   });
 
-  it('phrase-quotes family_name so compound surnames phrase-match (#9)', async () => {
+  it('phrase-quotes family_name so compound surnames phrase-match (#9, #117)', async () => {
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
@@ -129,7 +144,48 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('family-name:"Van Damme"');
+    expect(callParams.q).toBe(
+      '(family-name:"Van Damme" OR (given-and-family-names:"Van Damme" -given-names:"Van Damme"))',
+    );
+  });
+
+  it.each([
+    [{ given_name: 'Joao' }, givenClause('Joao')],
+    [{ given_name: 'Joa\u0303o' }, givenClause('João')],
+    [{ family_name: 'D’Souza' }, familyClause('D’Souza')],
+    [{ family_name: 'Mu\u0308ller' }, familyClause('Müller')],
+  ])(
+    'searches %o in its own field or the full name, which ORCID folds, composed but not respelled (#117)',
+    async (input, clause) => {
+      expect(await compiledQuery(input)).toBe(clause);
+    },
+  );
+
+  it.each([
+    [{ affiliation: 'UC Berkeley' }, 'affiliation-org-name:"UC Berkeley"'],
+    [
+      { affiliation: "King's College London" },
+      `affiliation-org-name:("King's College London" OR "King’s College London")`,
+    ],
+    [
+      { affiliation: 'Université de Montréal' },
+      'affiliation-org-name:("Université de Montréal" OR "Universite de Montreal")',
+    ],
+    [{ keyword: 'CRISPR' }, 'keyword:"CRISPR"'],
+    [
+      { keyword: 'Alzheimer’s disease' },
+      `keyword:("Alzheimer’s disease" OR "Alzheimer's disease")`,
+    ],
+  ])('searches %o in every spelling the record may hold (#117)', async (input, clause) => {
+    expect(await compiledQuery(input)).toBe(clause);
+  });
+
+  it.each([
+    [{ grant_number: 'ÜBA-2020' }, 'grant-numbers:"ÜBA\\-2020"'],
+    [{ external_id: 'K-7015-2017' }, 'external-id-reference:"K\\-7015\\-2017"'],
+    [{ query: 'affiliation-org-name:"Universite"' }, 'affiliation-org-name:"Universite"'],
+  ])('sends %o in one spelling (#117)', async (input, clause) => {
+    expect(await compiledQuery(input)).toBe(clause);
   });
 
   it('rejects a call whose only params are whitespace-only instead of searching *:* (#34)', () => {
@@ -162,7 +218,7 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(callParams.q).toBe(
-      `given-names:"Jennifer" AND family-name:"Doudna" AND affiliation-org-name:"UC Berkeley" AND keyword:"CRISPR" AND ror-org-id:"https\\:\\/\\/ror.org\\/01an7q238" AND ${SCIENCE_DOI} AND pmid-self:"22745249" AND grant-numbers:"R01GM123456" AND external-id-reference:"K\\-7015\\-2017" AND peer-review-group-id:"issn\\:1476\\-4687" AND (email:*berkeley.edu)`,
+      `${givenClause('Jennifer')} AND ${DOUDNA} AND affiliation-org-name:"UC Berkeley" AND keyword:"CRISPR" AND ror-org-id:"https\\:\\/\\/ror.org\\/01an7q238" AND ${SCIENCE_DOI} AND pmid-self:"22745249" AND grant-numbers:"R01GM123456" AND external-id-reference:"K\\-7015\\-2017" AND peer-review-group-id:"issn\\:1476\\-4687" AND (email:*berkeley.edu)`,
     );
   });
 
@@ -181,7 +237,7 @@ describe('orcidSearchResearchers — Solr clause building', () => {
     await orcidSearchResearchers.handler(input, ctx);
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('family-name:"Doudna"');
+    expect(callParams.q).toBe(DOUDNA);
   });
 
   it('reaches a mixed-case deposit from the DOI in any letter case (#44, #84)', async () => {
@@ -327,7 +383,7 @@ describe('orcidSearchResearchers — grant_number filter (#42)', () => {
         family_name: 'Doudna',
         query: 'keyword:x OR keyword:y',
       }),
-    ).toBe('family-name:"Doudna" AND grant-numbers:5F31MH0105* AND (keyword:x OR keyword:y)');
+    ).toBe(`${DOUDNA} AND grant-numbers:5F31MH0105* AND (keyword:x OR keyword:y)`);
   });
 
   it.each([
@@ -393,14 +449,12 @@ describe('orcidSearchResearchers — grant_number filter (#42)', () => {
         family_name: 'Doudna',
       }),
     ).toBe(
-      'family-name:"Doudna" AND pmid-self:"22745249" AND grant-numbers:"R01GM123456" AND (email:*berkeley.edu)',
+      `${DOUDNA} AND pmid-self:"22745249" AND grant-numbers:"R01GM123456" AND (email:*berkeley.edu)`,
     );
   });
 
   it('skips a blank grant_number supplied alongside another field', async () => {
-    expect(await compiledQuery({ grant_number: '   ', family_name: 'Doudna' })).toBe(
-      'family-name:"Doudna"',
-    );
+    expect(await compiledQuery({ grant_number: '   ', family_name: 'Doudna' })).toBe(DOUDNA);
   });
 
   it('returns a structured success with the empty-result notice when no record carries the grant', async () => {
@@ -459,7 +513,7 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
       '10.1088/1361-648X/AAB193',
       'https://doi.org/10.1088/1361-648x/aab193',
     ];
-    const clause = String.raw`doi-self:/${DOI_PREFIX}10\.1088\/1361\-648[xX]\/[aA][aA][bB]193/`;
+    const clause = String.raw`doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193/`;
 
     for (const doi of forms) expect(await compiledQuery({ doi }), doi).toBe(clause);
     for (const deposit of [...forms, 'doi:10.1088/1361-648X/aab193']) {
@@ -492,13 +546,13 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
 
   it('drops a genuinely blank DOI supplied alongside another field rather than emitting an empty clause', async () => {
     expect(await compiledQuery({ doi: ' \t ', family_name: 'Carberry' })).toBe(
-      'family-name:"Carberry"',
+      familyClause('Carberry'),
     );
   });
 
   it('keeps a hostile DOI inside one regex term and a PMID inside its phrase clause (#47)', async () => {
     expect(await compiledQuery({ doi: '10.1000/x"OR*:*', family_name: 'Carberry' })).toBe(
-      String.raw`family-name:"Carberry" AND doi-self:/${DOI_PREFIX}10\.1000\/[xX]\"[oO][rR]\*\:\*/`,
+      String.raw`${familyClause('Carberry')} AND doi-self:/${DOI_PREFIX}10\.1000${DOI_SLASH}[xX]\"[oO][rR]\*(\:|\%3[aA])\*/`,
     );
     expect(await compiledQuery({ pmid: '22745249' })).toBe('pmid-self:"22745249"');
   });
@@ -543,9 +597,7 @@ describe('orcidSearchResearchers — ror_id forms (#55)', () => {
   });
 
   it.each(['', '   '])('treats ror_id %j beside another field as unset', async (rorId) => {
-    expect(await compiledQuery({ ror_id: rorId, family_name: 'Doudna' })).toBe(
-      'family-name:"Doudna"',
-    );
+    expect(await compiledQuery({ ror_id: rorId, family_name: 'Doudna' })).toBe(DOUDNA);
   });
 
   it('still rejects a blank ror_id supplied alone with the non-blank-field message', () => {
@@ -598,7 +650,7 @@ describe('orcidSearchResearchers — raw query grouping (#61)', () => {
         family_name: 'Doudna',
         query: 'given-names:Jennifer OR given-names:John',
       }),
-    ).toBe('family-name:"Doudna" AND (given-names:Jennifer OR given-names:John)');
+    ).toBe(`${DOUDNA} AND (given-names:Jennifer OR given-names:John)`);
   });
 
   it('groups an already-parenthesized query again', async () => {
@@ -607,20 +659,20 @@ describe('orcidSearchResearchers — raw query grouping (#61)', () => {
         family_name: 'Doudna',
         query: '(given-names:Jennifer OR given-names:John)',
       }),
-    ).toBe('family-name:"Doudna" AND ((given-names:Jennifer OR given-names:John))');
+    ).toBe(`${DOUDNA} AND ((given-names:Jennifer OR given-names:John))`);
   });
 
   it.each([
-    ['-given-names:John', 'family-name:"Doudna" AND -given-names:John'],
-    ['NOT given-names:John', 'family-name:"Doudna" AND NOT given-names:John'],
-    ['!given-names:John', 'family-name:"Doudna" AND !given-names:John'],
+    ['-given-names:John', `${DOUDNA} AND -given-names:John`],
+    ['NOT given-names:John', `${DOUDNA} AND NOT given-names:John`],
+    ['!given-names:John', `${DOUDNA} AND !given-names:John`],
     [
       '-given-names:John -given-names:"Mary Ann"',
-      'family-name:"Doudna" AND -given-names:John -given-names:"Mary Ann"',
+      `${DOUDNA} AND -given-names:John -given-names:"Mary Ann"`,
     ],
     [
       'NOT (given-names:John OR given-names:Jo*)',
-      'family-name:"Doudna" AND NOT (given-names:John OR given-names:Jo*)',
+      `${DOUDNA} AND NOT (given-names:John OR given-names:Jo*)`,
     ],
   ])('leaves the exclusion-only query %j ungrouped', async (query, expected) => {
     expect(await compiledQuery({ family_name: 'Doudna', query })).toBe(expected);
@@ -629,7 +681,7 @@ describe('orcidSearchResearchers — raw query grouping (#61)', () => {
   it('groups a query that mixes an exclusion with a positive clause', async () => {
     expect(
       await compiledQuery({ family_name: 'Doudna', query: '-given-names:John keyword:crispr' }),
-    ).toBe('family-name:"Doudna" AND (-given-names:John keyword:crispr)');
+    ).toBe(`${DOUDNA} AND (-given-names:John keyword:crispr)`);
   });
 
   it('forwards a query supplied alone byte-for-byte', async () => {
@@ -655,12 +707,12 @@ describe('orcidSearchResearchers — initials-only given_name (#53)', () => {
   });
 
   it.each([
-    ['Mary Ann', 'given-names:"Mary Ann"'],
-    ['J. Ann', 'given-names:"J. Ann"'],
-    ['Jo', 'given-names:"Jo"'],
-    ['伸', 'given-names:"伸"'],
-    ['J*', 'given-names:"J\\*"'],
-  ])('keeps any other value %j as a phrase (#9)', async (givenName, expected) => {
+    ['Mary Ann', givenClause('Mary Ann')],
+    ['J. Ann', givenClause('J. Ann')],
+    ['Jo', givenClause('Jo')],
+    ['伸', givenClause('伸')],
+    ['J*', givenClause('J\\*')],
+  ])('keeps any other value %j as a phrase (#9, #117)', async (givenName, expected) => {
     expect(await compiledQuery({ given_name: givenName })).toBe(expected);
   });
 
@@ -705,14 +757,14 @@ describe('orcidSearchResearchers — initials-only given_name (#53)', () => {
       .flatMap((block) => ('text' in block && typeof block.text === 'string' ? [block.text] : []))
       .join('\n');
 
-    expect(mockExpandedSearch.mock.calls[0]![0].q).toBe('given-names:J* AND family-name:"Doudna"');
-    expect(structured.effectiveQuery).toBe('given-names:J* AND family-name:"Doudna"');
+    expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(`given-names:J* AND ${DOUDNA}`);
+    expect(structured.effectiveQuery).toBe(`given-names:J* AND ${DOUDNA}`);
     expect(structured.results.map((r) => r.orcidId)).toEqual([
       '0000-0001-9161-999X',
       '0000-0003-0697-2030',
     ]);
     // Trailer strings render as code spans, which CommonMark reads back verbatim.
-    expect(text).toContain('**Effective Query:** `given-names:J* AND family-name:"Doudna"`');
+    expect(text).toContain(`**Effective Query:** \`given-names:J* AND ${DOUDNA}\``);
   });
 
   it('counts an initials-only given_name as a non-blank search field', () => {
@@ -734,7 +786,7 @@ describe('orcidSearchResearchers — Solr value escaping (#18)', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('family-name:"O\\"Connor"');
+    expect(callParams.q).toBe(familyClause('O\\"Connor'));
   });
 
   it('escapes a backslash in a structured value', async () => {
@@ -760,9 +812,21 @@ describe('orcidSearchResearchers — Solr value escaping (#18)', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    // Inside a regex, < > . and ; are syntax or may be, so every punctuation character is escaped.
+    // Inside a regex, < > . and ; are syntax or may be, so every punctuation character is
+    // escaped, and each one a record may store escaped is grouped with those spellings (#121).
     expect(callParams.q).toBe(
-      String.raw`doi-self:/${DOI_PREFIX}10\.1002\/\([sS][iI][cC][iI]\)1099\-0844\(199912\)17\:4\<290\:\:[aA][iI][dD]\-[cC][bB][fF]849\>3\.0\.[cC][oO]\;2\-[pP]/`,
+      String.raw`doi-self:/${DOI_PREFIX}10\.1002${DOI_SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1099\-0844(\(|\%28)199912(\)|\%29)17(\:|\%3[aA])4(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)290(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[cC][bB][fF]849(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[pP]/`,
+    );
+  });
+
+  it.each([
+    '10.1002/(SICI)1099-0844(199912)17:4%3C290::AID-CBF849%3E3.0.CO;2-P',
+    'https://doi.org/10.1002/(SICI)1099-0844(199912)17:4&lt;290::AID-CBF849&amp;gt;3.0.CO%3B2-P',
+  ])('compiles the escaped DOI %s to the clause of the DOI it decodes to (#121)', async (doi) => {
+    expect(await compiledQuery({ doi })).toBe(
+      await compiledQuery({
+        doi: '10.1002/(SICI)1099-0844(199912)17:4<290::AID-CBF849>3.0.CO;2-P',
+      }),
     );
   });
 
@@ -939,9 +1003,7 @@ describe('orcidSearchResearchers — external_id filter (#92)', () => {
   });
 
   it.each(['', '   '])('ignores blank external_id %j beside another field', async (externalId) => {
-    expect(await compiledQuery({ external_id: externalId, family_name: 'Doudna' })).toBe(
-      'family-name:"Doudna"',
-    );
+    expect(await compiledQuery({ external_id: externalId, family_name: 'Doudna' })).toBe(DOUDNA);
   });
 
   it('rejects a blank external_id supplied alone', () => {
@@ -989,9 +1051,7 @@ describe('orcidSearchResearchers — peer_review_issn filter (#99)', () => {
   it.each(['', '   '])(
     'treats blank peer_review_issn %j beside another field as unset',
     async (issn) => {
-      expect(await compiledQuery({ peer_review_issn: issn, family_name: 'Doudna' })).toBe(
-        'family-name:"Doudna"',
-      );
+      expect(await compiledQuery({ peer_review_issn: issn, family_name: 'Doudna' })).toBe(DOUDNA);
     },
   );
 
@@ -1097,16 +1157,23 @@ describe('orcidSearchResearchers — a value ORCID cannot search (#110)', () => 
     expect(orcidSearchResearchers.input.safeParse({ keyword: '   ' }).success).toBe(false);
   });
 
+  it('checks the composed form the clause sends (#117)', async () => {
+    // ↔ is indexed as an emoji, but composed with U+0338 it becomes ↮, which ORCID drops.
+    const { error } = await rejection({ keyword: '\u2194\u0338', family_name: 'Steinegger' });
+    expect(error.data.field).toBe('keyword');
+  });
+
   it.each([
     [{ given_name: 'J.-L.' }, 'given-names:J* AND given-names:L*'],
-    [{ given_name: 'Иван' }, 'given-names:"Иван"'],
-    [{ family_name: "O'Brien" }, `family-name:"O'Brien"`],
+    [{ given_name: 'Иван' }, givenClause('Иван')],
+    [{ family_name: "O'Brien" }, familyClause("O'Brien")],
     [{ affiliation: '★' }, 'affiliation-org-name:"★"'],
     [{ affiliation: 'N/A' }, String.raw`affiliation-org-name:"N\/A"`],
     [{ keyword: 'C++' }, String.raw`keyword:"C\+\+"`],
     [{ keyword: '🧬' }, 'keyword:"🧬"'],
     [{ grant_number: 'R01GM*' }, 'grant-numbers:R01GM*'],
     [{ external_id: '中-1' }, String.raw`external-id-reference:"中\-1"`],
+    [{ affiliation: 'e\u0301' }, 'affiliation-org-name:("é" OR "e")'],
     // A raw query is the caller's own syntax, sent as written.
     [{ query: 'keyword:"..."' }, 'keyword:"..."'],
   ])('still searches %j', async (input, expected) => {

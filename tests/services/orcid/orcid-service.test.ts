@@ -322,6 +322,35 @@ describe('OrcidService — upstream 5xx classification and retry', () => {
     expect(err.message).not.toContain('RemoteSolrException');
   });
 
+  it('ends on a caller abort during a 500 body read with the abort itself', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"developer-message":'));
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+            once: true,
+          });
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 500 }));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const controller = new AbortController();
+    const caught = newService()
+      .getPerson('0000-0002-1825-0097', createMockContext({ signal: controller.signal }))
+      .catch((e: unknown) => e);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    const err = await caught;
+
+    expect(err).not.toBeInstanceOf(McpError);
+    expect((err as DOMException).name).toBe('AbortError');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('fails a 501 on the first attempt with retryable: false', async () => {
     vi.useFakeTimers();
     const fetchMock = stubStatus(501, 'Not Implemented', 'not implemented');
@@ -356,6 +385,308 @@ describe('OrcidService — upstream 5xx classification and retry', () => {
     expect(err.code).toBe(JsonRpcErrorCode.RateLimited);
     expect(err.data?.retryAfter).toBe(retryAfter);
     expect(fetchMock).toHaveBeenCalledTimes(attempts);
+  });
+});
+
+describe('OrcidService — a 409 names why ORCID withholds the record (#119)', () => {
+  const realFetch = globalThis.fetch;
+  const ORCID_ID = '0000-0003-0623-0061';
+  const URL_SENT = `https://pub.orcid.org/v3.0/${ORCID_ID}/person`;
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const newService = () => new OrcidService(appConfig, storage);
+
+  /** ORCID's 409 body as captured from the live API, for `code` with its published messages. */
+  const conflictBody = (code: number, userMessage: string, developerMessage: string) =>
+    JSON.stringify({
+      'response-code': 409,
+      'developer-message': developerMessage,
+      'user-message': userMessage,
+      'error-code': code,
+      'more-info': 'https://members.orcid.org/api/resources/troubleshooting',
+    });
+
+  /** Every attempt answers 409 with `body` (a string or a stream), its `url` the request URL. */
+  function stub409(body: () => ConstructorParameters<typeof Response>[0]) {
+    const fetchMock = vi.fn(() => {
+      const res = new Response(body(), { status: 409 });
+      Object.defineProperty(res, 'url', { value: URL_SENT });
+      return Promise.resolve(res);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  /** Track a call's settlement so a test can assert it is still pending at a given instant. */
+  function track(call: Promise<unknown>) {
+    const state: { settled: boolean; error?: unknown } = { settled: false };
+    call.then(
+      () => {
+        state.settled = true;
+      },
+      (error: unknown) => {
+        state.settled = true;
+        state.error = error;
+      },
+    );
+    return state;
+  }
+
+  /** Run a service call to settlement while fake timers drain any backoff sleeps. */
+  async function settle(call: Promise<unknown>): Promise<McpError> {
+    const caught = call.catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(30_000);
+    return (await caught) as McpError;
+  }
+
+  it.each([
+    [
+      'an error-code no public read returns',
+      () => conflictBody(9021, 'Some write-path conflict.', '409 Conflict: write-path'),
+    ],
+    ['an empty body', () => ''],
+    ['a body that is not JSON', () => 'conflict'],
+    ['an HTML page', () => '<!DOCTYPE html><html><body>Conflict</body></html>'],
+    ['JSON without an error-code', () => JSON.stringify({ 'response-code': 409 })],
+    ['an error-code sent as a string', () => JSON.stringify({ 'error-code': '9018' })],
+    ['a JSON array', () => '[9018]'],
+    [
+      'a body cut off by a connection reset',
+      () =>
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"error-code":90'));
+            controller.error(new TypeError('Connection reset by peer'));
+          },
+        }),
+    ],
+  ])('keeps a 409 carrying %s as the generic Conflict, in one attempt', async (_label, body) => {
+    vi.useFakeTimers();
+    const fetchMock = stub409(body);
+
+    const err = await settle(newService().getPerson(ORCID_ID, createMockContext()));
+
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe(JsonRpcErrorCode.Conflict);
+    expect(err.message).toBe('ORCID returned HTTP 409.');
+    expect(err.data).toEqual({ status: 409, statusCode: 409 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // ORCID's published user-messages (api_en.properties); 9036's carries a URL of its own.
+  it.each([
+    [
+      9018,
+      'record_locked',
+      'The ORCID record is locked.',
+      `409 Conflict: The ORCID record is locked and cannot be edited. ORCID ${ORCID_ID} Full validation error: ${ORCID_ID} is locked`,
+      'ORCID has locked this record, so its public data is unavailable.',
+    ],
+    [
+      9036,
+      'record_unclaimed',
+      'This record has not been claimed, if this is your record you can claim it at https://orcid.org/resend-claim.',
+      '409 Conflict: This record has not been claimed.',
+      "ORCID does not serve this record yet: it was created on the researcher's behalf and has not been claimed.",
+    ],
+    [
+      9044,
+      'record_deactivated',
+      'The ORCID record is deactivated.',
+      '409 Conflict: The ORCID record is deactivated and cannot be edited.',
+      'ORCID has deactivated this record, so its public data is unavailable.',
+    ],
+  ])(
+    'fails error-code %i as %s, non-retryable, in one attempt and with nothing else from the body',
+    async (code, reason, userMessage, developerMessage, message) => {
+      vi.useFakeTimers();
+      const fetchMock = stub409(() => conflictBody(code, userMessage, developerMessage));
+
+      const err = await settle(newService().getWorks(ORCID_ID, createMockContext()));
+
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.Conflict);
+      expect(err.message).toBe(message);
+      expect(err.data).toEqual({ reason, retryable: false });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const surface = JSON.stringify({ message: err.message, data: err.data });
+      for (const upstreamOnly of [
+        developerMessage,
+        userMessage,
+        'members.orcid.org',
+        'resend-claim',
+        'pub.orcid.org',
+        'Full validation error',
+      ]) {
+        expect(surface).not.toContain(upstreamOnly);
+      }
+    },
+  );
+
+  it('fails the same way when a redirect for a merged iD lands on a withheld primary record', async () => {
+    vi.useFakeTimers();
+    globalThis.fetch = vi.fn(() => {
+      const res = new Response(conflictBody(9018, 'The ORCID record is locked.', 'locked'), {
+        status: 409,
+      });
+      Object.defineProperties(res, {
+        redirected: { value: true },
+        url: { value: 'https://pub.orcid.org/v3.0/0000-0001-8143-9338/person' },
+      });
+      return Promise.resolve(res);
+    }) as unknown as typeof fetch;
+
+    const err = await settle(newService().getPerson('0000-0002-7759-8499', createMockContext()));
+
+    expect(err.data).toEqual({ reason: 'record_locked', retryable: false });
+  });
+
+  it('logs the error-code beside the endpoint label, never the body text', async () => {
+    vi.useFakeTimers();
+    stub409(() => conflictBody(9044, 'The ORCID record is deactivated.', 'deactivated'));
+    const ctx = createMockContext();
+
+    await settle(newService().getPerson(ORCID_ID, ctx));
+
+    const warnings = (ctx.log as MockContextLogger).calls.filter((c) => c.level === 'warning');
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        msg: 'ORCID request failed.',
+        data: { endpoint: 'person', status: 409, errorCode: 9044 },
+      }),
+    );
+    expect(JSON.stringify(warnings)).not.toContain('deactivated and cannot be edited');
+  });
+
+  /**
+   * A 409 whose body sends `{"error-code":` at once and the rest `restAfterMs` later (never
+   * when undefined). The stream errors with the request signal's reason when it aborts, as a
+   * runtime fetch body does.
+   */
+  function stubSlow409(restAfterMs?: number) {
+    const fetchMock = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      let cancelled = false;
+      const body = new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true;
+        },
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"error-code":'));
+          if (restAfterMs !== undefined)
+            setTimeout(() => {
+              if (cancelled) return;
+              controller.enqueue(new TextEncoder().encode('9018}'));
+              controller.close();
+            }, restAfterMs);
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+            once: true,
+          });
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 409 }));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  it('answers a 409 body that stops arriving with the generic Conflict once the 2 s read bound passes', async () => {
+    vi.useFakeTimers();
+    const fetchMock = stubSlow409();
+    const state = track(newService().getPerson(ORCID_ID, createMockContext()));
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(state.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(state.settled).toBe(true);
+    const err = state.error as McpError;
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe(JsonRpcErrorCode.Conflict);
+    expect(err.message).toBe('ORCID returned HTTP 409.');
+    expect(err.data).toEqual({ status: 409, statusCode: 409 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['inside the bound', 1_999, { reason: 'record_locked', retryable: false }],
+    ['past the bound', 2_001, { status: 409, statusCode: 409 }],
+  ])('reads a 409 body whose rest arrives %s accordingly', async (_label, restAfterMs, data) => {
+    vi.useFakeTimers();
+    stubSlow409(restAfterMs);
+
+    const err = await settle(newService().getPerson(ORCID_ID, createMockContext()));
+
+    expect(err.code).toBe(JsonRpcErrorCode.Conflict);
+    expect(err.data).toEqual(data);
+  });
+
+  it('keeps the call deadline as the outer bound on a 409 body read', async () => {
+    vi.useFakeTimers();
+    // The call's first request answers after 24 s; the 409 body that follows never finishes.
+    let call = 0;
+    globalThis.fetch = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      call += 1;
+      if (call === 1)
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => resolve(Response.json({ name: null })), 24_000);
+        });
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+            once: true,
+          });
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 409 }));
+    }) as unknown as typeof fetch;
+    const service = newService();
+    const ctx = createMockContext();
+    const first = track(service.getPerson(ORCID_ID, ctx));
+    await vi.advanceTimersByTimeAsync(24_000);
+    expect(first.settled).toBe(true);
+
+    const state = track(service.getWorks(ORCID_ID, ctx));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(state.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+
+    const err = state.error as McpError;
+    expect(err.code).toBe(JsonRpcErrorCode.Timeout);
+    expect(err.data?.reason).toBe('retry_deadline_exceeded');
+  });
+
+  it('ends on a caller abort during the 409 body read with the abort itself', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn((_url: string | URL | Request, init?: RequestInit) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason), {
+            once: true,
+          });
+        },
+      });
+      return Promise.resolve(new Response(body, { status: 409 }));
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const controller = new AbortController();
+    const state = track(
+      newService().getPerson(ORCID_ID, createMockContext({ signal: controller.signal })),
+    );
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(state.settled).toBe(true);
+    expect(state.error).not.toBeInstanceOf(McpError);
+    expect((state.error as DOMException).name).toBe('AbortError');
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -5,12 +5,17 @@
  * clauses. Unescaped reserved characters break phrase scoping or produce a malformed
  * upstream request (ORCID 500), and an identifier in a form ORCID does not index matches
  * nothing: PMIDs are indexed bare, ROR IDs only as `https://ror.org/<lowercase>`, and a DOI
- * as each record deposited it, so its clause matches every letter case and URL form.
- * Both builders also read byline initials out of name values ("J. Doudna"). This is the
- * single place that handles all three, mirroring the one-small-file-per-shared-concern
- * pattern of `orcid-id.ts`.
+ * as each record deposited it, so a DOI is decoded first and its clause matches every letter
+ * case, URL form, and escaped spelling of its punctuation (`%3C`, `&lt;`).
+ * Both builders also read byline initials out of name values ("J. Doudna"), and spell a value
+ * every way ORCID's unfolded text fields may hold it (accents, apostrophes). This is the single
+ * place that handles all of it, mirroring the one-small-file-per-shared-concern pattern of
+ * `orcid-id.ts`.
  * @module services/orcid/solr-query
  */
+
+import { decodeEntities } from '@/services/orcid/markup-text.js';
+import { foldLatinLetters } from '@/services/orcid/text-folding.js';
 
 /**
  * Reserved characters in the Lucene classic query parser that ORCID's Solr backend uses.
@@ -20,22 +25,79 @@
  */
 const SOLR_RESERVED_CHARS = '\\+-!(){}[]^"~*?:|&/';
 
-/**
- * Backslash-escape every Lucene/Solr reserved character in `value` so it is treated as a
- * literal inside a field clause. Whitespace is not reserved, so callers also phrase-quote
- * the escaped value to keep it one clause. Applied uniformly to every structured value
- * before interpolation; raw `query` passthrough input is deliberately NOT escaped.
- *
- * @param value - The raw structured value to interpolate into a Solr clause.
- * @returns The value with each reserved character prefixed by a backslash.
- */
-export function escapeSolrValue(value: string): string {
+/** Backslash-escape each {@link SOLR_RESERVED_CHARS} character of `value`. */
+function escapeReserved(value: string): string {
   let escaped = '';
   for (const char of value) {
     if (SOLR_RESERVED_CHARS.includes(char)) escaped += '\\';
     escaped += char;
   }
   return escaped;
+}
+
+/**
+ * NFC-normalize `value` then backslash-escape every Lucene/Solr reserved character in it, so it
+ * is treated as a literal inside a field clause. Whitespace is not reserved, so callers also
+ * phrase-quote the escaped value to keep it one clause. Applied uniformly to every structured
+ * value before interpolation; raw `query` passthrough input is deliberately NOT escaped.
+ *
+ * @param value - The raw structured value to interpolate into a Solr clause.
+ * @returns The value in {@link toNfc} form with each reserved character prefixed by a backslash.
+ */
+export function escapeSolrValue(value: string): string {
+  return escapeReserved(toNfc(value));
+}
+
+/** Thirty combining marks with another mark after them. */
+const LONG_MARK_RUN = /\p{M}{30}(?=\p{M})/gu;
+
+/**
+ * NFC-normalize a caller value, the form ORCID's index holds: a letter typed as a base letter and
+ * a combining mark (`a` + U+0303) becomes the one composed letter (`ã`), which ORCID matches where
+ * the decomposed form matches nothing, even in `given-and-family-names`. A run of more than 30
+ * combining marks is first cut after every 30th by U+034F COMBINING GRAPHEME JOINER, as Unicode's
+ * Stream-Safe Text Format does (UAX #15).
+ * {@link isSearchableValue} checks this form, the one the clause carries.
+ *
+ * @param value - A structured value as the caller supplied it.
+ */
+export function toNfc(value: string): string {
+  return value.replace(LONG_MARK_RUN, '$&\u034F').normalize('NFC');
+}
+
+/** Both apostrophes a record writes a name, institution, or keyword with. */
+const APOSTROPHES = /['’]/g;
+
+/**
+ * Which spellings a clause searches: every spelling ORCID may hold a value in, or only the value
+ * as typed, the shorter form a search sends when every spelling would make the request longer
+ * than ORCID accepts (#117).
+ */
+export type Spelling = 'all' | 'typed';
+
+/**
+ * The quoted phrase for each spelling ORCID may hold `value` in, followed by `suffix` (a slop
+ * such as `~1`, or a boost such as `^4`), ORed in one parenthesized group when there are several:
+ * the expression after a field name (`affiliation-org-name:` + this). ORCID folds accents and
+ * curly apostrophes only in `given-and-family-names`; in every other text field a record matches
+ * only the spelling it was written in. The spellings are the value as typed, in {@link toNfc}
+ * form, with every apostrophe as U+0027 and with every one as U+2019, and each of those through
+ * {@link foldLatinLetters}: the value as typed first, then up to three more (a value mixing both
+ * apostrophes keeps its own spelling beside the two single-apostrophe ones). A value with neither
+ * an apostrophe nor a Latin letter to fold stays one phrase, exactly as before. An unaccented
+ * value has no accented spelling to add.
+ *
+ * @param value - A structured value as the caller supplied it.
+ * @param suffix - Appended to every phrase.
+ * @param spelling - `'typed'` returns only the first phrase, the value as typed.
+ */
+export function phraseSpellings(value: string, suffix = '', spelling: Spelling = 'all'): string {
+  if (spelling === 'typed') return `"${escapeSolrValue(value)}"${suffix}`;
+  const typed = toNfc(value);
+  const forms = [typed, typed.replace(APOSTROPHES, "'"), typed.replace(APOSTROPHES, '’')];
+  const spellings = new Set([...forms, ...forms.map(foldLatinLetters)]);
+  const phrases = [...spellings].map((form) => `"${escapeReserved(form)}"${suffix}`);
+  return spellings.size > 1 ? `(${phrases.join(' OR ')})` : phrases.join('');
 }
 
 /**
@@ -89,19 +151,21 @@ function grantNumberParts(value: string): string[] {
 /**
  * Build a test for whether a grant number matches `value` the way the `grant-numbers` search
  * clause does: the parts of `value` appear whole, in order and adjacent, in any letter case, or
- * one part starts with it when it is a {@link isGrantNumberPrefix} form.
+ * one part starts with it when it is a {@link isGrantNumberPrefix} form. Both sides are compared
+ * in {@link toNfc} form, the form the clause sends.
  *
  * @param value - The trimmed `grant_number` input. One with no parts matches nothing.
  */
 export function grantNumberMatcher(value: string): (grantNumber: string) => boolean {
   if (isGrantNumberPrefix(value)) {
     const prefix = value.slice(0, -1).toLowerCase();
-    return (grantNumber) => grantNumberParts(grantNumber).some((part) => part.startsWith(prefix));
+    return (grantNumber) =>
+      grantNumberParts(toNfc(grantNumber)).some((part) => part.startsWith(prefix));
   }
-  const wanted = grantNumberParts(value);
+  const wanted = grantNumberParts(toNfc(value));
   return (grantNumber) => {
     if (wanted.length === 0) return false;
-    const parts = grantNumberParts(grantNumber);
+    const parts = grantNumberParts(toNfc(grantNumber));
     return parts.some((_, i) => wanted.every((part, j) => parts[i + j] === part));
   };
 }
@@ -139,8 +203,30 @@ export const PMID_INPUT_PATTERN = new RegExp(
 );
 
 /**
- * Normalize a DOI to its bare lowercase comparison key: trim, strip one leading `doi:` or
- * `http(s)://(dx.|www.)?doi.org/` prefix, trim any intervening space, and lowercase.
+ * A percent escape of the DOI punctuation depositors and browser address bars encode, in either
+ * hex case: `%3C` `<`, `%3E` `>`, `%23` `#`, `%2F` `/`, `%3B` `;`, `%3A` `:`, `%28` `(`, `%29`
+ * `)`, `%5B` `[`, `%5D` `]`. Any other escape is left alone, since `%` is itself a DOI character.
+ */
+const DOI_PERCENT_ESCAPE = /%(2[389Ff]|3[ABCEabce]|5[BDbd])/g;
+
+/**
+ * Decode a DOI's escaped punctuation, as a record deposits it or a browser copies it: HTML
+ * character references through {@link decodeEntities} (`&lt;`, `&amp;lt;`, `&#60;`), then each
+ * {@link DOI_PERCENT_ESCAPE} once, so `%253C` stays as it is. Letter case and any prefix are
+ * kept. Cost is linear in the input.
+ *
+ * @param value - A DOI as deposited or typed, bare or behind a prefix.
+ */
+export function decodeDoi(value: string): string {
+  return decodeEntities(value).replace(DOI_PERCENT_ESCAPE, (_, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16)),
+  );
+}
+
+/**
+ * Normalize a DOI to its bare lowercase comparison key: decode its escaped punctuation, trim,
+ * strip one leading `doi:` or `http(s)://(dx.|www.)?doi.org/` prefix, trim any intervening
+ * space, and lowercase.
  *
  * @param raw - A raw DOI value from caller input or an ORCID work identifier.
  * @returns The bare lowercase DOI, or `''` when nothing remains.
@@ -150,10 +236,11 @@ export function normalizeDoi(raw: string): string {
 }
 
 /**
- * Reduce a DOI or PMID to the bare identifier: trim, strip one leading URL, `doi:`, or
- * `PMID:` prefix (matched case-insensitively), and for a PMID drop a URL query string or
- * fragment and one trailing slash. The identifier body keeps its case; {@link doiSelfClause}
- * matches a DOI in every case. Validate nonblank caller inputs against the corresponding input
+ * Reduce a DOI or PMID to the bare identifier: for a DOI, decode its escaped punctuation
+ * ({@link decodeDoi}); trim, strip one leading URL, `doi:`, or `PMID:` prefix (matched
+ * case-insensitively), and for a PMID drop a URL query string or fragment and one trailing
+ * slash. The identifier body keeps its case; {@link doiSelfClause} matches a DOI in every case
+ * and every escaped spelling. Validate nonblank caller inputs against the corresponding input
  * pattern before stripping, so a prefix-only value is rejected.
  *
  * @param kind - Which identifier's prefixes to strip.
@@ -161,8 +248,8 @@ export function normalizeDoi(raw: string): string {
  * @returns The bare identifier, trimmed; `''` when nothing remains.
  */
 export function stripIdentifierPrefix(kind: 'doi' | 'pmid', value: string): string {
-  const bare = value.trim().replace(IDENTIFIER_PREFIXES[kind], '');
-  if (kind === 'doi') return bare.trim();
+  if (kind === 'doi') return decodeDoi(value).trim().replace(IDENTIFIER_PREFIXES.doi, '').trim();
+  const bare = value.trim().replace(IDENTIFIER_PREFIXES.pmid, '');
   // A PMID is digits only, so a `?` or `#` starts a PubMed URL's query string or fragment.
   const tail = bare.search(/[?#]/);
   const path = tail === -1 ? bare : bare.slice(0, tail);
@@ -180,29 +267,70 @@ const ASCII_LETTER = /[A-Za-z]/;
 const ASCII_DIGIT = /[0-9]/;
 
 /**
+ * Every spelling `doi-self` holds a DOI character in, for the characters stored in more than
+ * one, as a Lucene regex group: the character, its {@link DOI_PERCENT_ESCAPE} in either hex
+ * case, and for `<`, `>`, and `&` the character references depositors wrote, behind an
+ * encoded-ampersand chain of any depth (`&lt;`, `&amp;lt;`, `&#60;`, `&amp;#60;`). These are the
+ * spellings ORCID's index holds; no record stores another spelling of these characters.
+ */
+const DOI_CHARACTER_SPELLINGS: ReadonlyMap<string, string> = new Map([
+  ['<', String.raw`(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)`],
+  ['>', String.raw`(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)`],
+  ['&', String.raw`\&(amp\;)*`],
+  ['#', String.raw`(\#|\%23)`],
+  ['/', String.raw`(\/|\%2[fF])`],
+  [';', String.raw`(\;|\%3[bB])`],
+  [':', String.raw`(\:|\%3[aA])`],
+  ['(', String.raw`(\(|\%28)`],
+  [')', String.raw`(\)|\%29)`],
+  ['[', String.raw`(\[|\%5[bB])`],
+  [']', String.raw`(\]|\%5[dD])`],
+]);
+
+/**
  * The `doi-self` clause for a bare DOI: one Lucene regex term matching the DOI in any ASCII
- * letter case, bare or behind any prefix {@link stripIdentifierPrefix} strips. `doi-self`
- * holds each record's DOI string as deposited, letter case and any `doi.org` or `doi:` wrapper
- * included, while DOI names are case-insensitive in their ASCII letters.
+ * letter case and any spelling of its punctuation, bare or behind any prefix
+ * {@link stripIdentifierPrefix} strips. `doi-self` holds each record's DOI string as deposited:
+ * letter case, any `doi.org` or `doi:` wrapper, and punctuation percent-encoded or written as a
+ * character reference, while DOI names are case-insensitive in their ASCII letters.
  *
- * Each ASCII letter becomes a two-case class and each digit stays as it is; every other
- * character is a literal. A backslash becomes the class `[\\]`, so the term never ends in a
- * backslash that the query parser would read, with the closing `/`, as an escaped slash; any
- * other character is backslash-escaped, which Lucene's regex syntax reads as that character.
- * Each DOI character is one position holding one character or one disjoint class, so the
- * automaton grows linearly with the DOI.
+ * Each ASCII letter becomes a two-case class and each digit stays as it is. A character stored in
+ * several spellings becomes the group of {@link DOI_CHARACTER_SPELLINGS}; every other character
+ * is a literal. A backslash becomes the class `[\\]`, so the term never ends in a backslash that
+ * the query parser would read, with the closing `/`, as an escaped slash; any other character is
+ * backslash-escaped, which Lucene's regex syntax reads as that character, `#` and `&` included.
+ * Each DOI character adds one fixed-size piece, so the automaton grows linearly with the DOI.
  *
  * @param doi - A bare DOI, as {@link stripIdentifierPrefix} returns it.
+ * @param spelling - `'typed'` writes every character as itself, as the shorter clause a search
+ *   sends when every spelling would make the request longer than ORCID accepts.
  */
-export function doiSelfClause(doi: string): string {
+export function doiSelfClause(doi: string, spelling: Spelling = 'all'): string {
   let body = '';
   for (const char of doi) {
-    if (ASCII_LETTER.test(char)) body += `[${char.toLowerCase()}${char.toUpperCase()}]`;
+    const spellings = spelling === 'all' ? DOI_CHARACTER_SPELLINGS.get(char) : undefined;
+    if (spellings) body += spellings;
+    else if (ASCII_LETTER.test(char)) body += `[${char.toLowerCase()}${char.toUpperCase()}]`;
     else if (ASCII_DIGIT.test(char)) body += char;
     else if (char === '\\') body += '[\\\\]';
     else body += `\\${char}`;
   }
   return `doi-self:/${DOI_SELF_PREFIX}${body}/`;
+}
+
+/**
+ * The `doi-self` clause for a caller's DOI input. With `'all'`, the DOI's escaped punctuation is
+ * decoded ({@link stripIdentifierPrefix}) and every stored spelling of it matched; with
+ * `'typed'`, the DOI is matched exactly as the caller supplied it, prefix stripped but nothing
+ * decoded, so the shorter clause matches what the caller typed (`%3C` stays `%3C`).
+ *
+ * @param value - A nonblank `doi` input that passed the DOI input pattern.
+ * @param spelling - Which spellings the clause matches.
+ */
+export function doiInputClause(value: string, spelling: Spelling = 'all'): string {
+  return spelling === 'typed'
+    ? doiSelfClause(value.trim().replace(IDENTIFIER_PREFIXES.doi, '').trim(), 'typed')
+    : doiSelfClause(stripIdentifierPrefix('doi', value));
 }
 
 /**

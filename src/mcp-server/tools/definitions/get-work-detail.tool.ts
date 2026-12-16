@@ -23,6 +23,7 @@ import {
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
 import type { BulkWorkResult, WorkDetail } from '@/services/orcid/types.js';
+import { isWithheldRecordError, WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
 /**
  * Contributors a record keeps whole. A longer list keeps this many, in upstream order, plus
@@ -299,6 +300,7 @@ export const orcidGetWorkDetail = tool('orcid_get_work_detail', {
       when: 'The ORCID bulk works endpoint returns an unexpected error.',
       recovery: 'Retry the request; if the error persists, verify the ORCID iD and put-codes.',
     },
+    ...WITHHELD_RECORD_ERRORS,
   ],
 
   async handler(input, ctx) {
@@ -330,8 +332,10 @@ export const orcidGetWorkDetail = tool('orcid_get_work_detail', {
           record = await service.getWorkDetails(check.orcidId, putCodes, ctx);
       }
     } catch (err) {
-      // Caller cancellation propagates as thrown, never relabelled as an upstream failure.
-      if (ctx.signal.aborted) throw err;
+      // Caller cancellation propagates as thrown, never relabelled as an upstream failure, and
+      // so does a record ORCID withholds, from the bulk request or from the /person check: its
+      // message and data are the service's own, with nothing from ORCID's body.
+      if (ctx.signal.aborted || isWithheldRecordError(err)) throw err;
       // A whole-request 404 means the ORCID iD itself does not resolve. A transient
       // upstream failure (retries already exhausted in the service layer) keeps its
       // original code, plus any retryable/retryAfter signal it carried, so clients can
