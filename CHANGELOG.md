@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.4](changelog/0.4.x/0.4.4.md) — 2026-12-16
+
+Lists every deposit behind a work or funding group, adds a grant_number filter to orcid_get_funding, accepts 1,000 DOIs per call, and fixes exact-name ranking and symbol-only search values.
+
 ## [0.4.3](changelog/0.4.x/0.4.3.md) — 2026-12-10
 
 Match published credit names, hyphenated initials, and www.doi.org URLs, and support grant-number prefix searches.

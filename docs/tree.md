@@ -1,6 +1,6 @@
 # orcid-mcp-server - Directory Structure
 
-Generated on: 2026-12-10 10:45:53
+Generated on: 2026-12-16 10:31:00
 
 ```text
 orcid-mcp-server/
@@ -169,7 +169,8 @@ orcid-mcp-server/
 │   │       ├── format-date-range.ts
 │   │       ├── notices.ts
 │   │       ├── record-sources.ts
-│   │       └── third-party-text.ts
+│   │       ├── third-party-text.ts
+│   │       └── unsearchable-value.ts
 │   ├── services/
 │   │   └── orcid/
 │   │       ├── csv-search.ts
@@ -183,6 +184,8 @@ orcid-mcp-server/
 │   │       └── upstream-schemas.ts
 │   └── index.ts
 ├── tests/
+│   ├── config/
+│   │   └── server-config.test.ts
 │   ├── fuzz/
 │   │   ├── resources.fuzz.test.ts
 │   │   └── tools.fuzz.test.ts
@@ -240,6 +243,7 @@ orcid-mcp-server/
 │       ├── get-works.tool.test.ts
 │       ├── identifier-validation.tool.test.ts
 │       ├── pagination-caps.tool.test.ts
+│       ├── record-sources.test.ts
 │       ├── resolve-researcher-caps.tool.test.ts
 │       ├── resolve-researcher-extended.tool.test.ts
 │       ├── resolve-researcher-name-forms.tool.test.ts
@@ -272,6 +276,7 @@ orcid-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
