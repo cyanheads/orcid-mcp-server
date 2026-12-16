@@ -32,9 +32,7 @@ export function deprecatedIdNotice(requestedId: string, orcidId: string): string
  * and a request the call deadline left no time for included.
  */
 export type MergeCheck =
-  | { status: 'answered'; orcidId: string }
-  | { status: 'not_found' }
-  | { status: 'failed' };
+  { status: 'answered'; orcidId: string } | { status: 'not_found' } | { status: 'failed' };
 
 /**
  * Ask `/person`, which redirects a merged iD, whether `requestedId` was merged into another
