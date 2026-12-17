@@ -3,7 +3,8 @@
  * `fetch` boundary, so the real service and normalizers run. Titles and abstracts with inline
  * markup (#37) are checked for clean text on the works, work-detail, funding, and
  * research-resource tools and the works resource; the deposited citation is the one field
- * relayed verbatim. Organization, institution, and biography text carrying character
+ * relayed verbatim. Markup a record stores entity-encoded (#126) is checked on the works and
+ * work-detail tools and the works resource. Organization, institution, and biography text carrying character
  * references (#120) is checked for decoded text on every tool and resource that returns it.
  * @module tests/integration/markup-text.int.test
  */
@@ -121,6 +122,81 @@ describe('markup in ORCID free text', () => {
 
     expect(result.works[0]?.title).toBe(CLEAN_TITLE);
     expect(result.works[0]?.journalTitle).toBe('bioRxiv');
+  });
+});
+
+describe('entity-encoded markup in ORCID free text (#126)', () => {
+  const ENCODED_ID = '0009-0004-7328-8268';
+  const PUT_CODE = 236_928_091;
+  const TITLE =
+    'Phase p, T - diagram of layered CuCr&lt;sub&gt;0.9&lt;/sub&gt;In&lt;sub&gt;0.1&lt;/sub&gt;P&lt;sub&gt;2&lt;/sub&gt;S&lt;sub&gt;6&lt;/sub&gt; crystals';
+  const CLEAN = 'Phase p, T - diagram of layered CuCr0.9In0.1P2S6 crystals';
+  const BASE = getServerConfig().orcidApiBaseUrl.replace(/\/$/, '');
+  const title = { title: { value: TITLE } };
+  const encodedHttp = createFetchMock([
+    {
+      method: 'GET',
+      match: `${BASE}/${ENCODED_ID}/works`,
+      respond: () =>
+        Response.json({
+          group: [{ 'work-summary': [{ 'put-code': PUT_CODE, title, type: 'journal-article' }] }],
+        }),
+    },
+    {
+      method: 'GET',
+      match: `${BASE}/${ENCODED_ID}/works/${PUT_CODE}`,
+      respond: () =>
+        Response.json({
+          bulk: [
+            {
+              work: {
+                'put-code': PUT_CODE,
+                title,
+                'short-description':
+                  '&lt;p&gt;Emitters at &lt;z&gt; = 1.43.&lt;/p&gt;&lt;p&gt;&lt;i&gt;In vivo&lt;/i&gt;, p &lt; 0.05.&lt;/p&gt;',
+              },
+            },
+          ],
+        }),
+    },
+  ]);
+
+  beforeAll(() => {
+    http.restore();
+    encodedHttp.install();
+  });
+
+  afterAll(() => {
+    encodedHttp.restore();
+    http.install();
+  });
+
+  it('orcid_get_works and the works resource return the title with no tags', async () => {
+    const result = await runToolContract(orcidGetWorks, { orcid_id: ENCODED_ID });
+    const { works } = result.structuredContent as { works: { title?: string }[] };
+    expect(works[0]?.title).toBe(CLEAN);
+    expect(textOf(result)).toContain(`### ${CLEAN}`);
+    expect(textOf(result)).not.toContain('sub>');
+
+    const ctx = createMockContext({ errors: researcherWorksResource.errors });
+    const params = researcherWorksResource.params!.parse({ orcid_id: ENCODED_ID });
+    const resource = await researcherWorksResource.handler(params, ctx);
+    expect(resource.works[0]?.title).toBe(CLEAN);
+  });
+
+  it('orcid_get_work_detail strips the abstract and keeps a < or > that is no tag', async () => {
+    const result = await runToolContract(orcidGetWorkDetail, {
+      orcid_id: ENCODED_ID,
+      put_codes: [PUT_CODE],
+    });
+    const { works } = result.structuredContent as {
+      works: { title?: string; abstract?: string }[];
+    };
+    const abstract = 'Emitters at <z> = 1.43. In vivo, p < 0.05.';
+    expect(works[0]?.title).toBe(CLEAN);
+    expect(works[0]?.abstract).toBe(abstract);
+    expect(textOf(result)).toContain(`## ${CLEAN}`);
+    expect(textOf(result)).toContain(`**Abstract:**\n> ${abstract}`);
   });
 });
 

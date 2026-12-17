@@ -1,10 +1,11 @@
 /**
  * @fileoverview Free-text boundary of the normalizers. Inline markup ORCID relays from
  * depositing systems is stripped from work, funding, and research-resource titles and
- * abstracts (#37); organization, department, role, institution, and biography text has its
- * character references decoded and keeps any tag-shaped text (#120). Unmarked text,
- * identifiers, and the deposited citation pass through untouched. Title fixtures are verbatim
- * values from the live record 0000-0001-9161-999X; organization and biography fixtures quote
+ * abstracts, whether deposited as tags (#37) or entity-encoded (#126); organization,
+ * department, role, institution, and biography text has its character references decoded and
+ * keeps any tag-shaped text (#120). Unmarked text, identifiers, and the deposited citation pass
+ * through untouched. Title fixtures are verbatim values from the live record
+ * 0000-0001-9161-999X unless a comment names another; organization and biography fixtures quote
  * the live records each test names.
  * @module tests/services/orcid/normalizers-text.test
  */
@@ -39,6 +40,9 @@ const HERITABLE_TITLE =
 /** Excerpt of the live abstract of put-code 211108320 — `<h4>` headings fused to prose. */
 const H4_ABSTRACT =
   '<h4>Background</h4>Group I self-splicing introns can now be examined in detail.<h4>Results</h4>Heavy-atom derivatives reveal folding of the entire domain.<h4>Conclusions</h4>Bound at specific sites.';
+/** Live title of put-code 236928091 on 0009-0004-7328-8268 — its markup stored encoded. */
+const ENCODED_TITLE =
+  'Phase p, T - diagram of layered CuCr&lt;sub&gt;0.9&lt;/sub&gt;In&lt;sub&gt;0.1&lt;/sub&gt;P&lt;sub&gt;2&lt;/sub&gt;S&lt;sub&gt;6&lt;/sub&gt; crystals';
 /** Live deposited BibTeX of put-code 215949395, markup included. */
 const IN_VIVO_BIBTEX =
   '@article{PPR:PPR1226445,\n\ttitle = {Amplified genome editing by  <i>in vivo</i>  editor production},\n\tauthor = {Ngo W and Doudna JA},\n\tdoi = {10.64898/2026.01.13.699115}\n}';
@@ -333,7 +337,7 @@ describe('work text boundary — markup is stripped to plain text', () => {
     expect(entry.detail.citation?.value).toBe(IN_VIVO_BIBTEX);
   });
 
-  it('decodes named and repeatedly encoded references, keeping decoded tags as text (#120)', () => {
+  it('decodes named and repeatedly encoded references, keeping a decoded name that is no tag (#120)', () => {
     const summary = summaryWith({
       title: { title: { value: 'Protein &amp; RNA: &amp;lt;tag&amp;gt; &#946;-sheet &#x3B1;' } },
       // 0000-0002-7459-2956 deposited this title with `&amp;ndash;`.
@@ -342,6 +346,46 @@ describe('work text boundary — markup is stripped to plain text', () => {
     assert(summary);
     expect(summary.title).toBe('Protein & RNA: <tag> β-sheet α');
     expect(summary.journalTitle).toBe('drug–herb/drug–drug interactions');
+  });
+
+  it('strips encoded markup from every work text field, and no other < or > (#126)', () => {
+    const clean = 'Phase p, T - diagram of layered CuCr0.9In0.1P2S6 crystals';
+    const detail = detailWith({
+      title: {
+        title: { value: ENCODED_TITLE },
+        subtitle: { value: 'Emitters at &lt;z&gt; = 1.43' },
+      },
+      'journal-title': { value: '&lt;i&gt;Ferroelectrics&lt;/i&gt;' },
+      'short-description':
+        '&lt;p&gt;&lt;b&gt;Aim&lt;/b&gt;&lt;/p&gt;&lt;p&gt;TiO&lt;inf&gt;2&lt;/inf&gt; at p &lt; 0.05&lt;/p&gt;',
+      citation: { 'citation-type': 'bibtex', 'citation-value': ENCODED_TITLE },
+    });
+    expect(detail.title).toBe(clean);
+    expect(detail.subtitle).toBe('Emitters at <z> = 1.43');
+    expect(detail.journalTitle).toBe('Ferroelectrics');
+    expect(detail.abstract).toBe('Aim TiO2 at p < 0.05');
+    expect(detail.citation?.value).toBe(ENCODED_TITLE);
+    expect(summaryWith({ title: { title: { value: ENCODED_TITLE } } })?.title).toBe(clean);
+  });
+
+  it('keeps encoded markup in an organization name as text (#126)', () => {
+    const [funding] = normalizeFundings(
+      {
+        group: [
+          {
+            'funding-summary': [
+              {
+                title: { title: { value: 'CO&lt;sub&gt;2&lt;/sub&gt; capture' } },
+                organization: { name: 'CO&lt;sub&gt;2&lt;/sub&gt; Value Europe' },
+              },
+            ],
+          },
+        ],
+      },
+      ORCID_ID,
+    );
+    expect(funding?.title).toBe('CO2 capture');
+    expect(funding?.funder?.name).toBe('CO<sub>2</sub> Value Europe');
   });
 
   it('drops a title that is nothing but markup rather than returning an empty string', () => {

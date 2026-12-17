@@ -2,9 +2,10 @@
  * @fileoverview Tests for the plain-text boundary applied to ORCID free text: the character
  * reference decoder (#120) — HTML named references, numeric references, references behind an
  * encoded-ampersand chain of any depth, and other nesting up to three passes — and
- * `toPlainText` (#37), which strips tags generically (inline formatting tags join their
- * neighbours, every other tag keeps a word boundary) and then decodes. Text with no tag or reference passes through unchanged, and cost stays linear on
- * adversarial input.
+ * `toPlainText`, which strips deposited tags whatever their name (#37), decodes, and strips the
+ * tags decoding reveals (#126). Phrase-level tags join their neighbours, every other tag keeps
+ * a word boundary, and a `<` or `>` that is no tag stays. Text with no tag or reference passes
+ * through unchanged, and cost stays linear on adversarial input.
  * @module tests/services/orcid/markup-text.test
  */
 
@@ -166,6 +167,37 @@ describe('toPlainText', () => {
     expect(toPlainText(input)).toBe(input);
   });
 
+  it.each([
+    ['a &lt; b &gt; c', 'a < b > c'],
+    ['1 &lt; x &lt; 3', '1 < x < 3'],
+    ['Λ &lt; 0, p&lt;0.05, n&gt;0 and n&lt;0', 'Λ < 0, p<0.05, n>0 and n<0'],
+    ['groups with a &lt; b and c = 3 &gt; d', 'groups with a < b and c = 3 > d'],
+    ['emitters at &lt;z&gt;= 1.43', 'emitters at <z>= 1.43'],
+    ['screw &lt;c&gt; and pyramidal &lt;c+a&gt; slip', 'screw <c> and pyramidal <c+a> slip'],
+    ['Interaction of basal &lt;a&gt; dislocations', 'Interaction of basal <a> dislocations'],
+    ['&lt; a &gt; Prismatic and &lt; a &gt; basal', '< a > Prismatic and < a > basal'],
+    ['the &lt;p&gt; of charged hadrons', 'the <p> of charged hadrons'],
+    ['reparto de &lt;b&gt; y &lt;v&gt; en', 'reparto de <b> y <v> en'],
+    ['&lt;u&gt;/&lt;v&gt; and &lt;i&gt;/&lt;j&gt;', '<u>/<v> and <i>/<j>'],
+    ['ZnO&lt;S&gt; films, Si&lt;B,S&gt;, PbTe &lt;Bi&gt;', 'ZnO<S> films, Si<B,S>, PbTe <Bi>'],
+    ['GaAs/δ&lt;Mn&gt;GaAs', 'GaAs/δ<Mn>GaAs'],
+    ['Span&lt;T&gt; in C#', 'Span<T> in C#'],
+    ['Politische Ökologie &lt;München&gt;', 'Politische Ökologie <München>'],
+  ])('keeps a decoded < or > that is not a tag: %j', (input, expected) => {
+    expect(toPlainText(input)).toBe(expected);
+  });
+
+  it('never pairs a decoded < with a > across a deposited tag', () => {
+    expect(toPlainText('mean &lt;<i>p</i>&gt; of')).toBe('mean <p> of');
+    expect(toPlainText('<mi>p</mi><mo>&lt;</mo><mn>0.05</mn>')).toBe('p < 0.05');
+    expect(toPlainText('1 &lt; <i>r</i> &lt; 2')).toBe('1 < r < 2');
+    expect(toPlainText('InSe&lt;RbNO<sub>3</sub>&gt; crystals')).toBe('InSe<RbNO3> crystals');
+  });
+
+  it('keeps a no-break space reference beside a deposited tag', () => {
+    expect(toPlainText('<i>E.</i>&nbsp;coli')).toBe('E.\u00A0coli');
+  });
+
   it('decodes character references after stripping tags (#120)', () => {
     expect(toPlainText('Protein &amp; RNA')).toBe('Protein & RNA');
     expect(toPlainText('Do Epstein&ndash;Barr <i>Virus</i>')).toBe('Do Epstein–Barr Virus');
@@ -213,15 +245,139 @@ describe('toPlainText', () => {
     for (const name of names) expect(toPlainText(`&${name};`)).toBe(`&${name};`);
   });
 
-  it('keeps an encoded tag as literal text rather than stripping it', () => {
-    expect(toPlainText('&lt;i&gt;literal&lt;/i&gt;')).toBe('<i>literal</i>');
-    expect(toPlainText('&lt;i&gt; &lt;/i&gt;')).toBe('<i> </i>');
+  it.each([
+    // 0009-0004-7328-8268, put-code 236928091.
+    [
+      'Phase p, T - diagram of layered CuCr&lt;sub&gt;0.9&lt;/sub&gt;In&lt;sub&gt;0.1&lt;/sub&gt;P&lt;sub&gt;2&lt;/sub&gt;S&lt;sub&gt;6&lt;/sub&gt; crystals',
+      'Phase p, T - diagram of layered CuCr0.9In0.1P2S6 crystals',
+    ],
+    // 0000-0001-5885-0006, put-code 111708245.
+    [
+      '&lt;title&gt;Cation environment in the CoBr&lt;formula&gt;&lt;inf&gt;&lt;roman&gt;2&lt;/roman&gt;&lt;/inf&gt;&lt;/formula&gt;/PEG systems&lt;/title&gt;',
+      'Cation environment in the CoBr2/PEG systems',
+    ],
+    // 0000-0001-8604-3391, put-code 33948486.
+    ['ruthenium( &lt;scp&gt;ii&lt;/scp&gt; ) sensitizers', 'ruthenium( ii ) sensitizers'],
+    // 0000-0001-7429-1611, put-code 187971636.
+    [
+      'Schneider\'s &lt;inline-formula&gt;&lt;tex-math id="M1"&gt;$ p $&lt;/tex-math&gt;&lt;/inline-formula&gt;-adic',
+      "Schneider's $ p $-adic",
+    ],
+    // 0000-0002-2254-5103, put-code 31696922.
+    ['ZnO on &lt;equation&gt;R&lt;/equation&gt;-plane sapphire', 'ZnO on R-plane sapphire'],
+    // 0000-0002-5633-7396, put-code 76635277: an attribute with an empty value.
+    ['striking factors &lt;TITLE lang=""&gt;Imitator', 'striking factors Imitator'],
+    // 0000-0002-0475-3320, put-code 121320330: an attribute with no quotes.
+    ['Strongly Nano &lt;img src=image/1_01.gif&gt;-connectedness', 'Strongly Nano -connectedness'],
+    ['line&lt;br&gt;break&lt;br/&gt;and&lt;br /&gt;more', 'line break and more'],
+    ['&lt;p align="center"&gt;&lt;strong&gt;T&lt;/strong&gt;itle&lt;/p&gt;', 'Title'],
+    ['&lt;jats:p&gt;un&lt;jats:italic&gt;bound&lt;/jats:italic&gt;ed&lt;/jats:p&gt;', 'unbounded'],
+    ['Slag Concrete&lt;O:P&gt;&lt;/O:P&gt;', 'Slag Concrete'],
+    ['by  &lt;em&gt;in vivo&lt;/em&gt;  editor', 'by in vivo editor'],
+    ['&#60;i&#62;Homo&#x3C;/i&#x3E; sapiens', 'Homo sapiens'],
+    ['half &lt;i>encoded&lt;/i>', 'half encoded'],
+  ])('strips a known tag a record stores encoded: %j', (input, expected) => {
+    expect(toPlainText(input)).toBe(expected);
   });
 
-  it('keeps a tag that only repeated decoding produces as literal text', () => {
-    expect(toPlainText('&amp;lt;i&amp;gt;x&amp;lt;/i&amp;gt;')).toBe('<i>x</i>');
-    expect(toPlainText('H&amp;amp;lt;sub&amp;amp;gt;2&amp;amp;lt;/sub&amp;amp;gt;O')).toBe(
-      'H<sub>2</sub>O',
+  it('strips encoded tags whose slash is escaped, and deposited ones', () => {
+    // 0000-0003-2741-6172, put-code 161785010.
+    expect(
+      toPlainText(
+        '&lt;xhtml:span xml:lang=\\"en\\"&gt;part of the &lt;a href=\\"https:\\/\\/x.org\\"&gt;Bacterial Mechanisms&lt;\\/a&gt; collection.&lt;br \\/&gt;&lt;br\\/&gt;&lt;\\/xhtml:span&gt;',
+      ),
+    ).toBe('part of the Bacterial Mechanisms collection.');
+    expect(toPlainText('Arctic Shelf CO<sub>2<\\/sub>Sea-Air')).toBe('Arctic Shelf CO2Sea-Air');
+  });
+
+  it('strips a tag with a space after < when it has a quoted attribute or is closed', () => {
+    // An excerpt of 0000-0002-3967-8746, put-code 40049345.
+    expect(
+      toPlainText(
+        "High-efficiency&lt; equation&gt;&lt; font face='verdana'&gt; Ga&lt;/font&gt;&lt; font face='verdana'&gt; As&lt;/font&gt;&lt;/equation&gt; triple-junction",
+      ),
+    ).toBe('High-efficiency Ga As triple-junction');
+    expect(toPlainText('&lt; font size=2&gt; and &lt; b n=20; CI &gt; 3')).toBe(
+      '< font size=2> and < b n=20; CI > 3',
+    );
+  });
+
+  it('strips any name the text closes, and keeps it where nothing closes it', () => {
+    // 0009-0006-4095-8370 and 0000-0001-6423-017X.
+    expect(toPlainText('clinical &lt;h&gt;versus&lt;/h&gt; subclinical')).toBe(
+      'clinical versus subclinical',
+    );
+    expect(toPlainText('The letter (sic) &lt; h &gt; and laryngeal')).toBe(
+      'The letter (sic) < h > and laryngeal',
+    );
+    expect(toPlainText('&lt;I&gt;Dendryphantes&lt;/i&gt; Araneae')).toBe('Dendryphantes Araneae');
+    expect(toPlainText('a &lt;a&gt; slip, &lt;q&gt;x&lt;/q&gt;')).toBe('a <a> slip, x');
+  });
+
+  it.each([
+    // 0000-0002-6761-9321, put-code 225140380.
+    ['&lt;b&gt;Consumer insight', 'Consumer insight'],
+    // 0000-0001-7741-9561, put-code 163885927.
+    ['development study&lt;p&gt;Kişisel Siber', 'development study Kişisel Siber'],
+    // 0000-0002-7950-5524, put-code 178572480, shortened.
+    [
+      '&lt;b&gt;Elba: una pionera &lt;/b&gt;&lt;br/&gt;&lt;i&gt; Elba: a pioneer &lt;i&gt;',
+      'Elba: una pionera Elba: a pioneer',
+    ],
+    ['YBaCuO&lt;BOLD&gt;&lt;ITALIC&gt;y film', 'YBaCuOy film'],
+  ])('strips an encoded tag that is never closed: %j', (input, expected) => {
+    expect(toPlainText(input)).toBe(expected);
+  });
+
+  it('keeps an unclosed one-letter or chemical-symbol name that does not open onto a word', () => {
+    for (const text of ['<b> y', '<i>/', '<p>, the', '<s>z', '<q>x', '<a>b', '<S>x', '<Br>x']) {
+      const encoded = text.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+      expect(toPlainText(`of ${encoded}`)).toBe(`of ${text}`);
+    }
+  });
+
+  it('applies one spacing rule across deposited and encoded tags', () => {
+    // 0000-0003-0091-8615, put-code 172390691.
+    expect(toPlainText('in SF&lt;u&gt;<sub>6</sub>&lt;/u&gt;/N<sub>2</sub> gas')).toBe(
+      'in SF6/N2 gas',
+    );
+    // 0000-0002-8137-1983.
+    expect(toPlainText('Al<sub>&lt;italic&gt;x&lt;/italic&gt;</sub>In')).toBe('AlxIn');
+    expect(toPlainText('one<i>&lt;br&gt;two</i>')).toBe('one two');
+    expect(toPlainText('one <i>&lt;b&gt; two&lt;/b&gt;</i>')).toBe('one two');
+    expect(toPlainText('<a title="p &lt; q">link</a> text')).toBe('link text');
+    expect(toPlainText('<a title="&lt;b&gt;">x</a>&lt;b&gt; y')).toBe('x<b> y');
+  });
+
+  it('gives encoded MathML the spacing deposited MathML gets', () => {
+    const math =
+      '<mml:math><mml:msub><mml:mi>WO</mml:mi><mml:mn>3</mml:mn></mml:msub></mml:math> films';
+    const encoded = math.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    expect(toPlainText(math)).toBe('WO 3 films');
+    expect(toPlainText(encoded)).toBe('WO 3 films');
+  });
+
+  it('strips a tag encoded more than once', () => {
+    // 0000-0001-5569-9718 stores its titles encoded twice.
+    expect(
+      toPlainText(
+        '&amp;lt;i&amp;gt;c&amp;lt;/i&amp;gt;-C&amp;lt;sub&amp;gt;4&amp;lt;/sub&amp;gt;F',
+      ),
+    ).toBe('c-C4F');
+    expect(toPlainText('H&amp;amp;lt;sub&amp;amp;gt;2&amp;amp;lt;/sub&amp;amp;gt;O')).toBe('H2O');
+    expect(toPlainText('a &amp;lt; b &amp;gt; c')).toBe('a < b > c');
+  });
+
+  it('joins phrase-level names beyond HTML, deposited or encoded', () => {
+    expect(toPlainText('TiO<inf>2</inf> and Ru(<scp>II</scp>)')).toBe('TiO2 and Ru(II)');
+    expect(toPlainText('TiO&lt;inf&gt;2&lt;/inf&gt; and Ru(&lt;scp&gt;II&lt;/scp&gt;)')).toBe(
+      'TiO2 and Ru(II)',
+    );
+    expect(toPlainText('the blazar <ASTROBJ>AO 0235+164</ASTROBJ>. The')).toBe(
+      'the blazar AO 0235+164. The',
+    );
+    expect(toPlainText('<jats:named-content>M. tuberculosis</jats:named-content>-induced')).toBe(
+      'M. tuberculosis-induced',
     );
   });
 
@@ -231,6 +387,10 @@ describe('toPlainText', () => {
     expect(toPlainText('')).toBeUndefined();
     expect(toPlainText('<i> </i>')).toBeUndefined();
     expect(toPlainText('<br/>')).toBeUndefined();
+    expect(toPlainText('&lt;i&gt; &lt;/i&gt;')).toBeUndefined();
+    expect(toPlainText('&lt;p&gt;&lt;/p&gt;')).toBeUndefined();
+    expect(toPlainText('&lt;br&gt;')).toBeUndefined();
+    expect(toPlainText('<b>&lt;sup&gt;&lt;/sup&gt;</b>')).toBeUndefined();
   });
 
   it('leaves no tag behind, joins at inline tags, spaces at the rest, and is idempotent', () => {
@@ -347,6 +507,70 @@ describe('reference decoding cost grows linearly (#120)', () => {
 
   it.each(shapes)('%s', { timeout: 0 }, (_, build) => {
     expectLinearCpu(decodeEntities, build, { microsPerChar: 1 });
+    expectLinearCpu(toPlainText, build, { microsPerChar: 1 });
+  });
+});
+
+describe('encoded tag stripping cost grows linearly', () => {
+  const times = (unit: string, size: number) => unit.repeat(Math.ceil(size / unit.length));
+
+  /** Each shape's input, and the output it must give at every size. */
+  const shapes: [string, (size: number) => string, (input: string) => string][] = [
+    ['repeated openers', (n) => times('&lt;', n), (s) => s.replaceAll('&lt;', '<')],
+    ['repeated openers with a name', (n) => times('&lt;a', n), (s) => s.replaceAll('&lt;', '<')],
+    ['repeated openers with a gap', (n) => times('&lt; ', n), (s) => s.replaceAll('&lt;', '<')],
+    ['an opener then spaces', (n) => `&lt;${' '.repeat(n)}x`, (s) => s.replaceAll('&lt;', '<')],
+    ['an unfinished name', (n) => `&lt;${'a'.repeat(n)}`, (s) => s.replaceAll('&lt;', '<')],
+    ['an unfinished closing name', (n) => `&lt;/${'a-'.repeat(n / 2)}`, (s) => `<${s.slice(4)}`],
+    ['a closing name then spaces', (n) => `&lt;/a${' '.repeat(n)}x`, (s) => `<${s.slice(4)}`],
+    ['a name then spaces', (n) => `&lt;a${' '.repeat(n)}x`, (s) => `<${s.slice(4)}`],
+    ['an unfinished attribute run', (n) => `&lt;a ${'x '.repeat(n / 2)}b`, (s) => `<${s.slice(4)}`],
+    [
+      'unfinished tags with attributes',
+      (n) => times('&lt;a b=c ', n),
+      (s) => s.replaceAll('&lt;', '<'),
+    ],
+    [
+      'an attribute name with no value',
+      (n) => `x&lt;a ${'b'.repeat(n)}&gt;y`,
+      (s) => s.replaceAll('&lt;', '<').replaceAll('&gt;', '>'),
+    ],
+    [
+      'an attribute name, then spaces',
+      (n) => `x&lt;a b${' '.repeat(n)}c&gt;y`,
+      (s) => s.replaceAll('&lt;', '<').replaceAll('&gt;', '>'),
+    ],
+    ['an unclosed attribute value', (n) => `x&lt;a b="${'c '.repeat(n / 2)}&gt;y`, () => 'xy'],
+    ['nested tags', (n) => `${times('&lt;b&gt;', n / 2)}x${times('&lt;/b&gt;', n / 2)}`, () => 'x'],
+    [
+      'unclosed names',
+      (n) => `${times('&lt;z&gt;', n)}x`,
+      (s) => s.replaceAll('&lt;', '<').replaceAll('&gt;', '>'),
+    ],
+    [
+      'overlapping openers',
+      (n) => `${times('&lt;a&lt;br&gt;', n)}x`,
+      (s) => s.replaceAll('&lt;a&lt;br&gt;', '<a '),
+    ],
+    [
+      'spaces inside a tag pair',
+      (n) => `x&lt;i&gt;a${' '.repeat(n)}b&lt;/i&gt;y`,
+      (s) => s.replaceAll(/&lt;\/?i&gt;/g, ''),
+    ],
+    ['deposited and encoded tags', (n) => `${times('<i>&lt;b&gt;</i>&lt;/b&gt;', n)}x`, () => 'x'],
+    [
+      'one long line ending in a break',
+      (n) => `${times('1 &lt; x ', n)}\ny`,
+      (s) => s.replaceAll('&lt;', '<'),
+    ],
+    ['breaks throughout', (n) => `x${times('&lt;br&gt;\r\n', n)}y`, () => 'x y'],
+  ];
+
+  it.each(shapes)('%s', { timeout: 0 }, (_, build, expected) => {
+    for (let size = 5_000; size <= 320_000; size *= 2) {
+      const input = build(size);
+      expect(toPlainText(input) === expected(input), `${size} characters`).toBe(true);
+    }
     expectLinearCpu(toPlainText, build, { microsPerChar: 1 });
   });
 });
