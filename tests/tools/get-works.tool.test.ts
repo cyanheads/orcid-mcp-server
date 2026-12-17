@@ -1115,6 +1115,7 @@ describe('orcidGetWorks', () => {
         ],
         ['a DOI deposited percent-encoded', TEA, 56462798],
         ['a DOI deposited with an escaped prefix slash', '10.1177/002248718303400302', 56462689],
+        ['a DOI typed with an escaped prefix slash', '10.1177%2F002248718303400302', 56462689],
         [
           'a DOI whose normalized value ORCID cut at its ampersand',
           '10.1207/s15327051hci2001&2_7',

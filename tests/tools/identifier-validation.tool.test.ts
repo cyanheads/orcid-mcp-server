@@ -9,7 +9,7 @@ import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-r
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 import { DOI_INPUT_PATTERN, PMID_INPUT_PATTERN } from '@/services/orcid/solr-query.js';
 
-const expandedSearch = vi.fn(async () => ({ numFound: 0, results: [] }));
+const expandedSearch = vi.fn(async (_request: { q: string }) => ({ numFound: 0, results: [] }));
 vi.mock('@/services/orcid/orcid-service.js', () => ({
   getOrcidService: () => ({ expandedSearch }),
 }));
@@ -57,6 +57,18 @@ describe.each([orcidSearchResearchers, orcidResolveResearcher])(
         ).toBe(true);
         expect(advertised.test(field === 'doi' ? 'doi:' : 'PMID:')).toBe(false);
       }
+    });
+    it('searches a DOI with a percent-encoded registrant slash as the DOI itself', async () => {
+      const identity = definition.name === 'orcid_search_researchers' ? {} : { name: 'Jane Roe' };
+      const queryFor = async (doi: string) => {
+        expandedSearch.mockClear();
+        const result = await runToolContract(definition, { ...identity, doi });
+        expect(result.isError).not.toBe(true);
+        return expandedSearch.mock.calls.map(([request]) => request.q);
+      };
+      const plain = await queryFor('10.1177/002248718303400302');
+      expect(plain[0]).toContain('002248718303400302');
+      expect(await queryFor('10.1177%2F002248718303400302')).toEqual(plain);
     });
     it.each([
       { doi: 'https://doi.org/' },

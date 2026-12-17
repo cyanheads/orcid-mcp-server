@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DOI_INPUT_PATTERN,
   DOI_VALUE_PATTERN,
+  doiInputClause,
   doiSelfClause,
   escapeSolrValue,
   grantNumberMatcher,
@@ -412,6 +413,44 @@ describe('doiSelfClause (#84)', () => {
    */
   const matches = (clause: string, deposit: string) =>
     new RegExp(`^(?:${regexBody(clause)})$`).test(deposit);
+
+  describe('the separator after the registrant (#132)', () => {
+    it.each([
+      ['10.1177%2F002248718303400302', '10.1177/002248718303400302'],
+      ['10.1177%2f002248718303400302', '10.1177/002248718303400302'],
+      ['doi:10.1177%2F002248718303400302', '10.1177/002248718303400302'],
+      [' https://doi.org/10.1177%2f002248718303400302 ', '10.1177/002248718303400302'],
+      // A registrant can have dotted parts.
+      ['10.1000.10/123', '10.1000.10/123'],
+      ['10.1000.10.2%2F123', '10.1000.10.2/123'],
+    ])('accepts %s and builds the clauses of %s', (value, bare) => {
+      expect(DOI_INPUT_PATTERN.test(value)).toBe(true);
+      expect(DOI_VALUE_PATTERN.test(value)).toBe(true);
+      expect(normalizeDoi(value)).toBe(bare);
+      expect(doiInputClause(value)).toBe(doiInputClause(bare));
+      expect(doiInputClause(value, 'typed')).toBe(doiInputClause(bare, 'typed'));
+    });
+
+    it('decodes only the separator in the typed clause', () => {
+      expect(doiInputClause('10.1000%2Fa%2Fb%3Cc', 'typed')).toBe(
+        doiSelfClause('10.1000/a%2Fb%3Cc', 'typed'),
+      );
+    });
+
+    it.each([
+      '10.1177%2F',
+      '10.1177%2',
+      '10.1177%252F0022487',
+      '10.1177%3A0022487',
+      '10..1177/0022487',
+      '10.1177.abc/0022487',
+      '10.%2F0022487',
+      '%2F0022487',
+    ])('rejects %s', (value) => {
+      expect(DOI_INPUT_PATTERN.test(value)).toBe(false);
+      expect(DOI_VALUE_PATTERN.test(value)).toBe(false);
+    });
+  });
 
   it.each(['https://www.doi.org/', 'http://www.doi.org/', 'www.doi.org/', 'HTTPS://WWW.DOI.ORG/'])(
     'round-trips a deposited DOI through %s (#102)',

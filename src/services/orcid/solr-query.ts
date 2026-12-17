@@ -8,9 +8,9 @@
  * as each record deposited it, so a DOI is decoded first and its clause matches every letter
  * case, URL form, and escaped spelling of its punctuation (`%3C`, `&lt;`).
  * Both builders also read byline initials out of name values ("J. Doudna"), and spell a value
- * every way ORCID's unfolded text fields may hold it (accents, apostrophes). This is the single
- * place that handles all of it, mirroring the one-small-file-per-shared-concern pattern of
- * `orcid-id.ts`.
+ * out in the forms ORCID's unfolded text fields hold it in (as typed, unaccented, with either
+ * apostrophe); `accent-spellings.ts` adds the ones a value does not give. This is the single place
+ * that handles the rest, mirroring the one-small-file-per-shared-concern pattern of `orcid-id.ts`.
  * @module services/orcid/solr-query
  */
 
@@ -66,26 +66,26 @@ export function toNfc(value: string): string {
 }
 
 /** Both apostrophes a record writes a name, institution, or keyword with. */
-const APOSTROPHES = /['’]/g;
+export const APOSTROPHES = /['’]/g;
 
 /**
- * Which spellings a clause searches: every spelling ORCID may hold a value in, or only the value
- * as typed, the shorter form a search sends when every spelling would make the request longer
- * than ORCID accepts (#117).
+ * Which spellings a clause spells out: every one the value gives ({@link phraseSpellings}), or only
+ * the value as typed, the shorter form a search sends when every spelling would make the request
+ * longer than ORCID accepts (#117).
  */
 export type Spelling = 'all' | 'typed';
 
 /**
- * The quoted phrase for each spelling ORCID may hold `value` in, followed by `suffix` (a slop
- * such as `~1`, or a boost such as `^4`), ORed in one parenthesized group when there are several:
+ * The quoted phrase for each spelling of `value` the value itself gives, followed by `suffix` (a
+ * slop such as `~1`, or a boost such as `^4`), ORed in one parenthesized group when there are several:
  * the expression after a field name (`affiliation-org-name:` + this). ORCID folds accents and
  * curly apostrophes only in `given-and-family-names`; in every other text field a record matches
  * only the spelling it was written in. The spellings are the value as typed, in {@link toNfc}
  * form, with every apostrophe as U+0027 and with every one as U+2019, and each of those through
  * {@link foldLatinLetters}: the value as typed first, then up to five more (a value mixing both
  * apostrophes keeps its own spelling beside the two single-apostrophe ones). A value with neither
- * an apostrophe nor a Latin letter to fold stays one phrase, exactly as before. An unaccented
- * value has no accented spelling to add.
+ * an apostrophe nor a Latin letter to fold stays one phrase. The accented spellings of an
+ * unaccented letter cannot be listed as phrases; `accentClause` matches those.
  *
  * @param value - A structured value as the caller supplied it.
  * @param suffix - Appended to every phrase.
@@ -134,18 +134,33 @@ export function isGrantNumberPrefix(value: string): boolean {
 }
 
 /**
- * One part of a grant number as ORCID's tokenizer splits it. An underscore joins anything; a
+ * One part of a value as ORCID's tokenizer splits it. An underscore joins anything; a
  * period, colon, or apostrophe joins two letters; a period, comma, semicolon, or apostrophe
  * joins two digits; every other separator splits (`016.Vidi.189.078` → 016, Vidi, 189.078).
  * Each Han or Hiragana character is its own part, and Katakana runs apart from other letters.
  */
-const GRANT_NUMBER_PART =
+const INDEXED_PART =
   /[\p{Script=Han}\p{Script=Hiragana}]|[\p{Script=Katakana}\u30FC]+|(?:(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u30FC])[\p{Alphabetic}\p{M}\p{Nd}_]|(?<=[\p{Alphabetic}\p{M}])[.:'’·](?=\p{Alphabetic})|(?<=\p{Nd})[.,;'’](?=\p{Nd}))+/gu;
 
+/**
+ * The parts of `value` ORCID's index holds, in order and in the letter case given. `complete` is
+ * false when ORCID also indexes something in `value` that is no such part: an emoji, or a keycap or
+ * flag sequence.
+ *
+ * @param value - A value in {@link toNfc} form.
+ */
+export function indexedParts(value: string): { parts: string[]; complete: boolean } {
+  const parts: string[] = [];
+  const rest = value.replace(INDEXED_PART, (part) => {
+    if (!isSearchableValue(part)) return part;
+    parts.push(part);
+    return ' ';
+  });
+  return { parts, complete: !isSearchableValue(rest) };
+}
+
 function grantNumberParts(value: string): string[] {
-  return (value.match(GRANT_NUMBER_PART) ?? [])
-    .filter(isSearchableValue)
-    .map((part) => part.toLowerCase());
+  return indexedParts(value).parts.map((part) => part.toLowerCase());
 }
 
 /**
@@ -188,8 +203,16 @@ function advertisedPrefix(pattern: RegExp): string {
     .replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
 }
 
-/** Flag-free body of a complete bare or prefixed DOI (shared by required and optional patterns). */
-const DOI_VALUE_BODY = `(?:${advertisedPrefix(IDENTIFIER_PREFIXES.doi)}\\s*)?10\\.[0-9]+/\\S+`;
+/**
+ * Flag-free body of a complete bare or prefixed DOI (shared by required and optional patterns).
+ * The registrant starts with a digit and holds digits and the dots that subdivide it
+ * (`10.1000.10`), and the slash after it may be percent-encoded, as a browser's address bar copies
+ * it.
+ */
+const DOI_VALUE_BODY = `(?:${advertisedPrefix(IDENTIFIER_PREFIXES.doi)}\\s*)?10\\.[0-9][0-9.]*(?:/|%2[Ff])\\S+`;
+
+/** The registrant and the percent-encoded slash that ends it, at the start of a bare DOI. */
+const ENCODED_REGISTRANT_SEPARATOR = /^(10[.0-9]+)%2[Ff]/;
 
 /** Required non-blank DOI input: a complete bare or prefixed DOI, with optional padding. */
 export const DOI_VALUE_PATTERN = new RegExp(`^\\s*${DOI_VALUE_BODY}\\s*$`);
@@ -321,16 +344,17 @@ export function doiSelfClause(doi: string, spelling: Spelling = 'all'): string {
 /**
  * The `doi-self` clause for a caller's DOI input. With `'all'`, the DOI's escaped punctuation is
  * decoded ({@link stripIdentifierPrefix}) and every stored spelling of it matched; with
- * `'typed'`, the DOI is matched exactly as the caller supplied it, prefix stripped but nothing
- * decoded, so the shorter clause matches what the caller typed (`%3C` stays `%3C`).
+ * `'typed'`, the DOI is matched exactly as the caller supplied it, prefix stripped and only the
+ * slash after the registrant decoded, so the shorter clause matches what the caller typed (`%3C`
+ * stays `%3C`) and still reaches the records that store that slash as itself.
  *
  * @param value - A nonblank `doi` input that passed the DOI input pattern.
  * @param spelling - Which spellings the clause matches.
  */
 export function doiInputClause(value: string, spelling: Spelling = 'all'): string {
-  return spelling === 'typed'
-    ? doiSelfClause(value.trim().replace(IDENTIFIER_PREFIXES.doi, '').trim(), 'typed')
-    : doiSelfClause(stripIdentifierPrefix('doi', value));
+  if (spelling === 'all') return doiSelfClause(stripIdentifierPrefix('doi', value));
+  const bare = value.trim().replace(IDENTIFIER_PREFIXES.doi, '').trim();
+  return doiSelfClause(bare.replace(ENCODED_REGISTRANT_SEPARATOR, '$1/'), 'typed');
 }
 
 /**

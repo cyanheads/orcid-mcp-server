@@ -24,6 +24,7 @@ describe('identifier grammar CPU bounds', { timeout: 30_000 }, () => {
 
   it.each([
     ['DOI digit run', DOI_INPUT_PATTERN, (n: number) => `10.${'1'.repeat(n)}x`],
+    ['DOI registrant digit run', DOI_INPUT_PATTERN, (n: number) => `10.${'1.'.repeat(n / 2)}x`],
     ['PMID digit run', PMID_INPUT_PATTERN, (n: number) => `${'1'.repeat(n)}x`],
     ['DOI whitespace', DOI_INPUT_PATTERN, (n: number) => `${' '.repeat(n)}x`],
     ['PMID whitespace', PMID_INPUT_PATTERN, (n: number) => `${' '.repeat(n)}x`],
@@ -47,6 +48,7 @@ describe('identifier grammar CPU bounds', { timeout: 30_000 }, () => {
   describe('DOI_VALUE_PATTERN and normalizeDoi linear CPU growth (#91)', () => {
     const shapes: [string, (n: number) => string][] = [
       ['digit run ending in mismatch', (n) => `10.${'1'.repeat(n)}x`],
+      ['registrant parts ending in mismatch', (n) => `10.${'1.'.repeat(n / 2)}x`],
       ['leading whitespace ending in mismatch', (n) => `${' '.repeat(n)}x`],
       ['prefix with whitespace and mismatch', (n) => `doi:${' '.repeat(n)}x`],
       ['valid DOI with trailing whitespace and mismatch', (n) => `10.1/x${' '.repeat(n)}y`],
