@@ -1,12 +1,12 @@
 /**
- * @fileoverview The notice part both search tools give when a request is sent with each value only
- * as typed (#117, #121): what each narrowed value lost, the DOI's escaped punctuation apart from
- * the accent and apostrophe variants of every other value.
+ * @fileoverview The notice parts both search tools give when a request leaves spellings out: only the
+ * accents a value does not type (#130), or every spelling but the value as typed (#117, #121), the
+ * DOI's escaped punctuation apart from the accent and apostrophe variants of every other value.
  * @module tests/tools/notices.test
  */
 
 import { describe, expect, it } from 'vitest';
-import { typedOnlyNotice } from '@/mcp-server/tools/notices.js';
+import { accentsLeftOutNotice, typedOnlyNotice } from '@/mcp-server/tools/notices.js';
 
 describe('typedOnlyNotice', () => {
   it.each([
@@ -33,5 +33,14 @@ describe('typedOnlyNotice', () => {
     ],
   ])('names %j and DOI %j', (texts, doi, notice) => {
     expect(typedOnlyNotice(texts, doi)).toBe(notice);
+  });
+});
+
+describe('accentsLeftOutNotice (#130)', () => {
+  it('names each value, and is empty when there is none', () => {
+    expect(accentsLeftOutNotice([])).toBe('');
+    expect(accentsLeftOutNotice(['family_name', 'affiliation'])).toBe(
+      'family_name and affiliation matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.',
+    );
   });
 });

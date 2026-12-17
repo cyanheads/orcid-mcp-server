@@ -9,6 +9,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
 import type { ExpandedSearchResult } from '@/services/orcid/types.js';
+import { spelledOut } from '../helpers/search-query.js';
 
 const mockExpandedSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
@@ -167,7 +168,7 @@ describe('orcidResolveResearcher — name match types', () => {
     );
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe(
+    expect(spelledOut(callParams.q)).toBe(
       '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))',
     );
     expect(result.candidates[0]!.nameMatchType).toBe('exact');
@@ -322,7 +323,7 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     // Embedded quotes are escaped so they cannot break out of the phrase into a raw clause.
-    expect(callParams.q).toBe(
+    expect(spelledOut(callParams.q)).toBe(
       '(given-and-family-names:"Jean \\"Bob\\" Smith"^4 OR (credit-name:"Jean \\"Bob\\" Smith" -given-and-family-names:"Jean \\"Bob\\" Smith"))',
     );
   });
@@ -355,7 +356,7 @@ describe('orcidResolveResearcher — Solr value escaping (#18)', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe(
+    expect(spelledOut(callParams.q)).toBe(
       `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${SCIENCE_DOI}`,
     );
   });
@@ -1211,7 +1212,7 @@ describe('orcidResolveResearcher — published credit names (#103)', () => {
     const q =
       '(given-and-family-names:"Wei Zhang"^4 OR (credit-name:"Wei Zhang" -given-and-family-names:"Wei Zhang")) AND affiliation-org-name:"Xinjiang University"';
     mockExpandedSearch.mockImplementation(async (params: { q: string }) =>
-      params.q === q
+      spelledOut(params.q) === q
         ? {
             numFound: 2,
             results: [
@@ -1270,7 +1271,10 @@ describe('orcidResolveResearcher — published credit names (#103)', () => {
       '(given-and-family-names:"W. Zhang"^4 OR (credit-name:"W. Zhang" -given-and-family-names:"W. Zhang")) AND pmid-self:"32747819"';
     const byline =
       '(given-and-family-names:("Zhang" AND W*) OR credit-name:("Zhang" AND W*)) AND pmid-self:"32747819"';
-    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([exact, byline]);
+    expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
+      exact,
+      byline,
+    ]);
     expect(result.structuredContent).toMatchObject({
       primaryQuery: exact,
       primaryTotalFound: 0,
@@ -1308,7 +1312,9 @@ describe('orcidResolveResearcher — hyphenated initials (#100)', () => {
       const query = `(given-and-family-names:${expression} OR credit-name:${expression})`;
       const researcher = { ...baseCandidate, givenNames, familyNames: surname };
       mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
-        q === query ? { numFound: 1, results: [researcher] } : { numFound: 0, results: [] },
+        spelledOut(q) === query
+          ? { numFound: 1, results: [researcher] }
+          : { numFound: 0, results: [] },
       );
 
       const result = await runToolContract(orcidResolveResearcher, { name });

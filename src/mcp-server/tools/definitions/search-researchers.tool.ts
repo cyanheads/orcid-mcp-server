@@ -5,11 +5,26 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { indexedPlaceholderNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
-import { clampNotice, joinNotices, typedOnlyNotice } from '@/mcp-server/tools/notices.js';
+import {
+  accentsLeftOutNotice,
+  clampNotice,
+  joinNotices,
+  typedOnlyNotice,
+} from '@/mcp-server/tools/notices.js';
+import {
+  isAbortError,
+  passesThrough,
+  queryFailedMessage,
+} from '@/mcp-server/tools/search-failure.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
 import { unsearchableValue } from '@/mcp-server/tools/unsearchable-value.js';
+import {
+  everySpellingClause,
+  referencePhrases,
+  takesAccents,
+} from '@/services/orcid/accent-spellings.js';
 import { getOrcidService } from '@/services/orcid/orcid-service.js';
 import { searchFits } from '@/services/orcid/search-url.js';
 import {
@@ -124,75 +139,94 @@ function renderResult(r: SearchResult): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** True when `err` represents caller cancellation on `signal`. */
-function isAbortError(err: unknown, signal: AbortSignal): boolean {
-  return signal.aborted || (err instanceof Error && err.name === 'AbortError');
+/** The search fields the query is built from. */
+type SearchFields = {
+  given_name?: string | undefined;
+  family_name?: string | undefined;
+  affiliation?: string | undefined;
+  keyword?: string | undefined;
+  ror_id?: string | undefined;
+  doi?: string | undefined;
+  pmid?: string | undefined;
+  grant_number?: string | undefined;
+  external_id?: string | undefined;
+  peer_review_issn?: string | undefined;
+  query?: string | undefined;
+};
+
+/**
+ * The inputs ORCID holds only as each record spells them, in input order, each with the ORCID
+ * field it is searched in (#117).
+ */
+const TEXT_FIELDS = [
+  ['given_name', 'given-names'],
+  ['family_name', 'family-name'],
+  ['affiliation', 'affiliation-org-name'],
+  ['keyword', 'keyword'],
+] as const;
+
+/**
+ * The prefix terms for a given name of only initials ("J.", "J. A.", "J.-L."), one per initial,
+ * since the phrase would match only a literal "J." (#53); `undefined` for any other value. A bare
+ * letter carries no reserved character.
+ */
+function initialsClause(name: string, field: string, value: string): string | undefined {
+  if (name !== 'given_name') return;
+  const words = splitNameWords(value);
+  return words.length > 0 && words.every(isInitial)
+    ? words.map((initial) => `${field}:${initial.normalize('NFC')}*`).join(' AND ')
+    : undefined;
+}
+
+/** One clause per supplied text field, matching the spellings the value itself gives. */
+function textClauses(input: SearchFields, spelling: Spelling): string[] {
+  return TEXT_FIELDS.flatMap(([name, field]) => {
+    const value = input[name]?.trim();
+    if (!value) return [];
+    return [
+      initialsClause(name, field, value) ?? `${field}:${phraseSpellings(value, '', spelling)}`,
+    ];
+  });
+}
+
+/** True when a record may hold the text input `name` in a spelling its value does not give. */
+function hasMoreSpellings(name: string, field: string, raw: string | undefined): boolean {
+  const value = raw?.trim();
+  if (!value || initialsClause(name, field, value)) return false;
+  return takesAccents(value) || (name === 'affiliation' && referencePhrases(value) !== undefined);
 }
 
 /**
- * Build a Solr query string from structured search parameters. Blank values contribute no
- * clause, so an all-blank input compiles to `''` — which the input schema rejects before the
- * handler runs. A value ORCID cannot search still compiles; the handler rejects it. With
- * `spelling` `'typed'`, every name, affiliation, and keyword matches only as typed (#117), and a
- * DOI exactly as the caller supplied it (#121): no added spelling at all.
+ * {@link textClauses} matching every spelling a record may hold: the accented ones (#130), and for
+ * an affiliation the ones with character references (#127).
  */
-function buildSolrQuery(
-  input: {
-    given_name?: string | undefined;
-    family_name?: string | undefined;
-    affiliation?: string | undefined;
-    keyword?: string | undefined;
-    ror_id?: string | undefined;
-    doi?: string | undefined;
-    pmid?: string | undefined;
-    grant_number?: string | undefined;
-    external_id?: string | undefined;
-    peer_review_issn?: string | undefined;
-    query?: string | undefined;
-  },
-  spelling: Spelling = 'all',
-): string {
+function everySpellingClauses(input: SearchFields): string[] {
+  return TEXT_FIELDS.flatMap(([name, field]) => {
+    const value = input[name]?.trim();
+    if (!value) return [];
+    return [
+      initialsClause(name, field, value) ??
+        everySpellingClause(field, value, { references: name === 'affiliation' }),
+    ];
+  });
+}
+
+/** One clause per supplied identifier. */
+function identifierClauses(input: SearchFields, spelling: Spelling): string[] {
   const clauses: string[] = [];
   // A DOI that is nothing but a prefix anchors nothing.
   const doi = input.doi && stripIdentifierPrefix('doi', input.doi) ? input.doi : undefined;
   const pmid = input.pmid && stripIdentifierPrefix('pmid', input.pmid);
-
   // Escape and quote phrase values so reserved characters stay literal and whitespace cannot
   // split them into extra terms. DOI regex and prefix terms have their own constrained grammars.
   const pushPhrase = (field: string, raw: string | undefined): void => {
     const trimmed = raw?.trim();
     if (trimmed) clauses.push(`${field}:"${escapeSolrValue(trimmed)}"`);
   };
-  // These fields hold a value only as the record spells it, so every spelling is searched in the
-  // field itself (#117).
-  const pushSpellings = (field: string, raw: string | undefined): void => {
-    const trimmed = raw?.trim();
-    if (trimmed) clauses.push(`${field}:${phraseSpellings(trimmed, '', spelling)}`);
-  };
 
-  const givenName = input.given_name?.trim();
-  if (givenName) {
-    // A given name of only initials ("J.", "J. A.", "J.-L.") becomes one prefix term per initial, since
-    // the phrase would match only a literal "J." (#53). A bare letter carries no reserved char.
-    const words = splitNameWords(givenName);
-    clauses.push(
-      words.length > 0 && words.every(isInitial)
-        ? words.map((initial) => `given-names:${initial.normalize('NFC')}*`).join(' AND ')
-        : `given-names:${phraseSpellings(givenName, '', spelling)}`,
-    );
-  }
-  pushSpellings('family-name', input.family_name);
-  pushSpellings('affiliation-org-name', input.affiliation);
-  pushSpellings('keyword', input.keyword);
-  if (input.ror_id) {
-    clauses.push(`ror-org-id:"${escapeSolrValue(normalizeRorId(input.ror_id))}"`);
-  }
-  if (doi) {
-    clauses.push(doiInputClause(doi, spelling));
-  }
-  if (pmid) {
-    clauses.push(`pmid-self:"${escapeSolrValue(pmid)}"`);
-  }
+  if (input.ror_id) pushPhrase('ror-org-id', normalizeRorId(input.ror_id));
+  if (doi) clauses.push(doiInputClause(doi, spelling));
+  if (pmid) pushPhrase('pmid-self', pmid);
   const grant = input.grant_number?.trim();
   if (grant && isGrantNumberPrefix(grant)) {
     clauses.push(`grant-numbers:${grant}`);
@@ -201,40 +235,95 @@ function buildSolrQuery(
   }
   pushPhrase('external-id-reference', input.external_id);
   if (input.peer_review_issn) {
-    clauses.push(
-      `peer-review-group-id:"${escapeSolrValue(normalizeIssn(input.peer_review_issn))}"`,
-    );
+    pushPhrase('peer-review-group-id', normalizeIssn(input.peer_review_issn));
   }
-  // The raw query joins as one group so a top-level OR keeps its alternatives instead of
-  // binding to the structured clause before it (#61) — except when every top-level clause is
-  // an exclusion, which ORCID matches only ungrouped. Supplied alone, it is sent verbatim.
-  const query = input.query?.trim();
-  if (query) {
-    clauses.push(clauses.length === 0 || isExclusionOnlyQuery(query) ? query : `(${query})`);
-  }
+  return clauses;
+}
 
+/**
+ * The raw `query` as one clause beside others. It joins as one group so a top-level OR keeps its
+ * alternatives instead of binding to the structured clause before it (#61) — except when every
+ * top-level clause is an exclusion, which ORCID matches only ungrouped.
+ */
+function rawQueryClause(query: string): string {
+  return isExclusionOnlyQuery(query) ? query : `(${query})`;
+}
+
+/**
+ * Build a Solr query string from structured search parameters. Blank values contribute no
+ * clause, so an all-blank input compiles to `''` — which the input schema rejects before the
+ * handler runs. A value ORCID cannot search still compiles; the handler rejects it. A raw `query`
+ * supplied alone is sent verbatim. With `spelling` `'typed'`, every name, affiliation, and keyword
+ * matches only as typed (#117), and a DOI exactly as the caller supplied it (#121): no added
+ * spelling at all.
+ */
+function buildSolrQuery(input: SearchFields, spelling: Spelling = 'all'): string {
+  const clauses = [...textClauses(input, spelling), ...identifierClauses(input, spelling)];
+  const query = input.query?.trim();
+  if (query) clauses.push(clauses.length === 0 ? query : rawQueryClause(query));
   return clauses.join(' AND ');
 }
 
 /**
- * The fields whose clause carries spelling variants, in input order: accent and apostrophe
- * variants (#117), and for `doi` the escaped spellings of its punctuation (#121).
+ * {@link buildSolrQuery} widened to every spelling a record may hold a text value in (#130, #127):
+ * `(<spelled>) OR (<every spelling>)^=0.1`.
+ *
+ * The two are joined as whole queries, not clause by clause, for two reasons. Every record the
+ * first half matches also matches the second, whose constant score then adds the same amount to
+ * each, so those records keep their order and stay ahead of the ones only the second half matches;
+ * joined clause by clause, a record matching one field as typed and another by accent could
+ * outrank them. And ORCID ignores the slop (`"…"~2`) of any phrase that follows an accent clause,
+ * so a raw `query`, which may hold one, comes before them in both halves.
  */
-const SPELLED_FIELDS = ['given_name', 'family_name', 'affiliation', 'keyword', 'doi'] as const;
+function everySpellingQuery(input: SearchFields, spelled: string): string {
+  const query = input.query?.trim();
+  const clauses = [
+    ...identifierClauses(input, 'all'),
+    ...(query ? [rawQueryClause(query)] : []),
+    ...everySpellingClauses(input),
+  ];
+  return `(${spelled}) OR (${clauses.join(' AND ')})^=0.1`;
+}
 
 /**
- * The notice for a search sent only as typed (#117), naming each field whose clause that
- * narrows; `''` when none does.
+ * The query a search sends, the query it reports, and the notice naming each field it narrows.
+ * Every spelling searched lengthens the request, so the widest form ORCID accepts is sent: every
+ * spelling a record may hold (#130), else the ones the values give (#117), else the values as
+ * typed. The every-spelling half is letter patterns a caller has no use for, so the report leaves
+ * it out.
+ *
+ * @param fits - Whether ORCID accepts a request with this query.
  */
-function typedOnlyFieldsNotice(input: Parameters<typeof buildSolrQuery>[0]): string {
-  const fields = SPELLED_FIELDS.filter((field) => {
-    const alone = { [field]: input[field] };
+function widestQuery(
+  input: SearchFields,
+  fits: (query: string) => boolean,
+): { sent: string; shown: string; notice: string } {
+  const spelled = buildSolrQuery(input);
+  const more = TEXT_FIELDS.filter(([name, field]) => hasMoreSpellings(name, field, input[name]));
+  if (fits(spelled)) {
+    const every = more.length > 0 ? everySpellingQuery(input, spelled) : spelled;
+    return fits(every)
+      ? { sent: every, shown: spelled, notice: '' }
+      : {
+          sent: spelled,
+          shown: spelled,
+          notice: accentsLeftOutNotice(more.map(([name]) => name)),
+        };
+  }
+  const narrows = (name: keyof SearchFields) => {
+    const alone = { [name]: input[name] };
     return buildSolrQuery(alone) !== buildSolrQuery(alone, 'typed');
-  });
-  return typedOnlyNotice(
-    fields.filter((field) => field !== 'doi'),
-    fields.includes('doi') ? 'doi' : undefined,
-  );
+  };
+  const texts = TEXT_FIELDS.filter((field) => more.includes(field) || narrows(field[0]));
+  const typed = buildSolrQuery(input, 'typed');
+  return {
+    sent: typed,
+    shown: typed,
+    notice: typedOnlyNotice(
+      texts.map(([name]) => name),
+      narrows('doi') ? 'doi' : undefined,
+    ),
+  };
 }
 
 export const orcidSearchResearchers = tool('orcid_search_researchers', {
@@ -249,25 +338,25 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          "Researcher's given name, as a phrase in the given names. A straight or curly apostrophe finds either, and an accented name also finds its unaccented spelling, but an unaccented one finds only unaccented records: type accents as the researcher writes them (João). For initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's given name, as a phrase in the given names. An unaccented name finds every accented spelling (Joao finds João), an accented one finds itself and its unaccented spelling, and a straight or curly apostrophe finds either. For initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       family_name: z
         .string()
         .optional()
         .describe(
-          "Researcher's family (last) name, as a phrase in the family name. A straight or curly apostrophe finds either (D'Souza finds D’Souza), and an accented name also finds its unaccented spelling, but an unaccented one finds only unaccented records: type accents as the researcher writes them (Müller). Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's family (last) name, as a phrase in the family name. An unaccented name finds every accented spelling (Muller finds Müller), an accented one finds itself and its unaccented spelling, and a straight or curly apostrophe finds either (D'Souza finds D’Souza). Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       affiliation: z
         .string()
         .optional()
         .describe(
-          'Organization name to filter by, as a phrase. A straight or curly apostrophe finds either, and an accented name also finds its unaccented spelling, but an unaccented one finds only unaccented records: type accents as the institution writes them (Université de Montréal). Blank means unset; a value with no letter, digit, or emoji is rejected.',
+          'Organization name to filter by, as a phrase. An unaccented name finds every accented spelling (Universite de Montreal finds Université de Montréal), an accented one finds itself and its unaccented spelling, and a straight or curly apostrophe finds either. Blank means unset; a value with no letter, digit, or emoji is rejected.',
         ),
       keyword: z
         .string()
         .optional()
         .describe(
-          "Keyword to search in the researcher's keyword fields, as a phrase. A straight or curly apostrophe finds either, and an accented keyword also finds its unaccented spelling, but an unaccented one finds only unaccented keywords: type accents as the researcher writes them. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Keyword to search in the researcher's keyword fields, as a phrase. An unaccented keyword finds every accented spelling, an accented one finds itself and its unaccented spelling, and a straight or curly apostrophe finds either. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       // A blank or whitespace-only value from a form client means "unset": it trims to '',
       // which the pattern admits and buildSolrQuery skips. The pattern also admits padding, so
@@ -400,16 +489,20 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     {
       reason: 'query_failed',
       code: JsonRpcErrorCode.InvalidParams,
-      when: 'ORCID rejects the compiled Solr query — most often malformed raw query syntax.',
+      when: 'ORCID rejects the compiled Solr query — most often malformed raw query syntax — or the search is longer than ORCID accepts.',
       recovery:
-        'Check the query field for unbalanced quotes or brackets and unknown Solr field names, or drop it and search with the structured parameters alone.',
+        'Check the query field for unbalanced quotes or brackets and unknown Solr field names, or drop it and search with the structured parameters alone. When the message says the search is too long, shorten the longest value or search with fewer fields.',
     },
   ],
 
   // Agent-facing context: the query the API received, total match count, and empty-result
   // guidance. Reaches both structuredContent and content[] without a format() entry.
   enrichment: {
-    effectiveQuery: z.string().describe('Solr query sent to the ORCID API.'),
+    effectiveQuery: z
+      .string()
+      .describe(
+        'Solr query sent to the ORCID API. For given_name, family_name, affiliation, and keyword it leaves out the accented and character-reference spellings the search also matched, unless the notice says they were not searched, so numFound can exceed what this query matches alone: page with the same inputs and start.',
+      ),
     numFound: z.number().describe('Total number of matching records in ORCID (before pagination).'),
     truncated: z
       .boolean()
@@ -420,7 +513,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
       .string()
       .optional()
       .describe(
-        "Requested/effective rows disclosure, the given_name, family_name, affiliation, keyword, or doi matched only as typed because its accent and apostrophe variants (for doi, the percent-encoded and character-reference spellings of its punctuation) would make the request longer than ORCID accepts, recovery guidance for empty results, past-end pagination, or the 10,000-offset retrieval ceiling, the iDs on this page that ORCID's search index lists under its deactivation placeholder instead of a name (their givenNames and familyNames are omitted; orcid_get_profile shows each record's current state), and current/past institution breakdown unavailability notices.",
+        "Requested/effective rows disclosure, the given_name, family_name, affiliation, or keyword matched without the accents its value leaves out, or it or the doi matched only as typed, because its other spellings (for doi, the percent-encoded and character-reference ones of its punctuation) would make the request longer than ORCID accepts, recovery guidance for empty results, past-end pagination, or the 10,000-offset retrieval ceiling, the iDs on this page that ORCID's search index lists under its deactivation placeholder instead of a name (their givenNames and familyNames are omitted; orcid_get_profile shows each record's current state), and current/past institution breakdown unavailability notices.",
       ),
   },
 
@@ -449,12 +542,12 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
 
     const service = getOrcidService();
     const rows = Math.min(input.rows, MAX_ROWS);
-    // Every spelling searched lengthens the request (#117). When they would make the csv-search
-    // request, the longer of the two this call sends, longer than ORCID accepts, each value is
-    // sent only as typed and the notice names the fields that narrows.
-    const spelled = buildSolrQuery(input);
-    const fits = searchFits('csv-search', { q: spelled, rows, start: input.start });
-    const effectiveQuery = fits ? spelled : buildSolrQuery(input, 'typed');
+    // Sized against the csv-search request, the longer of the two this call sends.
+    const {
+      sent,
+      shown: effectiveQuery,
+      notice: narrowed,
+    } = widestQuery(input, (q) => searchFits('csv-search', { q, rows, start: input.start }));
 
     ctx.log.info('orcid_search_researchers', {
       effectiveQuery,
@@ -464,28 +557,14 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
 
     let response: ExpandedSearchResponse;
     try {
-      response = await service.expandedSearch({ q: effectiveQuery, rows, start: input.start }, ctx);
+      response = await service.expandedSearch({ q: sent, rows, start: input.start }, ctx);
     } catch (err) {
-      // Caller cancellation and transient upstream conditions keep their original error so
-      // cancellation propagates untouched and retryable signals survive — the service layer
-      // has already exhausted its retry budget. Everything else is a request that will not
-      // succeed as submitted; the raw `query` passthrough is the usual cause, so route it
-      // to the contract's recovery hint.
-      if (
-        isAbortError(err, ctx.signal) ||
-        (err instanceof McpError &&
-          (err.code === JsonRpcErrorCode.ServiceUnavailable ||
-            err.code === JsonRpcErrorCode.Timeout ||
-            err.code === JsonRpcErrorCode.RateLimited))
-      ) {
-        throw err;
-      }
-      throw ctx.fail(
-        'query_failed',
-        `ORCID could not complete the search for query: ${effectiveQuery}`,
-        undefined,
-        { cause: err },
-      );
+      // The raw `query` passthrough is the usual cause of a search ORCID rejects, so the
+      // contract's recovery hint leads with it.
+      if (passesThrough(err, ctx.signal)) throw err;
+      throw ctx.fail('query_failed', queryFailedMessage(err, effectiveQuery), undefined, {
+        cause: err,
+      });
     }
 
     const pageRows = response.results.slice(0, rows);
@@ -493,7 +572,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     let csvNotice: string | undefined;
     if (pageRows.length > 0) {
       try {
-        csvSplit = await service.csvSearch({ q: effectiveQuery, rows, start: input.start }, ctx);
+        csvSplit = await service.csvSearch({ q: sent, rows, start: input.start }, ctx);
       } catch (err) {
         if (isAbortError(err, ctx.signal)) throw err;
         ctx.log.warning(
@@ -536,8 +615,6 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
       numFound === 0
         ? joinNotices(
             'No results found. Try fewer constraints, verify spelling, or use the query field with Solr syntax.',
-            (input.affiliation?.trim() || input.keyword?.trim()) &&
-              'An unaccented affiliation or keyword finds only records that spell it without accents: type accents as the institution or researcher writes them (Université de Montréal).',
             input.ror_id &&
               "ror_id matches only organizations deposited with this ROR ID, so affiliations recorded by GRID ID, Ringgold ID, or name alone are missed: to find people who worked or studied there, search affiliation with the organization's name in place of ror_id.",
           )
@@ -549,7 +626,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
 
     const notice = joinNotices(
       clampNotice('rows', input.rows, rows, 'results'),
-      !fits && typedOnlyFieldsNotice(input),
+      narrowed,
       resultNotice,
       indexedPlaceholderNotice(pageRows.filter((r) => r.namePlaceholder).map((r) => r.orcidId)),
       csvNotice,

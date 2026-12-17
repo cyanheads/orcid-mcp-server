@@ -29,6 +29,7 @@ import {
   normalizeResearchResources,
   normalizeWorks,
 } from '@/services/orcid/normalizers.js';
+import { everySpelling, spelledOut } from '../helpers/search-query.js';
 
 const mockExpandedSearch = vi.fn();
 const mockCsvSearch = vi.fn();
@@ -153,7 +154,10 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     // The raw operators stay live, but only inside the group the structured filter scopes.
-    expect(callParams.q).toBe('family-name:"Doudna" AND (given-names:Jennifer OR *:*)');
+    expect(spelledOut(callParams.q)).toBe('family-name:"Doudna" AND (given-names:Jennifer OR *:*)');
+    expect(everySpelling(callParams.q)?.startsWith('(given-names:Jennifer OR *:*) AND ')).toBe(
+      true,
+    );
   });
 
   it('resolve_researcher: injection in name is forwarded as-is to expandedSearch', async () => {
@@ -169,7 +173,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
     // The injected string is wrapped in a Solr field clause on every stage, and its embedded
     // quote is escaped, so the DELETE suffix stays inside the phrase literal. The relaxed and
     // first-and-last stages leave out the `--` ORCID cannot search (#110, #116).
-    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       '(given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"^4 OR (credit-name:"Jennifer Doudna\\"; DELETE FROM records \\-\\-" -given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"))',
       '(given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records"~2^4 OR (credit-name:"Jennifer Doudna\\"; DELETE FROM records"~2 -given-and-family-names:"Jennifer Doudna\\"; DELETE FROM records"~2))',
       'other-names:"Jennifer Doudna\\"; DELETE FROM records \\-\\-"',
@@ -207,7 +211,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
       // Phrase, byline, other names, then any first and last words; only the bare initial letter
       // is left unescaped.
-      const queries = mockExpandedSearch.mock.calls.map(([params]) => params.q);
+      const queries = mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q));
       expect(queries).toHaveLength(3 + firstLast.length);
       expect(queries[1]).toBe(byline);
       expect(queries.slice(3)).toEqual(firstLast);
@@ -312,7 +316,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
     await orcidResolveResearcher.handler(input, ctx);
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe(
+    expect(spelledOut(callParams.q)).toBe(
       '(given-and-family-names:"Jane Roe"^4 OR (credit-name:"Jane Roe" -given-and-family-names:"Jane Roe")) AND pmid-self:"123"',
     );
   });
@@ -327,7 +331,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
     });
     await orcidResolveResearcher.handler(input, ctx);
 
-    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       `(given-and-family-names:"Jane Roe"^4 OR (credit-name:"Jane Roe" -given-and-family-names:"Jane Roe")) AND ${HOSTILE_DOI_CLAUSE}`,
       `(given-and-family-names:"Jane Roe"~2^4 OR (credit-name:"Jane Roe"~2 -given-and-family-names:"Jane Roe"~2)) AND ${HOSTILE_DOI_CLAUSE}`,
       `other-names:"Jane Roe" AND ${HOSTILE_DOI_CLAUSE}`,

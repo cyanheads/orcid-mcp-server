@@ -7,6 +7,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
+import { spelledOut } from '../helpers/search-query.js';
 
 const expandedSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
@@ -49,7 +50,11 @@ describe('resolver candidate bounds', () => {
     const byline = '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))';
     const otherNames = 'other-names:"J. Doudna"';
     const nameUnion = `(${phrase} OR ${byline} OR ${otherNames})`;
-    expect(expandedSearch.mock.calls.map(([request]) => request)).toEqual([
+    const sent = expandedSearch.mock.calls.map(([request]) => ({
+      ...request,
+      q: spelledOut(request.q),
+    }));
+    expect(sent).toEqual([
       { q: `${phrase} AND ${anchors} AND affiliation-org-name:"Berkeley"`, rows: 20 },
       { q: `${byline} AND ${anchors} AND affiliation-org-name:"Berkeley"`, rows: 20 },
       { q: `${phrase} AND ${anchors}`, rows: 20 },
@@ -130,7 +135,7 @@ describe('resolver candidate bounds', () => {
     expect(result.structuredContent).toMatchObject({
       totalFound: 37,
       primaryTotalFound: 37,
-      notice: `Requested rows ${rows}; using the maximum of 20 candidates per search stage. The ranking covers 20 of 37 records matching queryUsed. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 20; it returns them in ORCID's relevance order, without match signals.`,
+      notice: `Requested rows ${rows}; using the maximum of 20 candidates per search stage. The ranking covers 20 of 37 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 20; it returns them in ORCID's relevance order, without match signals.`,
     });
     expect((result.structuredContent as { candidates: unknown[] }).candidates).toHaveLength(20);
     expect(JSON.stringify(result.content)).toContain(`Requested rows ${rows}`);
@@ -142,7 +147,8 @@ describe('resolver candidate bounds', () => {
     expandedSearch.mockResolvedValueOnce({ numFound: 37, results: [candidate] });
     const result = await runToolContract(orcidResolveResearcher, { name: 'Jennifer Doudna', rows });
     expect(result.isError).not.toBe(true);
-    expect(expandedSearch.mock.calls[0]![0]).toEqual({
+    const request = expandedSearch.mock.calls[0]![0];
+    expect({ ...request, q: spelledOut(request.q) }).toEqual({
       q: '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna"))',
       rows: rows ?? 5,
     });
@@ -150,7 +156,7 @@ describe('resolver candidate bounds', () => {
     // No clamp is disclosed; the one candidate returned ranks 1 of the 37 matches (#85).
     const notice = (result.structuredContent as { notice: string }).notice;
     expect(notice).not.toContain('Requested rows');
-    expect(notice).toMatch(/^The ranking covers 1 of 37 records matching queryUsed\. /);
+    expect(notice).toMatch(/^The ranking covers 1 of 37 matching records\. /);
     expect(JSON.stringify(result.content)).toContain('0000-0001-9522-8779');
   });
 });

@@ -33,6 +33,17 @@ export function typedOnlyNotice(texts: readonly string[], doi?: string): string 
 }
 
 /**
+ * Notice part for a search that left out only the accented spellings a value does not type (#130),
+ * because they would make the request longer than ORCID accepts. `names` are the values that lost
+ * them. Starts with the first name as given; `''` when there are none.
+ */
+export function accentsLeftOutNotice(names: readonly string[]): string {
+  return names.length === 0
+    ? ''
+    : `${andList.format(names)} matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.`;
+}
+
+/**
  * Notice naming a page-size input a call reduced to its cap, e.g. `Requested limit 5000;
  * effective cap 1000 works.`; an empty string when `requested` is within `cap`.
  */

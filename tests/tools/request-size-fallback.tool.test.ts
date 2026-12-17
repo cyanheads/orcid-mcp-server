@@ -5,11 +5,13 @@
  * @module tests/tools/request-size-fallback.tool.test
  */
 
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
-import { MAX_SEARCH_URL_LENGTH, searchFits } from '@/services/orcid/search-url.js';
+import { MAX_SEARCH_URL_LENGTH, searchFits, searchTooLong } from '@/services/orcid/search-url.js';
+import { everySpelling, spelledOut } from '../helpers/search-query.js';
 
 const expandedSearch = vi.fn();
 const csvSearch = vi.fn();
@@ -65,6 +67,52 @@ describe('search request-size fallback', () => {
   });
 });
 
+describe('the three forms a query is sent in, by length (#130)', () => {
+  it.each([
+    [
+      'orcid_search_researchers',
+      'csv-search',
+      (affiliation: string) => runToolContract(orcidSearchResearchers, { affiliation }),
+    ],
+    [
+      'orcid_resolve_researcher',
+      'expanded-search',
+      (affiliation: string) =>
+        runToolContract(orcidResolveResearcher, { name: 'J. Doe', affiliation, rows: 20 }),
+    ],
+  ] as const)(
+    '%s drops to the value as typed only when both apostrophe spellings no longer fit',
+    async (_name, endpoint, searchFor) => {
+      expandedSearch.mockResolvedValue({
+        numFound: 1,
+        results: [{ orcidId: '0000-0001-9161-999X', otherNames: [], institutionNames: [] }],
+      });
+      const seen: string[] = [];
+      for (let words = 1; words < 1_700; words += 13) {
+        const value = `King's ${'eta '.repeat(words)}Lab`;
+        expandedSearch.mockClear();
+        const result = await searchFor(value);
+        const [q = ''] = sent();
+        const { notice = '' } = result.structuredContent as { notice?: string };
+
+        const spelled = spelledOut(q).replaceAll(
+          `"${value}"`,
+          `("${value}" OR "${value.replaceAll("'", '’')}")`,
+        );
+        const form = everySpelling(q) ? 'every' : q.includes('’') ? 'spelled' : 'typed';
+        if (form !== seen.at(-1)) seen.push(form);
+        expect(searchFits(endpoint, { q, rows: 20, start: 0 }), `${words} words`).toBe(true);
+        if (form === 'typed') {
+          expect(searchFits(endpoint, { q: spelled, rows: 20, start: 0 })).toBe(false);
+        }
+        expect(notice.includes('but with no other accents')).toBe(form === 'spelled');
+        expect(notice.includes('matched only as typed')).toBe(form === 'typed');
+      }
+      expect(seen).toEqual(['every', 'spelled', 'typed']);
+    },
+  );
+});
+
 describe('resolver request-size fallback', () => {
   it('sends the DOI anchor exactly as the caller typed it when its spellings do not fit', async () => {
     const result = await runToolContract(orcidResolveResearcher, {
@@ -103,7 +151,7 @@ describe('resolver request-size fallback', () => {
     expect(queries.every(fits)).toBe(true);
     expect(queries.length).toBeLessThanOrEqual(10);
     // The union falls back to its core clauses: the exact phrase and other names.
-    const unions = queries.filter((q) => q.startsWith('(('));
+    const unions = queries.map(spelledOut).filter((q) => q.startsWith('(('));
     expect(unions).toHaveLength(2);
     for (const union of unions) {
       expect(union).toContain(`other-names:"${name}"`);
@@ -130,7 +178,9 @@ describe('resolver request-size fallback', () => {
         doi: '10.1126/science.1225829',
         pmid: '22745249',
       });
-      const unions = sent().filter((q) => q.startsWith('(('));
+      const unions = sent()
+        .map(spelledOut)
+        .filter((q) => q.startsWith('(('));
       const narrowed = unions.filter((q) => !q.includes('~2'));
       if (unions.length !== 2 || narrowed.length !== 1) continue;
       checked++;
@@ -159,4 +209,61 @@ describe('resolver request-size fallback', () => {
     expect(notice).toContain('The relaxed name search was skipped');
     expect(MAX_SEARCH_URL_LENGTH).toBe(7_600);
   });
+});
+
+describe('a search longer than ORCID accepts (#128)', () => {
+  const VALUE = `Zq${'x'.repeat(9_000)}`;
+  const MESSAGE =
+    'This search is too long for ORCID: its request URL is 9,100 characters, and ORCID accepts about 7,600.';
+  const searches = [
+    [
+      'orcid_search_researchers',
+      (value: string) => runToolContract(orcidSearchResearchers, { affiliation: value }),
+    ],
+    [
+      'orcid_resolve_researcher',
+      (value: string) => runToolContract(orcidResolveResearcher, { name: value }),
+    ],
+  ] as const;
+  type Failure = {
+    error: { code: number; message: string; data: { reason: string; recovery: { hint: string } } };
+  };
+
+  it.each(searches)(
+    '%s fails with query_failed naming the length, without the query',
+    async (_name, searchFor) => {
+      expandedSearch.mockRejectedValueOnce(searchTooLong('u'.repeat(9_100)));
+
+      const result = await searchFor(VALUE);
+
+      expect(result.isError).toBe(true);
+      const { error } = result.structuredContent as Failure;
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(error.message).toBe(MESSAGE);
+      expect(error.data.reason).toBe('query_failed');
+      expect(error.data.recovery.hint).toContain(
+        'When the message says the search is too long, shorten the longest value',
+      );
+      const text = JSON.stringify(result.content);
+      expect(text).toContain(MESSAGE);
+      expect(text).toContain('shorten the longest value');
+      expect(text).not.toContain('xxxxxxxxxx');
+    },
+  );
+
+  it.each(searches)(
+    '%s still names the query when ORCID rejects it for another reason',
+    async (_name, searchFor) => {
+      expandedSearch.mockRejectedValueOnce(
+        new McpError(JsonRpcErrorCode.InvalidParams, 'ORCID returned HTTP 500.', { status: 500 }),
+      );
+
+      const result = await searchFor('Brown University');
+
+      const { error } = result.structuredContent as Failure;
+      expect(error.data.reason).toBe('query_failed');
+      expect(error.message).toContain('ORCID could not complete the search for query: ');
+      expect(error.message).toContain('Brown University');
+    },
+  );
 });

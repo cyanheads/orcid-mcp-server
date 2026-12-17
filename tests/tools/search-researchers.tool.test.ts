@@ -8,6 +8,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 import { CSV_SEARCH_COLUMNS } from '@/services/orcid/csv-search.js';
+import { everySpelling, everyWeight, reachesWords, spelledOut } from '../helpers/search-query.js';
 
 // Mock the ORCID service module so tests don't make real HTTP calls.
 const mockExpandedSearch = vi.fn();
@@ -64,7 +65,7 @@ describe('orcidSearchResearchers', () => {
     ];
     const query = `${givenClause} AND family-name:"Picard"`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
-      q === query ? { numFound: 1, results: hits } : { numFound: 0, results: [] },
+      spelledOut(q) === query ? { numFound: 1, results: hits } : { numFound: 0, results: [] },
     );
     mockCsvSearch.mockResolvedValueOnce(csvMapFor(hits));
 
@@ -73,8 +74,9 @@ describe('orcidSearchResearchers', () => {
       family_name: 'Picard',
     });
 
-    expect(result.structuredContent).toMatchObject({
-      effectiveQuery: query,
+    const structured = result.structuredContent as { effectiveQuery: string };
+    expect(structured.effectiveQuery).toBe(query);
+    expect(structured).toMatchObject({
       results: [{ orcidId: '0000-0003-1321-0843', givenNames: 'Jean-Laurent' }],
     });
     expect(contentText(result)).toContain('Jean-Laurent Picard');
@@ -190,22 +192,21 @@ describe('orcidSearchResearchers', () => {
     expect(mockCsvSearch).not.toHaveBeenCalled();
   });
 
-  describe('empty-result advice for affiliation, keyword, and ror_id (#117, #118)', () => {
+  describe('empty-result advice (#118, #130)', () => {
     const EMPTY =
       'No results found. Try fewer constraints, verify spelling, or use the query field with Solr syntax.';
-    const ACCENTS =
-      'An unaccented affiliation or keyword finds only records that spell it without accents: type accents as the institution or researcher writes them (Université de Montréal).';
     const ROR =
       "ror_id matches only organizations deposited with this ROR ID, so affiliations recorded by GRID ID, Ringgold ID, or name alone are missed: to find people who worked or studied there, search affiliation with the organization's name in place of ror_id.";
 
     it.each([
       [{ family_name: 'Xyzzyqx' }, EMPTY],
       [{ family_name: 'Xyzzyqx', affiliation: '  ', keyword: '' }, EMPTY],
-      [{ affiliation: 'Universite de Montreal' }, `${EMPTY} ${ACCENTS}`],
-      [{ keyword: "Alzheimer's disease", family_name: 'Xyzzyqx' }, `${EMPTY} ${ACCENTS}`],
+      // Every accented spelling was searched, so no advice about accents.
+      [{ affiliation: 'Universite de Montreal' }, EMPTY],
+      [{ keyword: "Alzheimer's disease", family_name: 'Xyzzyqx' }, EMPTY],
       [{ ror_id: '04h9pn542', family_name: 'Steinegger' }, `${EMPTY} ${ROR}`],
-      [{ ror_id: 'https://ror.org/04h9pn542', affiliation: 'Seoul' }, `${EMPTY} ${ACCENTS} ${ROR}`],
-      [{ ror_id: '04h9pn542', keyword: 'proteins' }, `${EMPTY} ${ACCENTS} ${ROR}`],
+      [{ ror_id: 'https://ror.org/04h9pn542', affiliation: 'Seoul' }, `${EMPTY} ${ROR}`],
+      [{ ror_id: '04h9pn542', keyword: 'proteins' }, `${EMPTY} ${ROR}`],
     ])('a search for %o that matches nothing says: %s', async (input, notice) => {
       mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
 
@@ -216,7 +217,7 @@ describe('orcidSearchResearchers', () => {
       expect(contentText(result)).toContain(notice);
     });
 
-    it('adds neither sentence to a page with results', async () => {
+    it('adds no advice to a page with results', async () => {
       const hit = {
         orcidId: '0000-0001-8781-9753',
         givenNames: 'Martin',
@@ -237,6 +238,132 @@ describe('orcidSearchResearchers', () => {
       expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
       expect(contentText(result)).not.toContain('unaccented');
       expect(contentText(result)).not.toContain('GRID ID');
+    });
+  });
+
+  describe('spellings a record holds that the value does not type (#130, #127)', () => {
+    const hit = {
+      orcidId: '0000-0002-1825-0097',
+      givenNames: 'Josiah',
+      familyNames: 'Müller',
+      otherNames: [],
+      emails: [],
+      institutionNames: ['Université de Montréal'],
+    };
+
+    /** Run the tool and return the query both endpoints received, with the tool's result. */
+    async function searched(input: Record<string, unknown>) {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [hit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
+      const result = await runToolContract(orcidSearchResearchers, input);
+      const q = mockExpandedSearch.mock.calls[0]![0].q as string;
+      expect(mockCsvSearch.mock.calls[0]![0].q).toBe(q);
+      // The letter patterns are sent, never shown.
+      const { effectiveQuery } = result.structuredContent as { effectiveQuery: string };
+      expect(effectiveQuery).toBe(spelledOut(q));
+      expect(effectiveQuery).not.toContain('complexphrase');
+      expect(contentText(result)).toContain('**Effective Query:**');
+      expect(contentText(result)).not.toContain('complexphrase');
+      return { q, result };
+    }
+
+    it.each([
+      ['given_name', 'given-names', 'Joao', ['joão'], ['joäu']],
+      ['family_name', 'family-name', 'Muller', ['müller'], ['möller']],
+      [
+        'affiliation',
+        'affiliation-org-name',
+        'Universite Laval',
+        ['université', 'laval'],
+        ['laval', 'université'],
+      ],
+      ['keyword', 'keyword', 'genetica', ['genética'], ['genetico']],
+    ])(
+      '%s searches accented spellings in %s beside the value as typed',
+      async (field, orcidField, value, reached, notReached) => {
+        const { q, result } = await searched({ [field]: value });
+
+        expect(spelledOut(q)).toBe(`${orcidField}:"${value}"`);
+        expect(everyWeight(q)).toBe('^=0.1');
+        expect(reachesWords(q, orcidField, ...reached)).toBe(true);
+        expect(reachesWords(q, orcidField, ...notReached)).toBe(false);
+        expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+      },
+    );
+
+    it('ANDs every field in both halves, so an added record never outranks one matched as typed', async () => {
+      const { q } = await searched({
+        given_name: 'Jose',
+        family_name: 'Garcia',
+        pmid: '22745249',
+      });
+
+      expect(spelledOut(q)).toBe(
+        'given-names:"Jose" AND family-name:"Garcia" AND pmid-self:"22745249"',
+      );
+      const every = everySpelling(q) ?? '';
+      expect(every).toContain('pmid-self:"22745249"');
+      expect(reachesWords(every, 'given-names', 'josé')).toBe(true);
+      expect(reachesWords(every, 'family-name', 'garcía')).toBe(true);
+    });
+
+    it('keeps a raw query ahead of every embedded clause, where its phrase slop still counts', async () => {
+      const raw = 'credit-name:"Maria Lopez"~2';
+      const { q } = await searched({ family_name: 'Garcia Marquez', query: raw });
+
+      expect(spelledOut(q)).toBe(`family-name:"Garcia Marquez" AND (${raw})`);
+      expect(q.split(raw)).toHaveLength(3);
+      expect(q.lastIndexOf(raw)).toBeLessThan(q.indexOf('_query_:'));
+      expect(reachesWords(q, 'family-name', 'garcía', 'márquez')).toBe(true);
+    });
+
+    it.each([
+      [{ given_name: 'J. A.' }],
+      [{ keyword: '山中 伸弥' }],
+      [{ grant_number: 'R01 GM123' }],
+      [{ external_id: 'K-7015-2017' }],
+      [{ query: 'family-name:Muller' }],
+    ])('adds no accented spelling for %o', async (input) => {
+      const { q } = await searched(input);
+
+      expect(everySpelling(q)).toBeUndefined();
+      expect(q).not.toContain('_query_');
+    });
+
+    it('echoes the query without its letter patterns when ORCID rejects it', async () => {
+      mockExpandedSearch.mockRejectedValueOnce(new McpError(JsonRpcErrorCode.InvalidParams, '400'));
+
+      const result = await runToolContract(orcidSearchResearchers, {
+        family_name: 'Muller',
+        query: 'nosuchfield:x',
+      });
+
+      expect(everySpelling(mockExpandedSearch.mock.calls[0]![0].q)).toBeDefined();
+      expect((result.structuredContent as { error: { message: string } }).error.message).toBe(
+        'ORCID could not complete the search for query: family-name:"Muller" AND (nosuchfield:x)',
+      );
+    });
+
+    it('searches an affiliation as a record holds it with character references (#127)', async () => {
+      const { q } = await searched({ affiliation: 'Northwest A & F University' });
+
+      expect(spelledOut(q)).toBe('affiliation-org-name:"Northwest A \\& F University"');
+      expect(everySpelling(q)).toContain('"Northwest A \\&amp; F University"');
+    });
+
+    it.each(['given_name', 'family_name', 'affiliation', 'keyword'] as const)(
+      'describes %s as reaching accented spellings from an unaccented value',
+      (field) => {
+        const { description } = orcidSearchResearchers.input.shape[field];
+        expect(description).toContain('finds every accented spelling');
+        expect(description).not.toContain('only unaccented');
+      },
+    );
+
+    it('keeps character references out of names and keywords (#127)', async () => {
+      const { q } = await searched({ family_name: "D'Souza", keyword: 'R&D "lab"' });
+
+      expect(q).not.toMatch(/amp;|#39;|quot;/);
     });
   });
 
@@ -263,7 +390,55 @@ describe('orcidSearchResearchers', () => {
       institutionNames: [],
     };
 
-    it('searches every spelling of an affiliation whose request still fits', async () => {
+    const ACCENTS_LEFT_OUT =
+      'matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.';
+
+    /** Search for `input` and return the query sent and the notice. */
+    async function narrowed(input: Record<string, unknown>) {
+      mockExpandedSearch.mockReset();
+      mockCsvSearch.mockReset();
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [hit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
+      const result = await runToolContract(orcidSearchResearchers, input);
+      const { notice } = result.structuredContent as { notice?: string };
+      if (notice) expect(contentText(result)).toContain(notice);
+      return { q: mockExpandedSearch.mock.calls[0]![0].q as string, notice };
+    }
+
+    it('leaves out only the accented spellings from the first length they do not fit (#130)', async () => {
+      const nameOf = (length: number) => `O'Brien ${'e'.repeat(length)}`;
+      let longest = 0;
+      let first: { q: string; notice?: string | undefined } | undefined;
+      for (let length = 1; length < 200 && !first; length++) {
+        const sent = await narrowed({ family_name: nameOf(length), given_name: 'J.' });
+        if (sent.notice) first = sent;
+        else {
+          longest = length;
+          expect(everySpelling(sent.q)).toBeDefined();
+          expect(csvUrlLength(sent.q)).toBeLessThanOrEqual(LIMIT);
+        }
+      }
+      expect(longest).toBeGreaterThan(40);
+      expect(first?.q).toBe(
+        `given-names:J* AND family-name:("${nameOf(longest + 1)}" OR "${nameOf(longest + 1).replaceAll("'", '’')}")`,
+      );
+      expect(first?.notice).toBe(`family_name ${ACCENTS_LEFT_OUT}`);
+    });
+
+    it('names every field whose accented spellings were left out, and no other', async () => {
+      const { q, notice } = await narrowed({
+        given_name: 'Jose',
+        family_name: '山中',
+        affiliation: 'e'.repeat(200),
+        keyword: 'genetica',
+        doi: '10.1126/science.1225829',
+      });
+
+      expect(everySpelling(q)).toBeUndefined();
+      expect(notice).toBe(`given_name, affiliation, and keyword ${ACCENTS_LEFT_OUT}`);
+    });
+
+    it('leaves the spellings the value gives out only when they do not fit either', async () => {
       const value = affiliationOf(fits);
       mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [hit] });
       mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
@@ -272,15 +447,20 @@ describe('orcidSearchResearchers', () => {
 
       expect(csvUrlLength(spelled(value))).toBeLessThanOrEqual(LIMIT);
       expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(spelled(value));
-      expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+      expect((result.structuredContent as { notice?: string }).notice).toBe(
+        `affiliation ${ACCENTS_LEFT_OUT}`,
+      );
     });
 
     it.each([
       [{}, 'affiliation matched'],
       [{ family_name: "O'Brien" }, 'family_name and affiliation matched'],
-      // Initials and a value with nothing to fold or swap compile the same either way.
-      [{ given_name: 'J.', keyword: 'CRISPR' }, 'affiliation matched'],
-      [{ given_name: 'Josiah', family_name: 'Carberry' }, 'affiliation matched'],
+      // Initials and a value in a script that takes no accent compile the same either way.
+      [{ given_name: 'J.', keyword: '山中' }, 'affiliation matched'],
+      [
+        { given_name: 'Josiah', family_name: 'Carberry' },
+        'given_name, family_name, and affiliation matched',
+      ],
       [
         { given_name: 'José', family_name: "D'Souza", keyword: "Alzheimer's disease" },
         'given_name, family_name, affiliation, and keyword matched',

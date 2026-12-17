@@ -12,6 +12,7 @@ import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-r
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 import type { ExpandedSearchResult } from '@/services/orcid/types.js';
 import { expectLinearCpu } from '../helpers/cpu-growth.js';
+import { everySpelling, spelledOut } from '../helpers/search-query.js';
 
 const expandedSearch = vi.fn();
 const csvSearch = vi.fn(async () => new Map());
@@ -57,7 +58,7 @@ function records(count: number, given: string, family: string): ExpandedSearchRe
 function serve(matches: Record<string, ExpandedSearchResult[]>) {
   expandedSearch.mockImplementation(
     async ({ q, rows, start = 0 }: { q: string; rows: number; start?: number }) => {
-      const found = matches[q];
+      const found = matches[spelledOut(q)];
       if (!found) throw new Error(`unmocked query: ${q}`);
       return { numFound: found.length, results: found.slice(start, start + rows) };
     },
@@ -67,6 +68,7 @@ function serve(matches: Record<string, ExpandedSearchResult[]>) {
 type Structured = {
   candidates: { orcidId: string }[];
   queryUsed: string;
+  fullQuery?: string;
   totalFound: number;
   notice?: string;
 };
@@ -94,7 +96,7 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
     expect(structured.candidates).toHaveLength(5);
     expect(structured.totalFound).toBe(18);
     expect(structured.notice).toBe(
-      'The ranking covers 5 of 18 records matching queryUsed. Call again with rows: 18 to rank all of them.',
+      'The ranking covers 5 of 18 matching records. Call again with rows: 18 to rank all of them.',
     );
     expect(text).toContain(`\n> ${structured.notice}`);
   });
@@ -122,25 +124,25 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
       20,
       undefined,
       5,
-      'The ranking covers 5 of 20 records matching queryUsed. Call again with rows: 20 to rank all of them.',
+      'The ranking covers 5 of 20 matching records. Call again with rows: 20 to rank all of them.',
     ],
     [
       40,
       undefined,
       5,
-      "The ranking covers 5 of 40 records matching queryUsed. Call again with rows: 20 to rank the first 20. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 5; it returns them in ORCID's relevance order, without match signals.",
+      "The ranking covers 5 of 40 matching records. Call again with rows: 20 to rank the first 20. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 5; it returns them in ORCID's relevance order, without match signals.",
     ],
     [
       40,
       20,
       20,
-      "The ranking covers 20 of 40 records matching queryUsed. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 20; it returns them in ORCID's relevance order, without match signals.",
+      "The ranking covers 20 of 40 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 20; it returns them in ORCID's relevance order, without match signals.",
     ],
     [
       40,
       25,
       20,
-      "Requested rows 25; using the maximum of 20 candidates per search stage. The ranking covers 20 of 40 records matching queryUsed. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 20; it returns them in ORCID's relevance order, without match signals.",
+      "Requested rows 25; using the maximum of 20 candidates per search stage. The ranking covers 20 of 40 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 20; it returns them in ORCID's relevance order, without match signals.",
     ],
   ])(
     'with %i matches and rows %s ranks %i and says how to reach the rest',
@@ -166,7 +168,7 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
     const { structured } = await resolve({ name: 'Jennifer Doudna' });
 
     expect(structured.notice).toBe(
-      "The ranking covers 5 of 12,345 records matching queryUsed. Call again with rows: 20 to rank the first 20. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 5; it returns them in ORCID's relevance order, without match signals.",
+      "The ranking covers 5 of 12,345 matching records. Call again with rows: 20 to rank the first 20. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 5; it returns them in ORCID's relevance order, without match signals.",
     );
   });
 
@@ -176,12 +178,12 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
 
     const { structured } = await resolve({ name: 'Jennifer Doudna' });
     // Page from the start the notice names, as a caller following it would.
-    const step = /call orcid_search_researchers with query set to queryUsed and start: (\d+);/.exec(
+    const step = /call orcid_search_researchers with query set to fullQuery and start: (\d+);/.exec(
       structured.notice ?? '',
     );
     assert(step, `no paging step in the notice: ${structured.notice}`);
     const page = await runToolContract(orcidSearchResearchers, {
-      query: structured.queryUsed,
+      query: structured.fullQuery,
       start: Number(step[1]),
       rows: 1000,
     });
@@ -193,6 +195,38 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
     expect(listed).toHaveLength(35);
     expect(listed.filter((id) => ranked.includes(id))).toEqual([]);
     expect([...ranked, ...listed].sort()).toEqual(all.map((r) => r.orcidId).sort());
+  });
+
+  it('hands the search tool every spelling it sent, and shows the readable query elsewhere (#130)', async () => {
+    serve({ [PHRASE]: records(40, 'Jennifer', 'Doudna') });
+
+    const { structured, text } = await resolve({ name: 'Jennifer Doudna' });
+
+    expect(structured).toMatchObject({ queryUsed: PHRASE, primaryQuery: PHRASE });
+    expect(structured.fullQuery).toBe(expandedSearch.mock.calls[0]![0].q);
+    expect(everySpelling(structured.fullQuery ?? '')).toContain('_query_:');
+    expect(text).toContain('**Full Query:**');
+    expect(text.match(/_query_:/g)).toHaveLength(1);
+  });
+
+  it.each([
+    ['every match can be ranked', 'Jennifer Doudna', PHRASE, 20],
+    [
+      'the name has no other spelling',
+      '山中 伸弥',
+      '(given-and-family-names:"山中 伸弥"^4 OR (credit-name:"山中 伸弥" -given-and-family-names:"山中 伸弥"))',
+      40,
+    ],
+  ])('leaves fullQuery out when %s', async (_, name, query, matches) => {
+    serve({ [query]: records(matches, 'A', 'B') });
+
+    const { structured, text } = await resolve({ name });
+
+    expect(structured.queryUsed).toBe(query);
+    expect(structured).not.toHaveProperty('fullQuery');
+    expect(structured.notice).not.toContain('fullQuery');
+    expect(text).not.toContain('Full Query');
+    expect(text).not.toContain('_query_:');
   });
 
   it('adds nothing when totalFound equals the candidates returned', async () => {
@@ -324,7 +358,7 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
     });
 
     expect(structured.notice).toBe(
-      'No record matched "Jennifer Doudna" with DOI 10.1088/1361-648x/aab193; these candidates were found by the DOI alone. The ranking covers 5 of 7 records matching queryUsed. Call again with rows: 7 to rank all of them.',
+      'No record matched "Jennifer Doudna" with DOI 10.1088/1361-648x/aab193; these candidates were found by the DOI alone. The ranking covers 5 of 7 matching records. Call again with rows: 7 to rank all of them.',
     );
   });
 
@@ -343,7 +377,7 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
     });
 
     expect(structured.notice).toBe(
-      'Requested rows 25; using the maximum of 20 candidates per search stage. No record matched "Jennifer Doudna" with DOI 10.1088/1361-648x/aab193; these candidates were found by the DOI alone. The ranking covers 20 of 40 records matching queryUsed. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
+      'Requested rows 25; using the maximum of 20 candidates per search stage. No record matched "Jennifer Doudna" with DOI 10.1088/1361-648x/aab193; these candidates were found by the DOI alone. The ranking covers 20 of 40 matching records. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
     );
     expect(text).toContain(`\n> ${structured.notice}`);
   });
@@ -377,7 +411,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
       pmid: '22745249',
     });
 
-    expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(expandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       `${PHRASE} AND ${anchors}`,
       `${RELAXED} AND ${anchors}`,
       `${OTHER_NAMES} AND ${anchors}`,
@@ -429,7 +463,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
       pmid: '22745249',
     });
 
-    expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(expandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       `${jamesPhrase} AND ${anchors}`,
       `${jamesRelaxed} AND ${anchors}`,
       `${jamesOther} AND ${anchors}`,
@@ -469,7 +503,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
       pmid: '22745249',
     });
 
-    expect(expandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(expandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       `${bylinePhrase} AND ${anchors}`,
       `${byline} AND ${anchors}`,
       `${bylineOther} AND ${anchors}`,
@@ -501,7 +535,7 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
     });
 
     expect(structured.notice).toBe(
-      'Requested rows 25; using the maximum of 20 candidates per search stage. No record matched "Jennifer Doudna" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the PMID anchor. The ranking covers 20 of 40 records matching queryUsed. To list the records not ranked here, call orcid_search_researchers with query set to queryUsed and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
+      'Requested rows 25; using the maximum of 20 candidates per search stage. No record matched "Jennifer Doudna" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the PMID anchor. The ranking covers 20 of 40 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
     );
     expect(text).toContain(`\n> ${structured.notice}`);
   });

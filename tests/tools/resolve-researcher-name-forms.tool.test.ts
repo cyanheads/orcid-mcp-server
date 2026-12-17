@@ -1,16 +1,19 @@
 /**
- * @fileoverview orcidResolveResearcher name forms (#53, #116): the exact phrase stays the first
+ * @fileoverview orcidResolveResearcher name forms (#53, #116, #131): the exact phrase stays the first
  * query, a "Family, Given" name is reordered before any clause is built, and the relaxed name
  * (byline initials, extra or dropped words, two words reversed), other-names aliases, and a
  * long name's first and last words are reached through later stages that run only when every
- * earlier stage found nothing. Also pins how an initial counts toward nameMatchType.
+ * earlier stage found nothing. A suffix, credential, or title is searched only in the exact phrase.
+ * Also pins how an initial counts toward nameMatchType.
  * @module tests/tools/resolve-researcher-name-forms.tool.test
  */
 
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
+import { searchFits } from '@/services/orcid/search-url.js';
 import type { ExpandedSearchResult } from '@/services/orcid/types.js';
+import { everySpelling, spelledOut } from '../helpers/search-query.js';
 
 const mockExpandedSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
@@ -31,14 +34,14 @@ const found = (...results: ExpandedSearchResult[]): Response => ({
 /** Answer each query from `responses`; a query the test did not list fails loudly. */
 function route(responses: Record<string, Response>) {
   mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
-    const response = responses[q];
+    const response = responses[spelledOut(q)];
     if (!response) throw new Error(`unmocked query: ${q}`);
     return response;
   });
 }
 
-/** Every query sent upstream, in order. */
-const queriesSent = () => mockExpandedSearch.mock.calls.map(([params]) => params.q as string);
+/** The spelled-out half of every query sent upstream, in order. */
+const queriesSent = () => mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q));
 
 function researcher(
   orcidId: string,
@@ -64,6 +67,14 @@ const johnDoudna = researcher('0000-0003-0697-2030', 'John', 'Doudna');
 const carberry = researcher('0000-0002-1825-0097', 'Josiah', 'Carberry', {
   otherNames: ['Josiah Stinkney Carberry', 'J. Carberry', 'J. S. Carberry'],
 });
+
+/** The exact-phrase clause of a name of two or more words, written as escaped. */
+const phraseOf = (name: string) =>
+  `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`;
+
+/** The same clause with slop, as the relaxed and first-and-last stages send it. */
+const relaxedOf = (name: string, slop = 2) =>
+  `(given-and-family-names:"${name}"~${slop}^4 OR (credit-name:"${name}"~${slop} -given-and-family-names:"${name}"~${slop}))`;
 
 function contentText(result: { content: readonly { type: string }[] }): string {
   return result.content
@@ -96,7 +107,7 @@ describe('orcidResolveResearcher — names that resolve as a phrase are unchange
   ])(
     '"%s" sends one query, the exact phrase, and returns its candidates',
     async (name, records) => {
-      const phrase = `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`;
+      const phrase = phraseOf(name);
       route({ [phrase]: found(...records) });
 
       const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
@@ -178,12 +189,8 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     });
     const text = contentText(result);
     // Trailer strings render as code spans, which CommonMark reads back verbatim.
-    expect(text).toContain(
-      '**Query Used:** `(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))`',
-    );
-    expect(text).toContain(
-      '**Primary Query:** `(given-and-family-names:"J. Doudna"^4 OR (credit-name:"J. Doudna" -given-and-family-names:"J. Doudna"))`',
-    );
+    expect(text).toContain(`**Query Used:** \`${structured.queryUsed}\``);
+    expect(text).toContain(`**Primary Query:** \`${structured.primaryQuery}\``);
     expect(text).toContain('**Name Match:** partial');
     expect(text).not.toContain('**Name Match:** exact');
   });
@@ -211,9 +218,7 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
       ['0000-0001-9161-999X', 'partial'],
     ]);
     expect(structured.queryUsed).toBe(byline);
-    expect(contentText(result)).toContain(
-      '**Query Used:** `(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))`',
-    );
+    expect(contentText(result)).toContain(`**Query Used:** \`${structured.queryUsed}\``);
   });
 
   it.each([
@@ -232,18 +237,14 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     ],
   ])('"%s" compiles the byline stage %s', async (name, byline) => {
     route({
-      [`(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`]:
-        NONE,
+      [phraseOf(name)]: NONE,
       [byline]: found(jenniferDoudna),
     });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
     await orcidResolveResearcher.handler(orcidResolveResearcher.input.parse({ name }), ctx);
 
-    expect(queriesSent()).toEqual([
-      `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`,
-      byline,
-    ]);
+    expect(queriesSent()).toEqual([phraseOf(name), byline]);
   });
 
   // A decomposed accented initial is sent in its composed form, and the credit name is also
@@ -366,7 +367,7 @@ describe('orcidResolveResearcher — byline initials (#53)', () => {
     ['J. ★', '(given-and-family-names:("★" AND J*) OR credit-name:("★" AND J*))'],
   ])('"%s" keeps only searchable words in the byline stage %s (#110)', async (name, byline) => {
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
-      q === byline ? found(jenniferDoudna) : NONE,
+      spelledOut(q) === byline ? found(jenniferDoudna) : NONE,
     );
 
     const result = await runToolContract(orcidResolveResearcher, { name });
@@ -552,11 +553,15 @@ describe('orcidResolveResearcher — other-names aliases (#53)', () => {
         ['Josiah Stinkney Carberry', 'J. Carberry', 'J. S. Carberry'],
       ],
     ]);
-    expect(structured).toMatchObject({ queryUsed: alias, relaxedQuery: alias, totalFound: 1 });
+    expect(structured).toMatchObject({
+      queryUsed: alias,
+      relaxedQuery: alias,
+      totalFound: 1,
+    });
     expect(contentText(result)).toContain(
       '**Family Names:** Carberry\n**Other Names:** Josiah Stinkney Carberry, J. Carberry, J. S. Carberry\n**Name Match:** partial\n',
     );
-    expect(contentText(result)).toContain(`**Query Used:** \`${alias}\``);
+    expect(contentText(result)).toContain(`**Query Used:** \`${structured.queryUsed}\``);
   });
 
   it('keeps every anchor on the other-names stage but no affiliation', async () => {
@@ -907,13 +912,6 @@ describe('orcidResolveResearcher — an initial in nameMatchType (#53)', () => {
 });
 
 describe('orcidResolveResearcher — extra, dropped, and reordered words (#116)', () => {
-  /** The exact-phrase clause of a name of two or more words, written as escaped. */
-  const phraseOf = (name: string) =>
-    `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`;
-  /** The same clause with slop, as the relaxed and first-and-last stages send it. */
-  const relaxedOf = (name: string, slop = 2) =>
-    `(given-and-family-names:"${name}"~${slop}^4 OR (credit-name:"${name}"~${slop} -given-and-family-names:"${name}"~${slop}))`;
-
   const relman = researcher('0000-0001-8331-1354', 'David A.', 'Relman', {
     institutionNames: ['Stanford University'],
   });
@@ -1051,7 +1049,7 @@ describe('orcidResolveResearcher — extra, dropped, and reordered words (#116)'
     ['山中 伸', relaxedOf('山中 伸')],
   ])('"%s" sends the relaxed clause %s second', async (name, relaxed) => {
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
-      q === relaxed ? found(jenniferDoudna) : NONE,
+      spelledOut(q) === relaxed ? found(jenniferDoudna) : NONE,
     );
 
     const result = await runToolContract(orcidResolveResearcher, { name });
@@ -1124,4 +1122,379 @@ describe('orcidResolveResearcher — extra, dropped, and reordered words (#116)'
       expect(contentText(result)).toContain('No name search matched');
     },
   );
+});
+
+describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', () => {
+  /**
+   * {@link relaxedOf} for a name typed with suffixes: records holding one of `held`, the name
+   * with a suffix kept, come first by a constant score, by full name before credit name.
+   */
+  const relaxedHolding = (name: string, ...held: string[]) => {
+    const phrases = held.map((value) => `"${value}"~2`).join(' OR ');
+    const group = held.length > 1 ? `(${phrases})` : phrases;
+    return `(${relaxedOf(name)} OR (given-and-family-names:${group})^=2000 OR (credit-name:${group} -given-and-family-names:${group})^=1000)`;
+  };
+  const otherOf = (name: string) => `other-names:"${name}"`;
+
+  /** The spelled-out query of every search a name runs when nothing matches it. */
+  async function chainFor(name: string): Promise<string[]> {
+    mockExpandedSearch.mockResolvedValue(NONE);
+    await runToolContract(orcidResolveResearcher, { name });
+    return queriesSent().map(spelledOut);
+  }
+
+  it.each([
+    // `Md` is Mohammed, and one name word is never left alone.
+    ['Karim Md', 'Karim Md', 'Karim Md'],
+    ['Karim MD', 'Karim MD', 'Karim MD'],
+    ['Md Karim', 'Md Karim', 'Md Karim'],
+    ['Rahman, Md', 'Md Rahman', 'Md Rahman'],
+    ['Md. Abdul Karim', 'Md. Abdul Karim', 'Md Abdul Karim', 'Md Karim'],
+    ['Abdul Karim Md', 'Abdul Karim Md', 'Abdul Karim Md', 'Abdul Md'],
+    ['Dr Smith', 'Dr Smith', 'Dr Smith'],
+    ['Ivan IV', 'Ivan IV', 'Ivan IV'],
+    ['Jacobs, Jr.', 'Jr. Jacobs', 'Jr Jacobs'],
+    // Name words that read like a suffix, credential, or title in another case or place.
+    ['Silva Junior', 'Silva Junior', 'Silva Junior'],
+    ['Joao Silva Filho', 'Joao Silva Filho', 'Joao Silva Filho', 'Joao Filho'],
+    ['Ana Souza Neto', 'Ana Souza Neto', 'Ana Souza Neto', 'Ana Neto'],
+    ['Ken Toshitaka Ii', 'Ken Toshitaka Ii', 'Ken Toshitaka Ii', 'Ken Ii'],
+    ['Chika Grace Mba', 'Chika Grace Mba', 'Chika Grace Mba', 'Chika Mba'],
+    ['Sidi Boubacar Ba', 'Sidi Boubacar Ba', 'Sidi Boubacar Ba', 'Sidi Ba'],
+    ['Thu Phuong Do', 'Thu Phuong Do', 'Thu Phuong Do', 'Thu Do'],
+    ['Iv Petrov Ivanov', 'Iv Petrov Ivanov', 'Iv Petrov Ivanov', 'Iv Ivanov'],
+    ['Sri Lanka Prof', 'Sri Lanka Prof', 'Sri Lanka Prof', 'Sri Prof'],
+    ['Sir Theng Yau', 'Sir Theng Yau', 'Sir Theng Yau', 'Sir Yau'],
+    ['MS Dhoni Singh', 'MS Dhoni Singh', 'MS Dhoni Singh', 'MS Singh'],
+    ['Ma Jr-Wen', String.raw`Ma Jr\-Wen`, String.raw`Ma Jr\-Wen`],
+    // A family name before the comma is kept even when it is written as a suffix.
+    ['II, Ken Toshitaka', 'Ken Toshitaka II', 'Ken Toshitaka II', 'Ken II'],
+    ['Prof, Ion Vasile', 'Ion Vasile Prof', 'Ion Vasile Prof', 'Ion Prof'],
+    ['Martin Luther King', 'Martin Luther King', 'Martin Luther King', 'Martin King'],
+  ])('searches every word of %j', async (name, exact, relaxed, firstLast?: string) => {
+    expect(await chainFor(name)).toEqual([
+      phraseOf(exact),
+      relaxedOf(relaxed),
+      otherOf(exact),
+      ...(firstLast ? [relaxedOf(firstLast)] : []),
+    ]);
+  });
+
+  it.each([
+    ['García López, J.R.', 'J.R. García López', 'García López'],
+    ['J.R. García López', 'J.R. García López', 'García López'],
+    ['D.R. García López', 'D.R. García López', 'García López'],
+  ])('reads the initials of %j as initials', async (name, exact, relaxed) => {
+    const chain = await chainFor(name);
+
+    expect(chain).toHaveLength(3);
+    expect(chain[0]).toContain(`given-and-family-names:"${exact}"^4`);
+    expect(chain[1]).toContain(`given-and-family-names:"${relaxed}"~2^4`);
+    expect(chain[1]).not.toContain('^=');
+    expect(chain[2]).toContain(`"${exact}"`);
+  });
+
+  it.each([
+    ['Souza Lima, JA', 'JA Souza Lima'],
+    ['Jacobs, Jr., WR', 'WR Jacobs'],
+    ['Smith Jr., JA', 'JA Smith'],
+    ['Van Dyke Jr., WJ', 'WJ Van Dyke'],
+    ['Van Dyke, WJ, Jr', 'WJ Van Dyke'],
+    ['Smith Jones, Mary, PhD', 'Mary Smith Jones'],
+    ['SMITH JONES, MARY, PHD', 'MARY SMITH JONES'],
+  ])('keeps the given name of %j', async (name, words) => {
+    expect((await chainFor(name))[1]).toContain(relaxedOf(words));
+  });
+
+  it('finds Al Mamun, MD as Md Al Mamun in the first search', async () => {
+    route({
+      [phraseOf('MD Al Mamun')]: found(researcher('0000-0003-0000-0131', 'Md', 'Al Mamun')),
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, { name: 'Al Mamun, MD' });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ orcidId: '0000-0003-0000-0131', nameMatchType: 'exact' }],
+    });
+  });
+
+  it('leaves the suffix out of the relaxed search and never searches it as a surname', async () => {
+    expect(await chainFor('William R. Jacobs Jr.')).toEqual([
+      '(given-and-family-names:"William R. Jacobs Jr."^4 OR (credit-name:"William R. Jacobs Jr." -given-and-family-names:"William R. Jacobs Jr."))',
+      '((given-and-family-names:"William Jacobs"~2^4 OR (credit-name:"William Jacobs"~2 -given-and-family-names:"William Jacobs"~2)) OR (given-and-family-names:"William Jacobs Jr."~2)^=2000 OR (credit-name:"William Jacobs Jr."~2 -given-and-family-names:"William Jacobs Jr."~2)^=1000)',
+      'other-names:"William R. Jacobs"',
+    ]);
+  });
+
+  it.each([
+    ['William R. Jacobs, Jr.', 'Jr. William R. Jacobs', 'William Jacobs', ['Jr.']],
+    ['Jacobs, William R., Jr.', 'Jacobs, William R., Jr.', 'William Jacobs', ['Jr.']],
+    ['Jacobs, Jr., William R.', 'Jacobs, Jr., William R.', 'William Jacobs', ['Jr.']],
+    ['Jacobs, William R. Jr.', 'William R. Jr. Jacobs', 'William Jacobs', ['Jr.']],
+    ['JACOBS JR, William R.', 'William R. JACOBS JR', 'William JACOBS', ['JR']],
+    ['Smith, John A., III', 'Smith, John A., III', 'John Smith', ['III']],
+    ['Jennifer Doudna, PhD', 'PhD Jennifer Doudna', 'Jennifer Doudna', ['PhD']],
+    ['Jennifer Doudna Ph.D.', 'Jennifer Doudna Ph.D.', 'Jennifer Doudna', ['Ph.D.']],
+    ['Jennifer Doudna, Ph. D.', 'Ph. D. Jennifer Doudna', 'Jennifer Doudna', ['Ph. D.']],
+    ['Jennifer Doudna (PhD)', String.raw`Jennifer Doudna \(PhD\)`, 'Jennifer Doudna', ['PhD']],
+    ['Doudna, Jennifer, PhD', 'Doudna, Jennifer, PhD', 'Jennifer Doudna', ['PhD']],
+    ['John Smith, MD PhD', 'MD PhD John Smith', 'John Smith', ['MD', 'PhD']],
+    ['John Smith, M.D./Ph.D.', String.raw`M.D.\/Ph.D. John Smith`, 'John Smith', ['M.D.', 'Ph.D.']],
+    ['John Smith MD-PhD', String.raw`John Smith MD\-PhD`, 'John Smith', [String.raw`MD\-PhD`]],
+    ['John A. Smith 3rd', 'John A. Smith 3rd', 'John Smith', ['3rd']],
+    // Beside a recognized credential, other capitals after the name are credentials too.
+    ['John Smith, MD, MS', 'John Smith, MD, MS', 'John Smith', ['MD', 'MS']],
+    ['John Smith, RN, PhD', 'John Smith, RN, PhD', 'John Smith', ['RN', 'PhD']],
+    ['Smith, John, MS, PhD', 'Smith, John, MS, PhD', 'John Smith', ['MS', 'PhD']],
+  ])('relaxes %j to its name words', async (name, exact, words, suffixes) => {
+    const chain = await chainFor(name);
+
+    expect(chain).toHaveLength(3);
+    expect(chain[0]).toContain(exact);
+    expect(chain[1]).toBe(relaxedHolding(words, ...suffixes.map((suffix) => `${words} ${suffix}`)));
+  });
+
+  it.each([
+    ['Dr. Jennifer Doudna', 'Dr. Jennifer Doudna', ['Dr']],
+    ['Prof. Dr. Jennifer Doudna', 'Prof. Dr. Jennifer Doudna', ['Prof', 'Dr']],
+    ['Assoc. Prof.Dr.Jennifer Doudna', 'Assoc. Prof.Dr.Jennifer Doudna', ['Assoc', 'Prof', 'Dr']],
+    ['Doudna, Dr. Jennifer', 'Dr. Jennifer Doudna', ['Dr']],
+    ['Prof. Doudna, Jennifer', 'Jennifer Prof. Doudna', ['Prof']],
+    ['Ms Jennifer Doudna', 'Ms Jennifer Doudna', ['Ms']],
+    ['Prof. Dr. med. Jennifer Doudna', 'Prof. Dr. med. Jennifer Doudna', ['Prof', 'Dr']],
+  ])(
+    'relaxes %j to its name words, with records holding the title first',
+    async (name, exact, titles) => {
+      const words = 'Jennifer Doudna';
+      expect(await chainFor(name)).toEqual([
+        phraseOf(exact),
+        relaxedHolding(words, ...titles.map((title) => `${title} ${words}`)),
+        otherOf(words),
+      ]);
+    },
+  );
+
+  it.each([
+    ['Peter Burton, PhD', ['Peter G', 'Burton PhD']],
+    ['Prof. Peter Burton', ['Prof. A.V.S', 'Peter Burton']],
+    ['Prof. Peter Burton', ['Prof.', 'A.V.S Peter Burton']],
+    ['Peter Burton Jr., MD', ['Peter G', 'Burton Jr']],
+  ] as const)(
+    'puts the record holding the affix of %j ahead of closer names without it',
+    async (name, [given, family]) => {
+      const holder = researcher('0000-0001-7903-3670', given, family);
+      const others = ['0000-0001-0000-0135', '0000-0001-0000-0136'].map((orcidId) =>
+        researcher(orcidId, 'Peter', 'Burton', { institutionNames: ['MIT'] }),
+      );
+      mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+        spelledOut(q).includes('~2') ? found(...others, holder) : NONE,
+      );
+
+      const result = await runToolContract(orcidResolveResearcher, { name });
+
+      expect(result.structuredContent).toMatchObject({
+        candidates: [
+          { orcidId: holder.orcidId, nameMatchType: 'partial' },
+          ...others.map(({ orcidId }) => ({ orcidId })),
+        ],
+      });
+    },
+  );
+
+  it('does not put an Md (Mohammed) first for a typed MD', async () => {
+    const other = researcher('0000-0001-0000-0139', 'Md Karim', 'Rahman');
+    const named = researcher('0000-0001-0000-0140', 'Karim', 'Rahman');
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      spelledOut(q).includes('~2') ? found(other, named) : NONE,
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, { name: 'Karim Rahman MD' });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [
+        { orcidId: named.orcidId, nameMatchType: 'exact' },
+        { orcidId: other.orcidId, nameMatchType: 'partial' },
+      ],
+    });
+  });
+
+  it('never puts a stranger first for sharing only the affix', async () => {
+    const stranger = researcher('0000-0001-0000-0137', 'Xiao', 'Li, PhD');
+    const burton = researcher('0000-0001-0000-0138', 'Peter', 'Burton');
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      q.startsWith('doi-self') ? found(stranger, burton) : NONE,
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Peter Burton, PhD',
+      doi: '10.1/x',
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [
+        { orcidId: burton.orcidId, nameMatchType: 'exact' },
+        { orcidId: stranger.orcidId, nameMatchType: 'none' },
+      ],
+    });
+  });
+
+  it('ranks records holding any of several suffixes and titles first', async () => {
+    expect((await chainFor('Dr. John Smith Jr., MD'))[1]).toBe(
+      relaxedHolding('John Smith', 'John Smith Jr.', 'John Smith MD', 'Dr John Smith'),
+    );
+  });
+
+  it('searches the first and last name words, never the suffix, of a longer name', async () => {
+    expect(await chainFor('Henry Louis Gates Jr.')).toEqual([
+      phraseOf('Henry Louis Gates Jr.'),
+      relaxedHolding('Henry Louis Gates', 'Henry Louis Gates Jr.'),
+      otherOf('Henry Louis Gates'),
+      relaxedHolding('Henry Gates', 'Henry Gates Jr.'),
+    ]);
+  });
+
+  it('reads an initial beside a suffix as a byline, whose initial the suffix cannot supply', async () => {
+    expect(await chainFor('J. Smith Jr.')).toEqual([
+      phraseOf('J. Smith Jr.'),
+      '((given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) OR (given-and-family-names:"Smith Jr."~2 AND given-names:J*)^=2000 OR (credit-name:"Smith Jr."~2 AND given-names:J* -given-and-family-names:"Smith Jr."~2)^=1000)',
+      otherOf('J. Smith'),
+    ]);
+  });
+
+  it.each([
+    ['Dr. Susan Eister', phraseOf('Dr. Susan Eister')],
+    ['Susan Eister, PhD', phraseOf('PhD Susan Eister')],
+  ])('finds the person %j names by another name on the record', async (name, exact) => {
+    const janssen = researcher('0000-0003-0000-9291', 'Sue', 'Janssen', {
+      otherNames: ['Susan Eister'],
+    });
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      q.startsWith(otherOf('Susan Eister')) || spelledOut(q) === otherOf('Susan Eister')
+        ? found(janssen)
+        : NONE,
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, { name });
+
+    expect(spelledOut(queriesSent()[0] ?? '')).toBe(exact);
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: otherOf('Susan Eister'),
+      candidates: [{ orcidId: janssen.orcidId, nameMatchType: 'other-name' }],
+    });
+  });
+
+  it('grades by the name words in structuredContent and content[]', async () => {
+    const mendoza = researcher('0000-0001-0000-4918', 'William Jr', 'Mendoza');
+    const jacobs = researcher('0000-0001-0000-0132', 'William', 'Jacobs');
+    const suffixed = researcher('0000-0001-0000-0133', 'William R', 'Jacobs Jr');
+    mockExpandedSearch.mockResolvedValue(found(mendoza, jacobs, suffixed));
+
+    const result = await runToolContract(orcidResolveResearcher, { name: 'William R. Jacobs Jr.' });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [
+        { orcidId: suffixed.orcidId, nameMatchType: 'exact' },
+        { orcidId: jacobs.orcidId, nameMatchType: 'partial' },
+        { orcidId: mendoza.orcidId, nameMatchType: 'none' },
+      ],
+    });
+    expect(contentText(result).match(/\*\*Name Match:\*\* \S+/g)).toEqual([
+      '**Name Match:** exact',
+      '**Name Match:** partial',
+      '**Name Match:** none',
+    ]);
+  });
+
+  it.each([
+    // A credential or title says nothing about which person it is.
+    ['Jennifer Doudna, PhD', ['Jennifer', 'Doudna'], 'exact'],
+    ['Dr. Jennifer Doudna', ['Jennifer', 'Doudna'], 'exact'],
+    ['Dr. Jennifer Doudna', ['Dr Jennifer', 'Doudna'], 'exact'],
+    ['Jennifer Doudna, PhD', ['Jennifer', 'Doudna Ph.D.'], 'exact'],
+    // A record may hold some of them, whichever they are.
+    ['Dr. Jennifer Doudna, PhD', ['Dr. Jennifer', 'Doudna'], 'exact'],
+    ['Jennifer Doudna, PhD, MD', ['Jennifer', 'Doudna, MD'], 'exact'],
+    ['Dr. Jennifer Doudna, PhD', ['Jennifer', 'Dr. rer. nat. Doudna'], 'exact'],
+    // A record's Md is Mohammed, not the typed MD, unless the input may give it as the given name.
+    ['Jennifer Doudna MD', ['Md Jennifer', 'Doudna'], 'partial'],
+    ['Jennifer Doudna MD', ['MD JENNIFER', 'DOUDNA'], 'partial'],
+    ['Jennifer Doudna, MD', ['Md Jennifer', 'Doudna'], 'exact'],
+    ['Jennifer Doudna, PhD', ['PhD', 'Doudna'], 'none'],
+    ['Dr. Jennifer Doudna', ['Dr', 'Doudna'], 'none'],
+    // A record without the Jr. may be the father's.
+    ['William R. Jacobs, Jr.', ['William R.', 'Jacobs'], 'partial'],
+    ['William R. Jacobs, Jr.', ['William R.', 'Jacobs, Jr.'], 'exact'],
+    ['William R. Jacobs, Jr., PhD', ['William R.', 'Jacobs Jr'], 'exact'],
+    ['William R. Jacobs, Jr.', ['Michael', 'Jacobs, Jr.'], 'none'],
+    ['William Jacobs III', ['William', 'Jacobs Jr'], 'partial'],
+    // Names holding no suffix, credential, or title grade on every word typed.
+    ['Karim Md', ['Md', 'Karim'], 'partial'],
+    ['Silva Junior', ['Ana', 'Silva Junior'], 'partial'],
+    ['Jennifer Doudna', ['Dr. Jennifer', 'Doudna'], 'partial'],
+  ] as const)('%j against a record named %j is %s', async (name, [given, family], expected) => {
+    mockExpandedSearch.mockResolvedValue(found(researcher('0000-0001-0000-0134', given, family)));
+
+    const result = await runToolContract(orcidResolveResearcher, { name });
+
+    expect(result.structuredContent).toMatchObject({ candidates: [{ nameMatchType: expected }] });
+  });
+
+  it('searches the name words with each anchor, and keeps ranking records that hold the suffix', async () => {
+    mockExpandedSearch.mockResolvedValue(NONE);
+    await runToolContract(orcidResolveResearcher, {
+      name: 'William Jacobs Jr.',
+      doi: '10.1/x',
+      pmid: '123',
+    });
+
+    const union = `(${phraseOf('William Jacobs Jr.')} OR ${relaxedHolding('William Jacobs', 'William Jacobs Jr.')} OR ${otherOf('William Jacobs')})`;
+    expect(queriesSent().map(spelledOut)).toEqual(
+      expect.arrayContaining([`${union} AND ${DOI_CLAUSE}`, `${union} AND pmid-self:"123"`]),
+    );
+  });
+
+  it('gives up ranking the suffix before any spelling or search, as the name gets longer', async () => {
+    const searchesFor = async (name: string) => {
+      mockExpandedSearch.mockClear();
+      mockExpandedSearch.mockResolvedValue(NONE);
+      const result = await runToolContract(orcidResolveResearcher, { name, rows: 20 });
+      const { notice = '' } = result.structuredContent as { notice?: string };
+      const sent = mockExpandedSearch.mock.calls.map(([params]) => params.q as string);
+      return { sent, skipped: notice.includes('skipped') };
+    };
+    /** The form the relaxed search is sent in: every spelling, the ones typed give, or as typed. */
+    const formOf = (q: string) =>
+      everySpelling(q) ? 'every' : q.includes('’') ? 'spelled' : 'typed';
+
+    // Both sides of each length where the form changes: 13, 15, 128, 263, and 353 words.
+    const lengths = [1, 13, 15, 128, 263, 353].flatMap((at) => [at - 1, at, at + 1]);
+    const seen = new Set<string>();
+    for (const words of lengths) {
+      const name = `Ana O'Shea${' Quinby'.repeat(words)}`;
+      const plain = await searchesFor(name);
+      const suffixed = await searchesFor(`${name} Jr.`);
+
+      expect(suffixed.skipped, `${words} words`).toBe(plain.skipped);
+      expect(suffixed.sent.length, `${words} words`).toBe(plain.sent.length);
+      const [, relaxed = ''] = plain.sent;
+      const [, ranked = ''] = suffixed.sent;
+      if (plain.skipped) {
+        seen.add('skipped');
+        continue;
+      }
+      const ranks = ranked.includes('Jr.\\"~2') || ranked.includes('Jr."~2');
+      expect(formOf(ranked), `${words} words`).toBe(formOf(relaxed));
+      expect(searchFits('expanded-search', { q: ranked, rows: 20 })).toBe(true);
+      if (!ranks) expect(ranked).toBe(relaxed);
+      seen.add(`${formOf(ranked)}${ranks ? ', ranked' : ''}`);
+    }
+    expect([...seen]).toEqual([
+      'every, ranked',
+      'every',
+      'spelled, ranked',
+      'spelled',
+      'typed',
+      'skipped',
+    ]);
+  });
 });

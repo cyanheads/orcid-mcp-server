@@ -8,6 +8,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
 import { normalizeExpandedSearch } from '@/services/orcid/normalizers.js';
+import { everySpelling, everyWeight, reachesWords, spelledOut } from '../helpers/search-query.js';
 
 const mockExpandedSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
@@ -240,7 +241,7 @@ describe('orcidResolveResearcher', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe(
+    expect(spelledOut(callParams.q)).toBe(
       '(given-and-family-names:"Mary Ann Smith"^4 OR (credit-name:"Mary Ann Smith" -given-and-family-names:"Mary Ann Smith"))',
     );
   });
@@ -368,7 +369,7 @@ describe('orcidResolveResearcher — count/query pairing (#15)', () => {
 
     // Six upstream calls: primary and relaxed with the affiliation, both without it, other
     // names, anchor-only.
-    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${SCIENCE_DOI} AND affiliation-org-name:"University of California Berkeley"`,
       `${DOUDNA_RELAXED} AND ${SCIENCE_DOI} AND affiliation-org-name:"University of California Berkeley"`,
       `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${SCIENCE_DOI}`,
@@ -501,7 +502,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
       .flatMap((b) => (b.type === 'text' ? b.text.split('\n') : []))
       .filter((line) => line.startsWith('> '));
 
-  it('searches every spelling of an affiliation whose request still fits', async () => {
+  it('searches every spelling an affiliation gives when its request still fits', async () => {
     const affiliation = affiliationOf(fits);
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
 
@@ -511,8 +512,13 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     });
 
     expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(spelledPrimary(affiliation));
-    expect(result.structuredContent).toMatchObject({ queryUsed: spelledPrimary(affiliation) });
-    expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: spelledPrimary(affiliation),
+    });
+    // The accented spellings (#130) are what no longer fits.
+    expect((result.structuredContent as { notice?: string }).notice).toBe(
+      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.',
+    );
   });
 
   it('searches one character more only as typed and says so', async () => {
@@ -526,7 +532,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     });
 
     expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(typed);
-    const notice = `The affiliation ${TYPED}`;
+    const notice = `Credit names and the affiliation ${TYPED}`;
     expect(result.structuredContent).toMatchObject({
       queryUsed: typed,
       primaryQuery: typed,
@@ -548,12 +554,14 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     });
 
     // Both stages that carry the affiliation are narrowed; the exact name alone fits.
-    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       `${DOUDNA_PHRASE} AND affiliation-org-name:"${affiliation}"`,
       `${DOUDNA_RELAXED} AND affiliation-org-name:"${affiliation}"`,
       DOUDNA_PHRASE,
     ]);
-    expect(result.structuredContent).toMatchObject({ queryUsed: DOUDNA_PHRASE });
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: DOUDNA_PHRASE,
+    });
     expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
   });
 
@@ -588,14 +596,17 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
       pmid: '22745249',
     });
 
-    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+    expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       primary,
       relaxedStage,
       otherNamesStage,
       typedUnion,
     ]);
     const notice = `Credit names and other names matched only as typed, without accent or apostrophe variants, and the DOI only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts. No record matched "${name}" with both DOI 10.1126/science.1225829 and PMID 22745249; these candidates matched the name with the DOI anchor.`;
-    expect(result.structuredContent).toMatchObject({ queryUsed: typedUnion, notice });
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: typedUnion,
+      notice,
+    });
     expect(noticeLines(result)).toEqual([`> ${notice}`]);
   });
 
@@ -637,7 +648,16 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     }
 
     it.each([
-      ['Jennifer Doudna', DOUDNA_PHRASE, `The DOI matched ${DOI_PUNCTUATION}`],
+      [
+        'Jennifer Doudna',
+        DOUDNA_PHRASE,
+        `Credit names matched only as typed, without accent or apostrophe variants, and the DOI ${DOI_PUNCTUATION}`,
+      ],
+      [
+        '山中 伸弥',
+        '(given-and-family-names:"山中 伸弥"^4 OR (credit-name:"山中 伸弥" -given-and-family-names:"山中 伸弥"))',
+        `The DOI matched ${DOI_PUNCTUATION}`,
+      ],
       [
         "O'Brien",
         `(given-and-family-names:"O'Brien" OR credit-name:"O'Brien")`,
@@ -651,10 +671,12 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
         const result = await runToolContract(orcidResolveResearcher, { name, doi: LONG_DOI });
 
         expect(result.isError).toBeFalsy();
-        expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+        expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
           `${phrase} AND ${TYPED_DOI}`,
         ]);
-        expect(result.structuredContent).toMatchObject({ queryUsed: `${phrase} AND ${TYPED_DOI}` });
+        expect(result.structuredContent).toMatchObject({
+          queryUsed: `${phrase} AND ${TYPED_DOI}`,
+        });
         expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
         expect(noticeLines(result)).toEqual([`> ${notice}`]);
       },
@@ -687,8 +709,162 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
         doi: '10.1002/(SICI)1099-0844(199912)17:4<290::AID-CBF849>3.0.CO;2-P',
       });
 
-      expect(mockExpandedSearch.mock.calls[0]![0].q).toBe(`${DOUDNA_PHRASE} AND ${sici}`);
+      expect(spelledOut(mockExpandedSearch.mock.calls[0]![0].q)).toBe(
+        `${DOUDNA_PHRASE} AND ${sici}`,
+      );
       expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+    });
+  });
+});
+
+describe('orcidResolveResearcher — spellings a record holds that the value does not type (#130, #127)', () => {
+  const empty = { numFound: 0, results: [] };
+  const sent = () => mockExpandedSearch.mock.calls.map(([params]) => params.q as string);
+
+  /** Run the tool with every stage but the last finding nothing, and return the queries sent. */
+  async function stages(input: {
+    name: string;
+    affiliation?: string;
+    doi?: string;
+    pmid?: string;
+  }) {
+    mockExpandedSearch.mockResolvedValue(empty);
+    const result = await runToolContract(orcidResolveResearcher, input);
+    expect(result.isError).toBeFalsy();
+    return sent();
+  }
+
+  it('searches the affiliation, credit names, and other names in their accented spellings', async () => {
+    const queries = await stages({ name: 'Jose Garcia', affiliation: 'Universite Laval' });
+    const [primary, relaxedThere, exact, relaxed, otherNames] = queries as [
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
+
+    expect(queries).toHaveLength(5);
+    expect(spelledOut(primary)).toBe(
+      '(given-and-family-names:"Jose Garcia"^4 OR (credit-name:"Jose Garcia" -given-and-family-names:"Jose Garcia")) AND affiliation-org-name:"Universite Laval"',
+    );
+    for (const q of [primary, relaxedThere]) {
+      expect(reachesWords(q, 'affiliation-org-name', 'université', 'laval')).toBe(true);
+    }
+    for (const q of [primary, relaxedThere, exact, relaxed]) {
+      expect(reachesWords(q, 'credit-name', 'josé', 'garcía')).toBe(true);
+      expect(q).not.toContain('complexphrase inOrder=true}given-and-family-names');
+    }
+    // Only a relaxed phrase matches two words in the other order.
+    expect(reachesWords(exact, 'credit-name', 'garcía', 'josé')).toBe(false);
+    expect(reachesWords(relaxed, 'credit-name', 'garcía', 'josé')).toBe(true);
+    expect(spelledOut(otherNames)).toBe('other-names:"Jose Garcia"');
+    expect(reachesWords(otherNames, 'other-names', 'josé', 'garcía')).toBe(true);
+  });
+
+  it('keeps every phrase with a slop ahead of the embedded clauses, which would drop the slop', async () => {
+    const [relaxed] = (await stages({ name: 'Jose Garcia' })).slice(1);
+
+    expect(relaxed).toContain('"Jose Garcia"~2');
+    expect(relaxed!.lastIndexOf('"Jose Garcia"~2')).toBeLessThan(relaxed!.indexOf('_query_:'));
+  });
+
+  it('scores an added record below every other, and an added credit name below an added full name', async () => {
+    const [primary] = await stages({ name: 'Jose Garcia', affiliation: 'Universite Laval' });
+    const full = 'given-and-family-names:"Jose Garcia"';
+    const every = everySpelling(primary!) ?? '';
+
+    expect(everyWeight(primary!)).toBe('^0.0001');
+    // The full name keeps its score; a credit name counts a constant 0.1, only without one.
+    expect(every.startsWith(`(${full}^4 OR (-${full} _query_:`)).toBe(true);
+    expect(every).toContain('^=0.1)) AND ');
+    // The affiliation adds no score, so it cannot lift a credit name over a full name.
+    expect(every.endsWith('^=0')).toBe(true);
+  });
+
+  it.each([
+    ['J. Muller', 'credit-name:J*', 'given-and-family-names:("Muller" AND J*)'],
+    ['Muller', undefined, 'given-and-family-names:"Muller"'],
+  ])('matches the credit name of %j in its accented spellings', async (name, prefix, full) => {
+    const queries = await stages({ name });
+    const q = queries.find((query) => spelledOut(query).startsWith(`(${full} OR `)) ?? '';
+    const every = everySpelling(q) ?? '';
+
+    expect(reachesWords(every, 'credit-name', 'müller')).toBe(true);
+    expect(every.startsWith(`(${full} OR (-${full} `)).toBe(true);
+    if (prefix) expect(every).toContain(` AND ${prefix})^=0.1`);
+  });
+
+  it('adds the accented spellings to the dual-anchor name union, every anchor in both halves', async () => {
+    const queries = await stages({
+      name: 'Jose Garcia',
+      doi: '10.1126/science.1225829',
+      pmid: '22745249',
+    });
+    const union = queries.find(
+      (q) => everySpelling(q)?.endsWith('AND pmid-self:"22745249"') && !q.includes('doi-self'),
+    );
+
+    expect(union).toBeDefined();
+    expect(spelledOut(union!).endsWith('AND pmid-self:"22745249"')).toBe(true);
+    expect(reachesWords(union!, 'credit-name', 'josé', 'garcía')).toBe(true);
+    expect(reachesWords(union!, 'other-names', 'josé', 'garcía')).toBe(true);
+  });
+
+  it('adds nothing for a name in another script', async () => {
+    for (const q of await stages({ name: '山中 伸弥' })) expect(everySpelling(q)).toBeUndefined();
+  });
+
+  it('searches the affiliation, and nothing else, as a record holds it with character references', async () => {
+    const queries = await stages({ name: "Ann O'Neil", affiliation: 'Northwest A & F University' });
+
+    expect(everySpelling(queries[0]!)).toContain(
+      'affiliation-org-name:("Northwest A \\&amp; F University")',
+    );
+    expect(queries.join(' ')).not.toContain('#39;');
+  });
+
+  it('leaves out only the accented spellings when they alone do not fit, and says so', async () => {
+    const affiliation = 'e'.repeat(120);
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: "Ann O'Neil",
+      affiliation,
+    });
+
+    const phrase = `given-and-family-names:"Ann O'Neil"`;
+    expect(sent()).toEqual([
+      `(${phrase}^4 OR (credit-name:("Ann O'Neil" OR "Ann O’Neil") -${phrase})) AND affiliation-org-name:"${affiliation}"`,
+    ]);
+    const notice =
+      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.';
+    expect(result.structuredContent).toMatchObject({ queryUsed: sent()[0], notice });
+    expect(result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain(
+      `> ${notice}`,
+    );
+  });
+
+  it('grades a combining accent and an accented institution as their plain letters', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 1,
+      results: [
+        {
+          ...doudnaResult,
+          givenNames: 'Mehmet',
+          familyNames: 'Yi\u0307lmaz',
+          institutionNames: ['Bursa Uludağ Üni\u0307versi\u0307tesi\u0307'],
+        },
+      ],
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Mehmet Yilmaz',
+      affiliation: 'Bursa Uludag Universitesi',
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ nameMatchType: 'exact', institutionOverlap: true }],
     });
   });
 });
@@ -751,7 +927,7 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
     };
     const primary = String.raw`(given-and-family-names:"James Beilsten\-Edmands"^4 OR (credit-name:"James Beilsten\-Edmands" -given-and-family-names:"James Beilsten\-Edmands")) AND doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193/`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
-      if (q !== primary) throw new Error(`unmocked query: ${q}`);
+      if (spelledOut(q) !== primary) throw new Error(`unmocked query: ${q}`);
       return { numFound: 1, results: [jamesBeilstenEdmands] };
     });
 

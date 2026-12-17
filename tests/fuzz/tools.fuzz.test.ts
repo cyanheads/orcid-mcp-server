@@ -27,6 +27,7 @@ import { orcidGetWorkDetail } from '@/mcp-server/tools/definitions/get-work-deta
 import { orcidGetWorks } from '@/mcp-server/tools/definitions/get-works.tool.js';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
+import { everySpelling, spelledOut } from '../helpers/search-query.js';
 import { initOrcidServiceForTests } from '../integration/orcid-api-fixtures.js';
 
 /** Fixed seed keeps a failing run reproducible. */
@@ -281,7 +282,7 @@ describe('ORCID tool fuzz', () => {
     it(`keeps ${definition.name} safe across generated and adversarial inputs`, async () => {
       const before = http.calls.length;
       const report = await fuzzTool(definition, {
-        numRuns: 50,
+        numRuns: 200,
         numAdversarial: 30,
         seed: SEED,
       });
@@ -428,6 +429,18 @@ describe('orcid_search_researchers input contract', () => {
     query: undefined,
   };
 
+  /** Each field and the ORCID field it searches, less the two a generated raw query names itself. */
+  const EVERY_FIELD = [
+    ['family_name', 'family-name'],
+    ['affiliation', 'affiliation-org-name'],
+    ['ror_id', 'ror-org-id'],
+    ['doi', 'doi-self'],
+    ['pmid', 'pmid-self'],
+    ['grant_number', 'grant-numbers'],
+    ['external_id', 'external-id-reference'],
+    ['peer_review_issn', 'peer-review-group-id'],
+  ] as const satisfies readonly (readonly [keyof typeof fields, string])[];
+
   it('accepts exactly the calls with a non-blank field and compiles one clause per such field', async () => {
     const outcomes = { accepted: 0, rejected: 0, initials: 0 };
     await fc.assert(
@@ -454,7 +467,9 @@ describe('orcid_search_researchers input contract', () => {
         const before = http.calls.length;
         const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
         await orcidSearchResearchers.handler(parsed.data, ctx);
-        const q = new URL(http.calls[before]!.request.url).searchParams.get('q') ?? '';
+        const sent = new URL(http.calls[before]!.request.url).searchParams.get('q') ?? '';
+        const q = spelledOut(sent);
+        const every = everySpelling(sent);
 
         expect(q).not.toBe('');
         expect(q).not.toBe('*:*');
@@ -462,6 +477,11 @@ describe('orcid_search_researchers input contract', () => {
         for (const [key, clause] of Object.entries(CLAUSE)) {
           if (!clause) continue;
           expect(clause.test(q)).toBe(nonBlank.includes(key as keyof typeof fields));
+        }
+        // The half that matches every spelling (#130) constrains exactly the same fields.
+        for (const [key, field] of EVERY_FIELD) {
+          if (every === undefined) break;
+          expect(every.includes(`${field}:`), `${field} in ${every}`).toBe(nonBlank.includes(key));
         }
         if (/given-names:\p{L}\p{M}*\*/u.test(q)) outcomes.initials++;
         // The raw query closes the clause list: verbatim when alone, else one AND-ed group —
@@ -471,9 +491,10 @@ describe('orcid_search_researchers input contract', () => {
           if (nonBlank.length === 1) {
             expect(q).toBe(rawQuery);
           } else {
-            expect(
-              q.endsWith(rawQuery.startsWith('-') ? ` AND ${rawQuery}` : ` AND (${rawQuery})`),
-            ).toBe(true);
+            const clause = rawQuery.startsWith('-') ? rawQuery : `(${rawQuery})`;
+            expect(q.endsWith(` AND ${clause}`)).toBe(true);
+            // Ahead of every accent clause, which would drop a later phrase's slop (#130).
+            if (every !== undefined) expect(every).toContain(`${clause} AND `);
           }
         }
       }),
