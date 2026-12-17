@@ -517,7 +517,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     });
     // The accented spellings (#130) are what no longer fits.
     expect((result.structuredContent as { notice?: string }).notice).toBe(
-      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.',
+      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.',
     );
   });
 
@@ -838,7 +838,7 @@ describe('orcidResolveResearcher — spellings a record holds that the value doe
       `(${phrase}^4 OR (credit-name:("Ann O'Neil" OR "Ann O’Neil") -${phrase})) AND affiliation-org-name:"${affiliation}"`,
     ]);
     const notice =
-      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.';
+      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.';
     expect(result.structuredContent).toMatchObject({ queryUsed: sent()[0], notice });
     expect(result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain(
       `> ${notice}`,

@@ -33,14 +33,15 @@ export function typedOnlyNotice(texts: readonly string[], doi?: string): string 
 }
 
 /**
- * Notice part for a search that left out only the accented spellings a value does not type (#130),
- * because they would make the request longer than ORCID accepts. `names` are the values that lost
- * them. Starts with the first name as given; `''` when there are none.
+ * Notice part for a search that left out only the spellings a value does not type, accented (#130)
+ * or, for an affiliation, with character references (#127), because they would make the request
+ * longer than ORCID accepts. `names` are the values that lost them. Starts with the first name as
+ * given; `''` when there are none.
  */
 export function accentsLeftOutNotice(names: readonly string[]): string {
   return names.length === 0
     ? ''
-    : `${andList.format(names)} matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.`;
+    : `${andList.format(names)} matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.`;
 }
 
 /**

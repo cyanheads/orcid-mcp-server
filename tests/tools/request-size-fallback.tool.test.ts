@@ -105,7 +105,7 @@ describe('the three forms a query is sent in, by length (#130)', () => {
         if (form === 'typed') {
           expect(searchFits(endpoint, { q: spelled, rows: 20, start: 0 })).toBe(false);
         }
-        expect(notice.includes('but with no other accents')).toBe(form === 'spelled');
+        expect(notice.includes('but in no other spelling')).toBe(form === 'spelled');
         expect(notice.includes('matched only as typed')).toBe(form === 'typed');
       }
       expect(seen).toEqual(['every', 'spelled', 'typed']);

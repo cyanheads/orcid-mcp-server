@@ -391,7 +391,7 @@ describe('orcidSearchResearchers', () => {
     };
 
     const ACCENTS_LEFT_OUT =
-      'matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.';
+      'matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.';
 
     /** Search for `input` and return the query sent and the notice. */
     async function narrowed(input: Record<string, unknown>) {

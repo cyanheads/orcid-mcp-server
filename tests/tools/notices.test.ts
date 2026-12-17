@@ -40,7 +40,7 @@ describe('accentsLeftOutNotice (#130)', () => {
   it('names each value, and is empty when there is none', () => {
     expect(accentsLeftOutNotice([])).toBe('');
     expect(accentsLeftOutNotice(['family_name', 'affiliation'])).toBe(
-      'family_name and affiliation matched as typed, without accents, and with either apostrophe, but with no other accents, because adding those spellings would make the request longer than ORCID accepts: type any accents your input leaves out.',
+      'family_name and affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.',
     );
   });
 });
