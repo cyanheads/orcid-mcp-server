@@ -1,6 +1,6 @@
 # orcid-mcp-server - Directory Structure
 
-Generated on: 2026-12-16 21:59:32
+Generated on: 2026-12-17 19:08:42
 
 ```text
 orcid-mcp-server/
@@ -167,12 +167,15 @@ orcid-mcp-server/
 │   │       ├── deprecated-id-notice.ts
 │   │       ├── external-ids.ts
 │   │       ├── format-date-range.ts
+│   │       ├── name-reading.ts
 │   │       ├── notices.ts
 │   │       ├── record-sources.ts
+│   │       ├── search-failure.ts
 │   │       ├── third-party-text.ts
 │   │       └── unsearchable-value.ts
 │   ├── services/
 │   │   └── orcid/
+│   │       ├── accent-spellings.ts
 │   │       ├── csv-search.ts
 │   │       ├── markup-text.ts
 │   │       ├── normalizers.ts
@@ -193,6 +196,7 @@ orcid-mcp-server/
 │   │   └── tools.fuzz.test.ts
 │   ├── helpers/
 │   │   ├── cpu-growth.ts
+│   │   ├── search-query.ts
 │   │   └── served-record.ts
 │   ├── integration/
 │   │   ├── fixtures/
@@ -221,6 +225,7 @@ orcid-mcp-server/
 │   │   └── bundle-agent-docs.test.ts
 │   ├── services/
 │   │   └── orcid/
+│   │       ├── accent-spellings.test.ts
 │   │       ├── affiliation-selectors.test.ts
 │   │       ├── csv-search.test.ts
 │   │       ├── identifier-cost.test.ts
@@ -248,6 +253,7 @@ orcid-mcp-server/
 │       ├── get-work-detail.tool.test.ts
 │       ├── get-works.tool.test.ts
 │       ├── identifier-validation.tool.test.ts
+│       ├── name-reading.test.ts
 │       ├── notices.test.ts
 │       ├── pagination-caps.tool.test.ts
 │       ├── record-sources.test.ts

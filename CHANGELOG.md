@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.6](changelog/0.4.x/0.4.6.md) — 2026-12-17
+
+Unaccented names, affiliations, and keywords reach accented records; resolver names ignore Jr., PhD, and Dr.; entity-encoded markup is stripped from titles; a DOI with %2F is accepted; an over-long search fails as query_failed.
+
 ## [0.4.5](changelog/0.4.x/0.4.5.md) — 2026-12-16
 
 Matches names, institutions, keywords, and DOIs in the spellings ORCID stores, finds records whose names carry a middle name or initial, reports locked and deactivated records, decodes character references, and pages funding and dates affiliations.
