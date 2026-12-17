@@ -266,26 +266,28 @@ const readRecordName = (fields: readonly string[]) =>
   fields.flatMap((field) => readParts(field.split(',').map((part) => part.trim())));
 
 /**
- * True when a record's name holds a suffix, credential, or title the caller typed. The name is read
- * field by field and whole, since a title can be all a record's given name holds ("Prof."). With a
- * generational suffix typed only that one counts, since it tells two people apart and a shared
- * credential does not.
+ * How many of the suffixes, credentials, and titles the caller typed a record's name holds. The name
+ * is read field by field and whole, since a title can be all a record's given name holds ("Prof.").
+ * With a generational suffix typed only that one counts, since it tells two people apart and a
+ * shared credential does not.
  *
  * @param fields - The record's given and family names, or its credit name alone.
  */
-export function holdsTypedAffix(reading: NameReading, fields: readonly string[]): boolean {
+export function typedAffixesHeld(reading: NameReading, fields: readonly string[]): number {
   const generations = reading.suffixes.filter(isGeneration);
   const affixes = generations.length > 0 ? generations : [...reading.suffixes, ...reading.titles];
-  if (affixes.length === 0) return false;
-  const typed = new Set(affixes.map(affixKey));
-  return readRecordName([...fields, fields.join(' ')]).some(({ titles, suffixes }) =>
-    [...titles, ...suffixes].some((word) => typed.has(affixKey(word))),
+  if (affixes.length === 0) return 0;
+  const held = new Set(
+    readRecordName([...fields, fields.join(' ')]).flatMap(({ titles, suffixes }) =>
+      [...titles, ...suffixes].map(affixKey),
+    ),
   );
+  return new Set(affixes.map(affixKey)).intersection(held).size;
 }
 
 /**
  * The forms a record's name is compared in: as the record holds it, and without the credentials and
- * titles the caller typed, read field by field and whole as in {@link holdsTypedAffix}, so a record
+ * titles the caller typed, read field by field and whole as in {@link typedAffixesHeld}, so a record
  * that holds only some of them compares equal to the name words. Its generational suffix, and any
  * credential or title the caller did not type, stay.
  *

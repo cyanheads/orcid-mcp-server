@@ -1126,13 +1126,16 @@ describe('orcidResolveResearcher — extra, dropped, and reordered words (#116)'
 
 describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', () => {
   /**
-   * {@link relaxedOf} for a name typed with suffixes: records holding one of `held`, the name
-   * with a suffix kept, come first by a constant score, by full name before credit name.
+   * {@link relaxedOf} for a name typed with suffixes: each of `held`, the name with one suffix kept,
+   * adds its own constant score, so a record holding more of them comes first, and one holding it in
+   * the full name before one holding it only in the credit name.
    */
   const relaxedHolding = (name: string, ...held: string[]) => {
-    const phrases = held.map((value) => `"${value}"~2`).join(' OR ');
-    const group = held.length > 1 ? `(${phrases})` : phrases;
-    return `(${relaxedOf(name)} OR (given-and-family-names:${group})^=2000 OR (credit-name:${group} -given-and-family-names:${group})^=1000)`;
+    const scores = held.map(
+      (value) =>
+        `(given-and-family-names:"${value}"~2)^=2000 OR (credit-name:"${value}"~2 -given-and-family-names:"${value}"~2)^=1800`,
+    );
+    return `(${[relaxedOf(name), ...scores].join(' OR ')})`;
   };
   const otherOf = (name: string) => `other-names:"${name}"`;
 
@@ -1221,7 +1224,7 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
   it('leaves the suffix out of the relaxed search and never searches it as a surname', async () => {
     expect(await chainFor('William R. Jacobs Jr.')).toEqual([
       '(given-and-family-names:"William R. Jacobs Jr."^4 OR (credit-name:"William R. Jacobs Jr." -given-and-family-names:"William R. Jacobs Jr."))',
-      '((given-and-family-names:"William Jacobs"~2^4 OR (credit-name:"William Jacobs"~2 -given-and-family-names:"William Jacobs"~2)) OR (given-and-family-names:"William Jacobs Jr."~2)^=2000 OR (credit-name:"William Jacobs Jr."~2 -given-and-family-names:"William Jacobs Jr."~2)^=1000)',
+      '((given-and-family-names:"William Jacobs"~2^4 OR (credit-name:"William Jacobs"~2 -given-and-family-names:"William Jacobs"~2)) OR (given-and-family-names:"William Jacobs Jr."~2)^=2000 OR (credit-name:"William Jacobs Jr."~2 -given-and-family-names:"William Jacobs Jr."~2)^=1800)',
       'other-names:"William R. Jacobs"',
     ]);
   });
@@ -1338,10 +1341,36 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
     });
   });
 
-  it('ranks records holding any of several suffixes and titles first', async () => {
+  it('scores each of several suffixes and titles a record holds', async () => {
     expect((await chainFor('Dr. John Smith Jr., MD'))[1]).toBe(
       relaxedHolding('John Smith', 'John Smith Jr.', 'John Smith MD', 'Dr John Smith'),
     );
+  });
+
+  it('puts the record holding the typed title and credential ahead of closer names holding one', async () => {
+    // 0000-0002-9418-1759 is recorded as "Dr. Mohammad Jobair Khan, PhD".
+    const both = researcher('0000-0002-9418-1759', 'Dr. Mohammad Jobair', 'Khan, PhD');
+    const credit = researcher('0000-0001-0000-0143', 'Mohammad', 'Khan', {
+      creditName: 'Dr. Mohammad A. Khan, PhD',
+    });
+    const title = researcher('0000-0001-0000-0141', 'Dr. Mohammad', 'Khan');
+    const credential = researcher('0000-0001-0000-0142', 'Mohammad', 'Khan, PhD');
+    const neither = researcher('0000-0001-0000-0144', 'Mohammad', 'Khan');
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      spelledOut(q).includes('~2') ? found(neither, title, credential, both, credit) : NONE,
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, { name: 'Dr Mohammad Khan PhD' });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [
+        { orcidId: credit.orcidId, nameMatchType: 'exact' },
+        { orcidId: both.orcidId, nameMatchType: 'partial' },
+        { orcidId: title.orcidId, nameMatchType: 'exact' },
+        { orcidId: credential.orcidId, nameMatchType: 'exact' },
+        { orcidId: neither.orcidId, nameMatchType: 'exact' },
+      ],
+    });
   });
 
   it('searches the first and last name words, never the suffix, of a longer name', async () => {
@@ -1356,7 +1385,7 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
   it('reads an initial beside a suffix as a byline, whose initial the suffix cannot supply', async () => {
     expect(await chainFor('J. Smith Jr.')).toEqual([
       phraseOf('J. Smith Jr.'),
-      '((given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) OR (given-and-family-names:"Smith Jr."~2 AND given-names:J*)^=2000 OR (credit-name:"Smith Jr."~2 AND given-names:J* -given-and-family-names:"Smith Jr."~2)^=1000)',
+      '((given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) OR (given-and-family-names:"Smith Jr."~2 AND given-names:J*)^=2000 OR (credit-name:"Smith Jr."~2 AND given-names:J* -given-and-family-names:"Smith Jr."~2)^=1800)',
       otherOf('J. Smith'),
     ]);
   });

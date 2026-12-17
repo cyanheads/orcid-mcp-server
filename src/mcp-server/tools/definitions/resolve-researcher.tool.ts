@@ -11,10 +11,10 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { indexedPlaceholderNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
 import {
   comparableNames,
-  holdsTypedAffix,
   type NameReading,
   readName,
   searchableNameWords,
+  typedAffixesHeld,
 } from '@/mcp-server/tools/name-reading.js';
 import {
   accentsLeftOutNotice,
@@ -398,10 +398,11 @@ function namePhraseClause(value: string, slop = 0): Clause {
 /**
  * `matching`, the clause for `words`, with the records that also hold a suffix, credential, or
  * title the caller typed ranked first (#131), since a common name matches more records than a
- * search returns. Those records match `matching` already, so this adds none. The scores are
- * constants higher than any phrase scores: every record holding one comes ahead of every record
- * without one, by full name before credit name (#109). With `initial`, the given names need a word
- * starting with it, because in the whole name `J*` matches the `Jr` itself.
+ * search returns. Each one held adds a constant higher than any phrase scores, so a record holding
+ * more of them comes ahead of one holding fewer ("Dr Mohammad Khan PhD" puts Dr. Mohammad Jobair
+ * Khan, PhD before every Dr. Mohammad Khan), and at the same number the full name ahead of the
+ * credit name (#109). With `initial`, the given names need a word starting with it, because in the
+ * whole name `J*` matches the `Jr` itself.
  */
 function heldAffixesFirst(
   matching: Clause,
@@ -415,16 +416,16 @@ function heldAffixesFirst(
     ...titles.map((title) => `${title} ${words}`),
   ];
   if (held.length === 0) return matching;
-  const anyOf = (phrases: string[]) =>
-    phrases.length > 1 ? `(${phrases.join(' OR ')})` : phrases.join('');
   const withInitial = initial ? ` AND given-names:${initial.normalize('NFC')}*` : '';
-  const fullName = `given-and-family-names:${anyOf(held.map((value) => `"${escapeSolrValue(value)}"~${slop}`))}`;
+  const scoreOf = (value: string, spelling: Spelling) => {
+    const fullName = `given-and-family-names:"${escapeSolrValue(value)}"~${slop}`;
+    const creditName = `credit-name:${phraseSpellings(value, `~${slop}`, spelling)}`;
+    return `(${fullName}${withInitial})^=2000 OR (${creditName}${withInitial} -${fullName})^=1800`;
+  };
   const ranked = clause(
     matching.matches,
-    (spelling) => {
-      const creditName = `credit-name:${anyOf(held.map((value) => phraseSpellings(value, `~${slop}`, spelling)))}`;
-      return `(${matching.compile(spelling)} OR (${fullName}${withInitial})^=2000 OR (${creditName}${withInitial} -${fullName})^=1000)`;
-    },
+    (spelling) =>
+      `(${[matching.compile(spelling), ...held.map((value) => scoreOf(value, spelling))].join(' OR ')})`,
     matching.every,
   );
   return { ...ranked, unranked: matching };
@@ -714,7 +715,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       )
       .optional()
       .describe(
-        'Complete DOI of a work authored by this researcher, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Requires 10., digits, a slash, and a non-whitespace suffix; blank means unset. Acts as a near-deterministic anchor — filters to researchers who linked this DOI to their ORCID record, matched in any letter case, whether the record holds it bare or as one of those forms, and whether the value or the record writes its punctuation as is, percent-encoded (%3C), or as a character reference (&lt;).',
+        'Complete DOI of a work authored by this researcher, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Requires 10., a registrant of digits and dots, a slash (/ or %2F), and a non-whitespace suffix; blank means unset. Acts as a near-deterministic anchor — filters to researchers who linked this DOI to their ORCID record, matched in any letter case, whether the record holds it bare or as one of those forms, and whether the value or the record writes its punctuation as is, percent-encoded (%3C), or as a character reference (&lt;).',
       ),
     pmid: z
       .string()
@@ -772,7 +773,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
           .describe('Disambiguation candidate with transparency signals.'),
       )
       .describe(
-        'Ranked candidates: those whose name holds a suffix, credential, or title typed in the input first, then by name match quality, then institution overlap. The ranking covers only these: totalFound counts every matching record, and when it is larger the notice says how to reach the rest.',
+        'Ranked candidates: those whose name holds the most of the suffixes, credentials, and titles typed in the input first (only a Jr. or III counts when one is typed), then by name match quality, then institution overlap. The ranking covers only these: totalFound counts every matching record, and when it is larger the notice says how to reach the rest.',
       ),
   }),
 
@@ -800,7 +801,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     queryUsed: z
       .string()
       .describe(
-        'The Solr query that produced the returned candidates — the primary query, or the last fallback stage run when the primary found nothing. Like relaxedQuery and primaryQuery, it leaves out the accented spellings of credit names, other names, and the affiliation, and the character-reference ones of the affiliation, that the search also matched, unless the notice says they were not searched. Paired with totalFound.',
+        'The Solr query that produced the returned candidates — the primary query, or the last fallback stage run when the primary found nothing. Like relaxedQuery and primaryQuery, it never shows the accented spellings of credit names, other names, and the affiliation, or the character-reference ones of the affiliation, that a search also matches when they fit in the request; the notice says when this query was sent without them. Paired with totalFound.',
       ),
     fullQuery: z
       .string()
@@ -1093,17 +1094,21 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
         nameMatch,
         instOverlap: matchesInstitution(r),
         // Sharing only a credential says nothing about the person.
-        holdsAffix:
-          (nameMatch === 'exact' || nameMatch === 'partial') &&
-          (holdsTypedAffix(name, fullNameFields(r)) || holdsTypedAffix(name, [r.creditName ?? ''])),
+        affixesHeld:
+          nameMatch === 'exact' || nameMatch === 'partial'
+            ? Math.max(
+                typedAffixesHeld(name, fullNameFields(r)),
+                typedAffixesHeld(name, [r.creditName ?? '']),
+              )
+            : 0,
       };
     });
 
-    // Sort: a record holding a typed suffix, credential, or title first, as the relaxed searches
-    // rank it (#131), then exact > partial > other-name > none, then institution overlap.
+    // Sort: the record holding the most typed suffixes, credentials, and titles first, as the relaxed
+    // searches rank it (#131), then exact > partial > other-name > none, then institution overlap.
     const matchOrder: NameMatchType[] = ['exact', 'partial', 'other-name', 'none'];
     scored.sort((a, b) => {
-      if (a.holdsAffix !== b.holdsAffix) return a.holdsAffix ? -1 : 1;
+      if (a.affixesHeld !== b.affixesHeld) return b.affixesHeld - a.affixesHeld;
       const aOrder = matchOrder.indexOf(a.nameMatch);
       const bOrder = matchOrder.indexOf(b.nameMatch);
       if (aOrder !== bOrder) return aOrder - bOrder;

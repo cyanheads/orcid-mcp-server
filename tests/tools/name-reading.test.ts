@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { comparableNames, holdsTypedAffix, readName } from '@/mcp-server/tools/name-reading.js';
+import { comparableNames, readName, typedAffixesHeld } from '@/mcp-server/tools/name-reading.js';
 import { expectLinearCpu } from '../helpers/cpu-growth.js';
 
 describe('readName — words left out of a name', () => {
@@ -188,33 +188,38 @@ describe('readName — names kept whole', () => {
 
 describe('the suffixes, credentials, and titles a record shares with a typed name', () => {
   it.each([
-    ['Ana Ruiz, PhD', 'Ana M Ruiz PhD', true],
-    ['Ana Ruiz, PhD', 'Ana M Ruiz (Ph.D.)', true],
-    ['Ana Ruiz, PhD', 'Ana M Ruiz, MD', false],
-    ['Prof. Ana Ruiz', 'Prof. A.V.S Ana Ruiz', true],
-    ['Prof. Ana Ruiz', 'Ana Ruiz', false],
-    ['Ana Ruiz', 'Dr Ana Ruiz PhD', false],
-    ['Karim MD', 'Karim MD', false],
+    ['Ana Ruiz, PhD', 'Ana M Ruiz PhD', 1],
+    ['Ana Ruiz, PhD', 'Ana M Ruiz (Ph.D.)', 1],
+    ['Ana Ruiz, PhD', 'Ana M Ruiz, MD', 0],
+    ['Prof. Ana Ruiz', 'Prof. A.V.S Ana Ruiz', 1],
+    ['Prof. Ana Ruiz', 'Ana Ruiz', 0],
+    ['Ana Ruiz', 'Dr Ana Ruiz PhD', 0],
+    ['Karim MD', 'Karim MD', 0],
+    ['Dr. Ana Ruiz, PhD', 'Dr. Ana M Ruiz, Ph.D.', 2],
+    ['Dr. Ana Ruiz, PhD', 'Ana Ruiz PhD, PhD', 1],
+    ['Dr. Dr. Ana Ruiz', 'Dr. Ana Ruiz', 1],
     // A generational suffix tells two people apart, so a shared credential does not stand in for it.
-    ['Ana Ruiz Jr., MD', 'Ana M Ruiz Jr', true],
-    ['Ana Ruiz Jr., MD', 'Ana Ruiz MD', false],
+    ['Ana Ruiz Jr., MD', 'Ana M Ruiz Jr', 1],
+    ['Ana Ruiz Jr., MD', 'Ana M Ruiz Jr, MD', 1],
+    ['Ana Ruiz Jr., MD', 'Ana Ruiz MD', 0],
     // `Md` is Mohammed, and a credential never comes before a name, whatever its case.
-    ['Karim Rahman, MD', 'Md Karim Rahman', false],
-    ['Karim Rahman, MD', 'MD KARIM RAHMAN', false],
-    ['Karim Rahman, MD', 'Karim Md Rahman', false],
-    ['Karim Rahman, MD', 'Karim Rahman, MD', true],
-  ])('%j against a record named %j: %s', (input, record, expected) => {
-    expect(holdsTypedAffix(readName(input), [record])).toBe(expected);
+    ['Karim Rahman, MD', 'Md Karim Rahman', 0],
+    ['Karim Rahman, MD', 'MD KARIM RAHMAN', 0],
+    ['Karim Rahman, MD', 'Karim Md Rahman', 0],
+    ['Karim Rahman, MD', 'Karim Rahman, MD', 1],
+  ])('%j against a record named %j: %i held', (input, record, expected) => {
+    expect(typedAffixesHeld(readName(input), [record])).toBe(expected);
   });
 
   it.each([
-    [['Ana PhD', 'Ruiz'], true],
-    [['Ana', 'Dr. med. Ruiz'], true],
-    [['PhD', 'Ruiz'], false],
-    [['Prof.', 'Ana Ruiz'], false],
-    [['Dr.', 'Ana Ruiz'], true],
-  ])('reads the name fields %j one by one and whole: %s', (fields, expected) => {
-    expect(holdsTypedAffix(readName('Dr. Ana Ruiz, PhD'), fields)).toBe(expected);
+    [['Ana PhD', 'Ruiz'], 1],
+    [['Ana', 'Dr. med. Ruiz'], 1],
+    [['PhD', 'Ruiz'], 0],
+    [['Prof.', 'Ana Ruiz'], 0],
+    [['Dr.', 'Ana Ruiz'], 1],
+    [['Dr.', 'Ana Ruiz PhD'], 2],
+  ])('reads the name fields %j one by one and whole: %i held', (fields, expected) => {
+    expect(typedAffixesHeld(readName('Dr. Ana Ruiz, PhD'), fields)).toBe(expected);
   });
 
   it.each([
