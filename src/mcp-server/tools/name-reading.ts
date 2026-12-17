@@ -62,7 +62,8 @@ const CASED_TITLES = new Set(['mr', 'ms']);
 
 /**
  * What a doctorate is in, as German names give it after the title: `Dr. med.`, `Dr. rer. nat.`.
- * Only with its period, since `Phil` and `Med` are given names.
+ * Each word counts as a title when it follows one and has its period, since `Phil` and `Med` are
+ * given names.
  */
 const DOCTORATES = new Set([
   'agr',
@@ -129,10 +130,7 @@ function isCredential(word: string): boolean {
   });
 }
 
-/**
- * One comma-separated part of a name: its name words, and the titles and suffixes left out. What a
- * doctorate is in is left out with its title and not listed.
- */
+/** One comma-separated part of a name: its name words, and the titles and suffixes left out. */
 type NamePart = { rest: string; titles: string[]; suffixes: string[] };
 
 /** One comma-separated part of a name without its leading titles and trailing suffixes. */
@@ -144,8 +142,9 @@ function dropAffixes(part: string): NamePart {
     const [, title, period] = LEADING_TITLE.exec(part) ?? [];
     if (title === undefined) break;
     DOCTOR.lastIndex = LEADING_TITLE.lastIndex;
-    if (isTitle(title) || (title === 'PD' && DOCTOR.test(part))) titles.push(title);
-    else if (titles.length === 0 || !period || !DOCTORATES.has(title.toLowerCase())) break;
+    const doctorate = titles.length > 0 && period && DOCTORATES.has(title.toLowerCase());
+    if (!isTitle(title) && !(title === 'PD' && DOCTOR.test(part)) && !doctorate) break;
+    titles.push(title);
     start = LEADING_TITLE.lastIndex;
   }
   const words = [...part.slice(start).matchAll(WORD)];
@@ -289,7 +288,8 @@ export function typedAffixesHeld(reading: NameReading, fields: readonly string[]
  * The forms a record's name is compared in: as the record holds it, and without the credentials and
  * titles the caller typed, read field by field and whole as in {@link typedAffixesHeld}, so a record
  * that holds only some of them compares equal to the name words. Its generational suffix, and any
- * credential or title the caller did not type, stay.
+ * credential or title the caller did not type, stay, except what a doctorate is in, which says no
+ * more about the person than its `Dr.` does.
  *
  * @param fields - The record's given and family names, or one other name of its alone.
  */
@@ -301,7 +301,11 @@ export function comparableNames(reading: NameReading, fields: readonly string[])
   const untyped = (words: string[]) => words.filter((word) => !typed.has(affixKey(word)));
   const stripped = (parts: readonly string[]) =>
     readRecordName(parts)
-      .flatMap(({ rest, titles, suffixes }) => [...untyped(titles), rest, ...untyped(suffixes)])
+      .flatMap(({ rest, titles, suffixes }) => [
+        ...untyped(titles).filter((title) => !DOCTORATES.has(affixKey(title))),
+        rest,
+        ...untyped(suffixes),
+      ])
       .filter(Boolean)
       .join(' ');
   return [whole, stripped(fields), stripped([whole])];

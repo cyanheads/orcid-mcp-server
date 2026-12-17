@@ -80,16 +80,16 @@ describe('readName — words left out of a name', () => {
   });
 
   it.each([
-    ['Dr. med. Ana Ruiz', ['Dr']],
-    ['Prof. Dr. med. Ana Ruiz', ['Prof', 'Dr']],
-    ['Dr. rer. nat. Ana Ruiz', ['Dr']],
-    ['Dr.med.Ana Ruiz', ['Dr']],
-    ['Univ.-Prof. Dr. med. habil. Ana Ruiz', ['Univ.-Prof', 'Dr']],
-    ['Ruiz, Dr. phil. Ana', ['Dr']],
+    ['Dr. med. Ana Ruiz', ['Dr', 'med']],
+    ['Prof. Dr. med. Ana Ruiz', ['Prof', 'Dr', 'med']],
+    ['Dr. rer. nat. Ana Ruiz', ['Dr', 'rer', 'nat']],
+    ['Dr.med.Ana Ruiz', ['Dr', 'med']],
+    ['Univ.-Prof. Dr. med. habil. Ana Ruiz', ['Univ.-Prof', 'Dr', 'med', 'habil']],
+    ['Ruiz, Dr. phil. Ana', ['Dr', 'phil']],
     ['PD Dr. Ana Ruiz', ['PD', 'Dr']],
-    ['PD. Dr. med. Ana Ruiz', ['PD', 'Dr']],
+    ['PD. Dr. med. Ana Ruiz', ['PD', 'Dr', 'med']],
     ['Priv.-Doz. Dr. Ana Ruiz', ['Priv.-Doz', 'Dr']],
-  ])('drops what the doctorate in %j is in, and lists only the titles', (input, titles) => {
+  ])('drops what the doctorate in %j is in, and lists it with the titles', (input, titles) => {
     expect(readName(input)).toMatchObject({ name: 'Ana Ruiz', suffixes: [], titles });
   });
 
@@ -198,6 +198,8 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     ['Dr. Ana Ruiz, PhD', 'Dr. Ana M Ruiz, Ph.D.', 2],
     ['Dr. Ana Ruiz, PhD', 'Ana Ruiz PhD, PhD', 1],
     ['Dr. Dr. Ana Ruiz', 'Dr. Ana Ruiz', 1],
+    ['Dr. sc. agr. Ana Ruiz', 'Dr. sc. agr. Ana M Ruiz', 3],
+    ['Dr. sc. agr. Ana Ruiz', 'Dr. Ana Ruiz', 1],
     // A generational suffix tells two people apart, so a shared credential does not stand in for it.
     ['Ana Ruiz Jr., MD', 'Ana M Ruiz Jr', 1],
     ['Ana Ruiz Jr., MD', 'Ana M Ruiz Jr, MD', 1],
@@ -228,6 +230,8 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     ['Ana Ruiz, Jr., PhD', 'Ana Ruiz Jr, PhD', 'Ana Ruiz Jr'],
     ['Ana Ruiz, PhD', 'Dr. Ana Ruiz', 'Dr Ana Ruiz'],
     ['Dr. Ana Ruiz', 'Dr. rer. nat. Ana Ruiz', 'Ana Ruiz'],
+    ['Dr. med. Ana Ruiz', 'Dr. Ana Ruiz', 'Ana Ruiz'],
+    ['Ana Ruiz, PhD', 'Dr. med. Ana Ruiz', 'Dr Ana Ruiz'],
     ['Karim Rahman, MD', 'Md Karim Rahman', 'Md Karim Rahman'],
     ['Karim Rahman, MD', 'MD KARIM RAHMAN', 'MD KARIM RAHMAN'],
   ])('%j also compares %j as %j', (input, record, expected) => {

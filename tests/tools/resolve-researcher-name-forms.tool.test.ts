@@ -1264,7 +1264,7 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
     ['Doudna, Dr. Jennifer', 'Dr. Jennifer Doudna', ['Dr']],
     ['Prof. Doudna, Jennifer', 'Jennifer Prof. Doudna', ['Prof']],
     ['Ms Jennifer Doudna', 'Ms Jennifer Doudna', ['Ms']],
-    ['Prof. Dr. med. Jennifer Doudna', 'Prof. Dr. med. Jennifer Doudna', ['Prof', 'Dr']],
+    ['Prof. Dr. med. Jennifer Doudna', 'Prof. Dr. med. Jennifer Doudna', ['Prof', 'Dr', 'med']],
   ])(
     'relaxes %j to its name words, with records holding the title first',
     async (name, exact, titles) => {
@@ -1369,6 +1369,26 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
         { orcidId: title.orcidId, nameMatchType: 'exact' },
         { orcidId: credential.orcidId, nameMatchType: 'exact' },
         { orcidId: neither.orcidId, nameMatchType: 'exact' },
+      ],
+    });
+  });
+
+  it('puts the record holding what the typed doctorate is in ahead of closer names holding only Dr.', async () => {
+    // 0000-0002-3879-397X is recorded as "Dr. sc. agr. Muhammad Tahir KHAN".
+    const whole = researcher('0000-0002-3879-397X', 'Dr. sc. agr. Muhammad Tahir', 'KHAN');
+    const title = researcher('0000-0001-0000-0145', 'Dr. Muhammad', 'Khan');
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      spelledOut(q).includes('~2') ? found(title, whole) : NONE,
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Dr. sc. agr. Muhammad Khan',
+    });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [
+        { orcidId: whole.orcidId, nameMatchType: 'partial' },
+        { orcidId: title.orcidId, nameMatchType: 'exact' },
       ],
     });
   });
