@@ -5,6 +5,7 @@
  * @module services/orcid/search-url
  */
 
+import { invalidParams, type McpError } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '@/config/server-config.js';
 import { CSV_SEARCH_COLUMNS } from './csv-search.js';
 
@@ -16,6 +17,25 @@ import { CSV_SEARCH_COLUMNS } from './csv-search.js';
  * header variation.
  */
 export const MAX_SEARCH_URL_LENGTH = 7_600;
+
+/**
+ * The longest search URL sent at all. Past {@link MAX_SEARCH_URL_LENGTH} ORCID usually refuses a
+ * request; past this length it never answers one, and depending on the length it sends a 414 or
+ * a 520 or drops the connection, the last two of which read as an outage (#128).
+ */
+export const REFUSED_SEARCH_URL_LENGTH = 8_192;
+
+/** `data.reason` of {@link searchTooLong}. */
+export const SEARCH_TOO_LONG = 'search_too_long';
+
+/** The non-retryable error for a search whose URL is longer than ORCID accepts. */
+export function searchTooLong(url: string): McpError {
+  const count = (length: number) => length.toLocaleString('en-US');
+  return invalidParams(
+    `This search is too long for ORCID: its request URL is ${count(url.length)} characters, and ORCID accepts about ${count(MAX_SEARCH_URL_LENGTH)}.`,
+    { reason: SEARCH_TOO_LONG },
+  );
+}
 
 /** ORCID's two search endpoints. */
 export type SearchEndpoint = 'expanded-search' | 'csv-search';

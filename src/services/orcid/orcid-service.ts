@@ -35,7 +35,15 @@ import {
   normalizeWorks,
 } from './normalizers.js';
 import { isValidOrcidId, normalizeOrcidId } from './orcid-id.js';
-import { apiBaseUrl, type SearchParams, searchUrl } from './search-url.js';
+import {
+  apiBaseUrl,
+  MAX_SEARCH_URL_LENGTH,
+  REFUSED_SEARCH_URL_LENGTH,
+  type SearchEndpoint,
+  type SearchParams,
+  searchTooLong,
+  searchUrl,
+} from './search-url.js';
 import type {
   Affiliation,
   BulkWorkResult,
@@ -171,9 +179,13 @@ export class OrcidService {
    * A 409 whose body's `error-code` says ORCID withholds the record becomes the
    * {@link withheldRecordError} for that code, so no text from ORCID's body reaches the client.
    * Any other 409 keeps the generic `Conflict`.
+   *
+   * A 400 or 414 for a URL past {@link MAX_SEARCH_URL_LENGTH}, which only a search reaches, is
+   * ORCID refusing its length and becomes {@link searchTooLong}.
    */
   private async upstreamError(
     response: Response,
+    url: string,
     endpoint: string,
     ctx: Context,
     signal: AbortSignal,
@@ -190,6 +202,9 @@ export class OrcidService {
       ...(errorCode !== undefined && { errorCode }),
     });
     if (withheld) return withheld;
+    if ((status === 400 || status === 414) && url.length > MAX_SEARCH_URL_LENGTH) {
+      return searchTooLong(url);
+    }
     // captureBody: false — ORCID's Solr error body echoes its internal Solr host
     // and Java exception classes; keep that upstream diagnostic text off the wire.
     return await httpErrorFromResponse(response, {
@@ -326,7 +341,7 @@ export class OrcidService {
         };
         const response = await fetch(url, { headers, signal }).catch(unreachable);
         if (!response.ok) {
-          throw await this.upstreamError(response, endpoint, ctx, signal);
+          throw await this.upstreamError(response, url, endpoint, ctx, signal);
         }
         const text = await response.text().catch(unreachable);
         this.assertNotHtml(text, endpoint, ctx, options.expectedFormat);
@@ -436,11 +451,24 @@ export class OrcidService {
   }
 
   /**
+   * The URL for a search, refused with {@link searchTooLong} when it is longer than ORCID ever
+   * answers ({@link REFUSED_SEARCH_URL_LENGTH}). A caller abort is reported as the abort.
+   */
+  private searchRequestUrl(endpoint: SearchEndpoint, params: SearchParams, ctx: Context): string {
+    const url = searchUrl(this.baseUrl, endpoint, params);
+    if (url.length > REFUSED_SEARCH_URL_LENGTH) {
+      ctx.signal.throwIfAborted();
+      throw searchTooLong(url);
+    }
+    return url;
+  }
+
+  /**
    * Search the ORCID expanded-search endpoint.
    * Returns inline name and institution data in one call.
    */
   async expandedSearch(params: SearchParams, ctx: Context): Promise<ExpandedSearchResponse> {
-    const url = searchUrl(this.baseUrl, 'expanded-search', params);
+    const url = this.searchRequestUrl('expanded-search', params, ctx);
     ctx.log.debug('ORCID expanded-search', { q: params.q, rows: params.rows, start: params.start });
     const { data: raw } = await this.fetchJson<RawExpandedSearchResponse>(
       url,
@@ -461,7 +489,7 @@ export class OrcidService {
     ctx: Context,
     options?: { maxWaitMs?: number },
   ): Promise<Map<string, CsvInstitutionSplit>> {
-    const url = searchUrl(this.baseUrl, 'csv-search', params);
+    const url = this.searchRequestUrl('csv-search', params, ctx);
     ctx.log.debug('ORCID csv-search', { q: params.q, rows: params.rows, start: params.start });
     const text = await this.fetchWithRetry(url, 'csv-search', ctx, {
       accept: 'text/csv',

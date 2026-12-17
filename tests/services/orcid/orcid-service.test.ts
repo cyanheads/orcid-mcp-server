@@ -388,6 +388,117 @@ describe('OrcidService — upstream 5xx classification and retry', () => {
   });
 });
 
+describe('OrcidService — a search longer than ORCID accepts (#128)', () => {
+  const realFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const newService = () => new OrcidService(appConfig, storage);
+  type Endpoint = 'expandedSearch' | 'csvSearch';
+  const FIXED: Record<Endpoint, string> = {
+    expandedSearch: 'https://pub.orcid.org/v3.0/expanded-search/?q=&rows=5',
+    csvSearch:
+      'https://pub.orcid.org/v3.0/csv-search/?q=&rows=5&fl=orcid%2Ccurrent-institution-affiliation-name%2Cpast-institution-affiliation-name',
+  };
+  /** Search `endpoint` with a query that makes its URL exactly `length` characters. */
+  const searchOf = (endpoint: Endpoint, length: number, ctx = createMockContext()) =>
+    newService()[endpoint]({ q: 'a'.repeat(length - FIXED[endpoint].length), rows: 5 }, ctx);
+
+  function stubResponse(respond: () => Response) {
+    const fetchMock = vi.fn((_url: string | URL | Request) => Promise.resolve(respond()));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    return fetchMock;
+  }
+
+  it.each<[Endpoint, number, string]>([
+    ['expandedSearch', 8_193, '8,193'],
+    ['csvSearch', 8_193, '8,193'],
+    ['expandedSearch', 70_000, '70,000'],
+  ])('%s refuses a URL of %i characters without sending it', async (endpoint, length, shown) => {
+    const fetchMock = stubResponse(() => new Response('', { status: 520 }));
+
+    const err = (await searchOf(endpoint, length).catch((e: unknown) => e)) as McpError;
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(err.data).toEqual({ reason: 'search_too_long' });
+    expect(err.message).toBe(
+      `This search is too long for ORCID: its request URL is ${shown} characters, and ORCID accepts about 7,600.`,
+    );
+  });
+
+  it.each<Endpoint>(['expandedSearch', 'csvSearch'])(
+    '%s still sends a URL of 8,192 characters',
+    async (endpoint) => {
+      const body =
+        endpoint === 'csvSearch'
+          ? 'orcid,current-institution-affiliation-name,past-institution-affiliation-name\n'
+          : '{"num-found":0}';
+      const fetchMock = stubResponse(() => new Response(body, { status: 200 }));
+
+      await searchOf(endpoint, 8_192);
+
+      expect(String(fetchMock.mock.calls[0]?.[0])).toHaveLength(8_192);
+    },
+  );
+
+  it.each([400, 414])(
+    'reports a %i answer past the planned size as the length, not the query',
+    async (status) => {
+      const fetchMock = stubResponse(() => new Response('', { status }));
+
+      const err = (await searchOf('expandedSearch', 7_700).catch((e: unknown) => e)) as McpError;
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(err.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(err.data).toEqual({ reason: 'search_too_long' });
+      expect(err.message).toContain('its request URL is 7,700 characters');
+    },
+  );
+
+  it('keeps a 400 within the planned size as the status ORCID sent', async () => {
+    stubResponse(() => new Response('', { status: 400 }));
+
+    const err = (await searchOf('expandedSearch', 7_600).catch((e: unknown) => e)) as McpError;
+
+    expect(err.data?.reason).not.toBe('search_too_long');
+    expect(err.data?.status).toBe(400);
+  });
+
+  it('keeps an outage past the planned size retryable', async () => {
+    vi.useFakeTimers();
+    const fetchMock = stubResponse(() => new Response('', { status: 503 }));
+
+    const caught = searchOf('expandedSearch', 7_700).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(120_000);
+    const err = (await caught) as McpError;
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(err.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+  });
+
+  it('reports a cancelled call as cancelled, not as too long', async () => {
+    const fetchMock = stubResponse(() => new Response('', { status: 200 }));
+    const controller = new AbortController();
+    controller.abort();
+
+    const err = await searchOf(
+      'expandedSearch',
+      9_000,
+      createMockContext({ signal: controller.signal }),
+    ).catch((e: unknown) => e);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(err).not.toBeInstanceOf(McpError);
+    expect((err as DOMException).name).toBe('AbortError');
+  });
+});
+
 describe('OrcidService — a 409 names why ORCID withholds the record (#119)', () => {
   const realFetch = globalThis.fetch;
   const ORCID_ID = '0000-0003-0623-0061';
