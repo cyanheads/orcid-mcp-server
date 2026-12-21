@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.7](changelog/0.4.x/0.4.7.md) — 2026-12-21
+
+A typed PhD, Prof., or Jr. is searched and ranked in every spelling records hold it in; "Smith, Jr" searches the exact phrase "Smith Jr" does; the resolver notice names every search that left spellings out. Optional ORCID_CLIENT_ID and ORCID_CLIENT_SECRET raise the daily quota.
+
 ## [0.4.6](changelog/0.4.x/0.4.6.md) — 2026-12-17
 
 Unaccented names, affiliations, and keywords reach accented records; resolver names ignore Jr., PhD, and Dr.; entity-encoded markup is stripped from titles; a DOI with %2F is accepted; an over-long search fails as query_failed.
