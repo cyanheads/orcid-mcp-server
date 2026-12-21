@@ -4,12 +4,12 @@ description: Gates, identifier chains, and Solr query syntax for the orcid_* too
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.6"
+  version: "1.7"
 ---
 
 ## Scope
 
-ORCID is an identity registry that researchers curate, not a bibliography or citation index. A record holds what the researcher and member organizations (publishers through Crossref, employers' research systems, funders, review services) added and left public, and it says who asserted each item. Use it to pin an author to a persistent iD and to read affiliations, funding, peer review, and provenance. It carries no citation counts and no full text, and its works list is often partial; use a citation index or Crossref/PubMed for those. Keyless; the anonymous Public API allows 25,000 reads per day per IP address, shared by every caller of a hosted deployment, so fetch what the task needs rather than whole records by reflex.
+ORCID is an identity registry that researchers curate, not a bibliography or citation index. A record holds what the researcher and member organizations (publishers through Crossref, employers' research systems, funders, review services) added and left public, and it says who asserted each item. Use it to pin an author to a persistent iD and to read affiliations, funding, peer review, and provenance. It carries no citation counts and no full text, and its works list is often partial; use a citation index or Crossref/PubMed for those. No key is needed: the anonymous Public API allows 25,000 reads per day per IP address, shared by every caller of a hosted deployment, and a deployment with Public API client credentials gets 100,000 per day. Either way, fetch what the task needs rather than whole records by reflex.
 
 ## Identifiers
 
@@ -54,7 +54,7 @@ Put-codes belong to one record. A work put-code sent with another researcher's i
 
 | You hold | Call |
 |:---------|:-----|
-| An author name, initials included | `orcid_resolve_researcher`, with `doi` and/or `pmid` of one of their works when known and `affiliation` when known (with both `doi` and `pmid`, falls back to single-anchor name matching before anchor-only). A record whose name has a middle name or initial the input lacks, or the reverse, or two words in the other order, is found by a relaxed search after the exact phrase finds nothing, and grades `partial`. A suffix, credential, or title (`Jr.`, `PhD`, `Dr.`) can stay in the name: the relaxed search leaves it out, puts records that hold it first whatever their grade, and grades `exact` when only a credential or title was left out |
+| An author name, initials included | `orcid_resolve_researcher`, with `doi` and/or `pmid` of one of their works when known and `affiliation` when known (with both `doi` and `pmid`, falls back to single-anchor name matching before anchor-only). A record whose name has a middle name or initial the input lacks, or the reverse, or two words in the other order, is found by a relaxed search after the exact phrase finds nothing, and grades `partial`. A suffix, credential, or title (`Jr.`, `PhD`, `Dr.`) can stay in the name, after a comma too: the relaxed search leaves it out, puts records that hold it first in any common spelling (`Ph.D.` for `PhD`, `Prof.` for `Professor`) whatever their grade, and grades `exact` when only a credential or title was left out. The exact phrase matches only the spelling typed |
 | A DOI or PMID and no name | `orcid_search_researchers` with `doi` or `pmid`: every record that linked the work, so the paper's co-authors who keep ORCID records |
 | A grant number | `orcid_search_researchers` with `grant_number`, then `orcid_get_funding` with the same `grant_number` (the funding check above) |
 | A Scopus Author ID, ResearcherID, or Loop ID | `orcid_search_researchers` with `external_id` (case-insensitive across all identifier types; confirm the type via `orcid_get_profile`) |

@@ -1,6 +1,6 @@
 # orcid-mcp-server - Directory Structure
 
-Generated on: 2026-12-17 19:08:42
+Generated on: 2026-12-21 18:51:29
 
 ```text
 orcid-mcp-server/
@@ -181,6 +181,7 @@ orcid-mcp-server/
 │   │       ├── normalizers.ts
 │   │       ├── orcid-id.ts
 │   │       ├── orcid-service.ts
+│   │       ├── orcid-token.ts
 │   │       ├── search-url.ts
 │   │       ├── solr-query.ts
 │   │       ├── text-folding.ts
@@ -236,6 +237,7 @@ orcid-mcp-server/
 │   │       ├── normalizers.test.ts
 │   │       ├── orcid-id.test.ts
 │   │       ├── orcid-service.test.ts
+│   │       ├── orcid-token.test.ts
 │   │       ├── search-url.test.ts
 │   │       ├── solr-query.test.ts
 │   │       ├── text-folding.test.ts
