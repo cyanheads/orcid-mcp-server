@@ -26,6 +26,19 @@
       "title": "Allow 1,000 DOIs per call",
       "description": "Set to false to limit the orcid_get_works dois filter to 100 entries per call instead of 1,000. Page sizes are unaffected.",
       "default": "true"
+    },
+    "ORCID_CLIENT_ID": {
+      "type": "string",
+      "title": "ORCID client ID",
+      "description": "ORCID Public API client ID, from Developer Tools on your ORCID record. Set with the client secret to read under your client's quota of 100,000 requests a day instead of the anonymous 25,000 per IP address; leave both blank for anonymous access.",
+      "default": ""
+    },
+    "ORCID_CLIENT_SECRET": {
+      "type": "string",
+      "title": "ORCID client secret",
+      "description": "ORCID Public API client secret for the client ID. Set both or neither.",
+      "sensitive": true,
+      "default": ""
     }
   },
   "mcpServers": {
@@ -34,7 +47,9 @@
       "args": ["-y", "@cyanheads/orcid-mcp-server"],
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
-        "ORCID_CLAMP_LIMITS": "${user_config.ORCID_CLAMP_LIMITS}"
+        "ORCID_CLAMP_LIMITS": "${user_config.ORCID_CLAMP_LIMITS}",
+        "ORCID_CLIENT_ID": "${user_config.ORCID_CLIENT_ID}",
+        "ORCID_CLIENT_SECRET": "${user_config.ORCID_CLIENT_SECRET}"
       }
     }
   }

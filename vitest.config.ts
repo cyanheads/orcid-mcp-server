@@ -17,6 +17,8 @@ export default mergeConfig(
   defineConfig({
     resolve: { alias },
     test: {
+      // The operator's .env must never reach a test worker: blank reads as unset, so suites run anonymous.
+      env: { ORCID_CLIENT_ID: '', ORCID_CLIENT_SECRET: '' },
       projects: [
         {
           extends: true,

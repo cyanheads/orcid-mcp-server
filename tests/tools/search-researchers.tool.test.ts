@@ -8,6 +8,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 import { CSV_SEARCH_COLUMNS } from '@/services/orcid/csv-search.js';
+import { credentialsRefused } from '@/services/orcid/orcid-token.js';
 import { everySpelling, everyWeight, reachesWords, spelledOut } from '../helpers/search-query.js';
 
 // Mock the ORCID service module so tests don't make real HTTP calls.
@@ -593,6 +594,19 @@ describe('orcidSearchResearchers', () => {
     expect(err).toBeInstanceOf(McpError);
     expect(err.data?.reason).toBe('query_failed');
     expect(err.cause).toBe(upstream);
+  });
+
+  it('passes refused client credentials through for the operator, not as query_failed', async () => {
+    const refused = credentialsRefused(401, 'the configured client credentials');
+    mockExpandedSearch.mockRejectedValueOnce(refused);
+
+    const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
+    const input = orcidSearchResearchers.input.parse({ family_name: 'Smith' });
+    const err = await Promise.resolve(orcidSearchResearchers.handler(input, ctx)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBe(refused);
   });
 
   it('formats output with ORCID IDs and institution info', () => {

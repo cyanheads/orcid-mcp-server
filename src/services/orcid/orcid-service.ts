@@ -1,6 +1,7 @@
 /**
  * @fileoverview ORCID Public API v3.0 service. Provides search and record-section
- * fetchers with retry, backoff, and JSON normalization. Uses init/accessor pattern.
+ * fetchers with retry, backoff, and JSON normalization, sending a `/read-public` bearer token
+ * when client credentials are configured. Uses init/accessor pattern.
  * @module services/orcid/orcid-service
  */
 
@@ -18,6 +19,7 @@ import {
   requestContextService,
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
+import { getServerConfig } from '@/config/server-config.js';
 import { CsvSearchParseError, parseCsvSearch } from './csv-search.js';
 import type { NormalizedPerson, NormalizedRecord } from './normalizers.js';
 import {
@@ -35,6 +37,7 @@ import {
   normalizeWorks,
 } from './normalizers.js';
 import { isValidOrcidId, normalizeOrcidId } from './orcid-id.js';
+import { credentialsRefused, ReadPublicToken, tokenUrlFor } from './orcid-token.js';
 import {
   apiBaseUrl,
   MAX_SEARCH_URL_LENGTH,
@@ -122,26 +125,28 @@ function incompatibleResponse(): McpError {
 
 export class OrcidService {
   private readonly baseUrl: string;
-  /** The version the server reports in `initialize`, resolved by the framework from package.json. */
-  private readonly version: string;
+  /**
+   * The User-Agent of every request. The product token stays literal: `config.mcpServerName` is
+   * the scoped npm name, and `@` and `/` are not valid in a User-Agent product token. The version
+   * is the one the server reports in `initialize`, resolved by the framework from package.json.
+   */
+  private readonly userAgent: string;
+  /** The `/read-public` token sent with every request; undefined for anonymous access. */
+  private readonly token: ReadPublicToken | undefined;
   /** When each tool call's {@link CALL_DEADLINE_MS} budget ends, keyed by its handler Context. */
   private readonly callDeadlines = new WeakMap<Context, number>();
 
   constructor(config: AppConfig, _storage: StorageService) {
     this.baseUrl = apiBaseUrl();
-    this.version = config.mcpServerVersion;
+    this.userAgent = `orcid-mcp-server/${config.mcpServerVersion} (https://github.com/cyanheads/orcid-mcp-server)`;
+    const { credentials } = getServerConfig();
+    this.token =
+      credentials && new ReadPublicToken(credentials, tokenUrlFor(this.baseUrl), this.userAgent);
   }
 
-  /**
-   * Build base request headers required by the ORCID Public API. The product token stays
-   * literal: `config.mcpServerName` is the scoped npm name, and `@` and `/` are not valid in a
-   * User-Agent product token.
-   */
+  /** Build base request headers required by the ORCID Public API. */
   private headers(): Record<string, string> {
-    return {
-      Accept: 'application/json',
-      'User-Agent': `orcid-mcp-server/${this.version} (https://github.com/cyanheads/orcid-mcp-server)`,
-    };
+    return { Accept: 'application/json', 'User-Agent': this.userAgent };
   }
 
   /**
@@ -310,6 +315,13 @@ export class OrcidService {
   /**
    * Fetch a URL with retry under what remains of the call's {@link CALL_DEADLINE_MS} budget,
    * checking HTTP status and HTML error pages before running `parseAttempt`.
+   *
+   * With client credentials, each attempt first takes the shared `/read-public` token (exchanged
+   * inside the attempt, so a transient token-endpoint failure is retried like any ORCID outage and
+   * the exchange counts against the same deadline) and sends it as a bearer. A 401 to a request
+   * that carried it drops the token and sends the request once more with a fresh one; a second
+   * 401 is ORCID refusing the credentials. A failed exchange fails the request: it is never sent
+   * anonymously instead.
    */
   private async fetchWithRetry<T>(
     url: string,
@@ -330,6 +342,9 @@ export class OrcidService {
       parentContext: { requestId: ctx.requestId, tenantId: ctx.tenantId, traceId: ctx.traceId },
     });
     const headers = options.accept ? { ...this.headers(), Accept: options.accept } : this.headers();
+    const auth = this.token;
+    // Once per request, not per attempt: a retry after an outage never re-exchanges again.
+    let reexchanged = false;
     return await withRetry(
       async ({ signal }) => {
         const unreachable = (error: unknown): never => {
@@ -339,7 +354,32 @@ export class OrcidService {
             cause: error,
           });
         };
-        const response = await fetch(url, { headers, signal }).catch(unreachable);
+        const send = async (token: string | undefined) =>
+          await fetch(url, {
+            headers:
+              token === undefined ? headers : { ...headers, Authorization: `Bearer ${token}` },
+            signal,
+          }).catch(unreachable);
+        // ORCID's 401 body echoes the token it refused, so it is discarded unread.
+        const tokenRefused = async (refused: Response) => {
+          await refused.body?.cancel();
+          return credentialsRefused(
+            401,
+            'the access token it issued for the configured client credentials',
+          );
+        };
+        let token = await auth?.get(signal);
+        let response = await send(token);
+        if (auth && token !== undefined && response.status === 401) {
+          if (reexchanged) throw await tokenRefused(response);
+          reexchanged = true;
+          await response.body?.cancel();
+          auth.invalidate(token);
+          ctx.log.warning('ORCID refused its access token; requesting a new one.', { endpoint });
+          token = await auth.get(signal);
+          response = await send(token);
+          if (response.status === 401) throw await tokenRefused(response);
+        }
         if (!response.ok) {
           throw await this.upstreamError(response, url, endpoint, ctx, signal);
         }

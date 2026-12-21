@@ -34,6 +34,19 @@
           "format": "boolean",
           "isRequired": false,
           "default": "true"
+        },
+        {
+          "name": "ORCID_CLIENT_ID",
+          "description": "ORCID Public API client ID, from Developer Tools on your ORCID record. Set with ORCID_CLIENT_SECRET to read under your client's quota of 100,000 requests a day instead of the anonymous 25,000 per IP address; leave both unset for anonymous access.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "ORCID_CLIENT_SECRET",
+          "description": "ORCID Public API client secret for ORCID_CLIENT_ID. Set both or neither.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
         }
       ],
       "transport": {
@@ -94,6 +107,19 @@
           "format": "boolean",
           "isRequired": false,
           "default": "true"
+        },
+        {
+          "name": "ORCID_CLIENT_ID",
+          "description": "ORCID Public API client ID, from Developer Tools on your ORCID record. Set with ORCID_CLIENT_SECRET to read under your client's quota of 100,000 requests a day instead of the anonymous 25,000 per IP address; leave both unset for anonymous access.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "ORCID_CLIENT_SECRET",
+          "description": "ORCID Public API client secret for ORCID_CLIENT_ID. Set both or neither.",
+          "format": "string",
+          "isRequired": false,
+          "isSecret": true
         }
       ],
       "transport": {

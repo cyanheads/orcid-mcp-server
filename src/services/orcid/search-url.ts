@@ -14,7 +14,8 @@ import { CSV_SEARCH_COLUMNS } from './csv-search.js';
  * request line and headers together pass its limit with HTTP 400 (414 well beyond it). Measured
  * with this server's headers, the longest URL accepted was 7,741 characters from Bun's `fetch` and
  * 7,699 from Node's, which adds more default headers; the margin below both covers version and
- * header variation.
+ * header variation. The bearer header sent with client credentials narrows it: Node's `fetch` then
+ * had a 7,625-character URL accepted and a 7,640-character one refused.
  */
 export const MAX_SEARCH_URL_LENGTH = 7_600;
 

@@ -1,7 +1,8 @@
 /**
- * @fileoverview Tests for the server's environment config: how `ORCID_CLAMP_LIMITS` parses, that
- * reading the loaded config never parses the environment, and that `setup()` loads it, so a bad
- * value stops startup and `tools/list` advertises the bound in force (#113).
+ * @fileoverview Tests for the server's environment config: how `ORCID_CLAMP_LIMITS` parses, how
+ * `ORCID_CLIENT_ID` and `ORCID_CLIENT_SECRET` pair into client credentials, that reading the
+ * loaded config never parses the environment, and that `setup()` loads it, so a bad value stops
+ * startup and `tools/list` advertises the bound in force (#113).
  * @module tests/config/server-config.test
  */
 
@@ -75,6 +76,73 @@ describe('getServerConfig', () => {
   });
 });
 
+describe('ORCID client credentials', () => {
+  const CLIENT_ID = 'APP-TESTCLIENT0001';
+  const SECRET = 'secret-5f0c9e1d-test';
+
+  it("reach no test worker from the operator's environment", () => {
+    // vitest.config.ts blanks both for every project, whatever .env or the shell holds.
+    expect(process.env.ORCID_CLIENT_ID).toBe('');
+    expect(process.env.ORCID_CLIENT_SECRET).toBe('');
+  });
+
+  it('are absent when neither variable is set', async () => {
+    const { getServerConfig } = await loadModule();
+
+    expect(getServerConfig()).not.toHaveProperty('credentials');
+  });
+
+  it('pair the two variables, without surrounding whitespace', async () => {
+    vi.stubEnv('ORCID_CLIENT_ID', ` ${CLIENT_ID} `);
+    vi.stubEnv('ORCID_CLIENT_SECRET', `${SECRET}\n`);
+    const { getServerConfig } = await loadModule();
+
+    expect(getServerConfig().credentials).toEqual({ clientId: CLIENT_ID, clientSecret: SECRET });
+  });
+
+  it.each([
+    ['', ''],
+    ['  ', '\t'],
+    [`\${user_config.ORCID_CLIENT_ID}`, `\${user_config.ORCID_CLIENT_SECRET}`],
+  ])('read blank values %j and %j as unset', async (id, secret) => {
+    vi.stubEnv('ORCID_CLIENT_ID', id);
+    vi.stubEnv('ORCID_CLIENT_SECRET', secret);
+    const { getServerConfig } = await loadModule();
+
+    expect(getServerConfig()).not.toHaveProperty('credentials');
+  });
+
+  it.each([
+    ['ORCID_CLIENT_ID', 'ORCID_CLIENT_SECRET', CLIENT_ID, ''],
+    ['ORCID_CLIENT_ID', 'ORCID_CLIENT_SECRET', CLIENT_ID, '   '],
+    ['ORCID_CLIENT_SECRET', 'ORCID_CLIENT_ID', SECRET, ''],
+  ])(
+    'turn down %s set without %s, naming both and neither value',
+    async (set, unset, value, blank) => {
+      vi.stubEnv(set, value);
+      vi.stubEnv(unset, blank);
+      const { getServerConfig } = await loadModule();
+
+      let error:
+        | { code: number; message: string; data: { issues: { envVar: string }[] } }
+        | undefined;
+      try {
+        getServerConfig();
+      } catch (e) {
+        error = e as typeof error;
+      }
+
+      expect(error?.code).toBe(JsonRpcErrorCode.ConfigurationError);
+      expect(error?.message).toContain('ORCID_CLIENT_ID');
+      expect(error?.message).toContain('ORCID_CLIENT_SECRET');
+      expect(error?.data.issues.map((issue) => issue.envVar)).toEqual([unset]);
+      const exposed = `${error?.message}${JSON.stringify(error?.data)}`;
+      expect(exposed).not.toContain(SECRET);
+      expect(exposed).not.toContain(CLIENT_ID);
+    },
+  );
+});
+
 describe('loadedServerConfig', () => {
   it('is undefined until getServerConfig loads the config, then returns it', async () => {
     vi.stubEnv('ORCID_CLAMP_LIMITS', 'neither');
@@ -115,6 +183,18 @@ describe('the entry point', () => {
     options.setup(core);
 
     expect(advertisedMaxDois(options)).toBe(max);
+  });
+
+  it('fails in setup() when only one ORCID client credential is set', async () => {
+    vi.stubEnv('ORCID_CLIENT_ID', 'APP-TESTCLIENT0001');
+    const options = await appOptions();
+
+    expect(() => options.setup(core)).toThrow(
+      expect.objectContaining({
+        code: JsonRpcErrorCode.ConfigurationError,
+        message: expect.stringContaining('ORCID_CLIENT_SECRET'),
+      }),
+    );
   });
 
   it('loads every definition under a bad ORCID_CLAMP_LIMITS and fails in setup()', async () => {

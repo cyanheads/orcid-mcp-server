@@ -13,9 +13,11 @@ export function isAbortError(err: unknown, signal: AbortSignal): boolean {
 }
 
 /**
- * True when a search error reaches the caller as it is: a caller cancellation, or a transient
- * upstream condition whose retryable signal must survive. The service has already spent its
- * retries by then. Every other error is a request that will not succeed as submitted.
+ * True when a search error reaches the caller as it is: a caller cancellation, a transient
+ * upstream condition whose retryable signal must survive (the service has already spent its
+ * retries by then), or a server configuration the operator must correct, such as client
+ * credentials ORCID refused, which no change to the search fixes. Every other error is a request
+ * that will not succeed as submitted.
  */
 export function passesThrough(err: unknown, signal: AbortSignal): boolean {
   return (
@@ -23,7 +25,8 @@ export function passesThrough(err: unknown, signal: AbortSignal): boolean {
     (err instanceof McpError &&
       (err.code === JsonRpcErrorCode.ServiceUnavailable ||
         err.code === JsonRpcErrorCode.Timeout ||
-        err.code === JsonRpcErrorCode.RateLimited))
+        err.code === JsonRpcErrorCode.RateLimited ||
+        err.code === JsonRpcErrorCode.ConfigurationError))
   );
 }
 
