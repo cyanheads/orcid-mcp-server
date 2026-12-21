@@ -209,6 +209,33 @@ describe('resolver request-size fallback', () => {
     expect(notice).toContain('The relaxed name search was skipped');
     expect(MAX_SEARCH_URL_LENGTH).toBe(7_600);
   });
+
+  it('gives up the second exact phrase before the request stops fitting', async () => {
+    // A title typed before the family name searches two phrases (#136); the second gives way first.
+    const second = '"Silke Dr. med. Schwarz"';
+    const forms: string[] = [];
+    // An affiliation of about 900 to 940 words crosses both limits: the second phrase's, then the typed one's.
+    for (let words = 880; words <= 960; words += 2) {
+      expandedSearch.mockClear();
+      const affiliation = Array.from({ length: words }, (_, i) => `Inst${i}`).join(' ');
+      await runToolContract(orcidResolveResearcher, {
+        name: 'Dr. med. Schwarz, Silke',
+        affiliation,
+      });
+      // The service refuses a query too long to send; this stub records it instead.
+      const [first = ''] = sent();
+      if (!fits(first)) forms.push('too long');
+      else if (first.includes(second)) forms.push('both phrases');
+      else if (first.includes('"Dr med Silke Schwarz"')) forms.push('typed phrase');
+      else forms.push('neither');
+    }
+    // Forms only move forward as the affiliation grows, and each one is reached.
+    expect([...new Set(forms)]).toEqual(['both phrases', 'typed phrase', 'too long']);
+    const order = ['both phrases', 'typed phrase', 'too long'];
+    expect(forms.map((form) => order.indexOf(form))).toEqual(
+      forms.map((form) => order.indexOf(form)).toSorted((a, b) => a - b),
+    );
+  });
 });
 
 describe('the spellings of a typed suffix, given up first (#134)', () => {

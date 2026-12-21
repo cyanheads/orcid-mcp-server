@@ -1075,7 +1075,14 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     // ("Suharto Suharto"), and the weighted clause ranks those records above the exact matches
     // (#109).
     const multiWord = searchableNameWords(name.typed).length > 1;
-    const phrase = multiWord ? namePhraseClause(name.phrases) : nameFieldGroup(name.typed);
+    // A second phrase (`NameReading.phrases`) gives way first when the request is too long, so a
+    // stage that fit with the typed phrase alone still sends it.
+    const phrase = multiWord
+      ? {
+          ...namePhraseClause(name.phrases),
+          ...(name.phrases.length > 1 && { unranked: namePhraseClause([name.typed]) }),
+        }
+      : nameFieldGroup(name.typed);
     const { relaxed, firstLast } = relaxedNameClauses(name);
     // With a byline initial, the relaxed clause is the byline stage (#53), which always runs;
     // without one it is optional, as is the first-and-last stage, and an optional stage that cannot
