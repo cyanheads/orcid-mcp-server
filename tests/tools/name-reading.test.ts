@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { comparableNames, readName, typedAffixesHeld } from '@/mcp-server/tools/name-reading.js';
+import {
+  affixSpellings,
+  comparableNames,
+  readName,
+  typedAffixesHeld,
+} from '@/mcp-server/tools/name-reading.js';
 import { expectLinearCpu } from '../helpers/cpu-growth.js';
 
 describe('readName — words left out of a name', () => {
@@ -125,14 +130,89 @@ describe('readName — words left out of a name', () => {
 
   it('matches exactly as typed, with the suffixes after the name, and without its credentials', () => {
     expect(readName('Dr. Ruiz, Ana, Jr., PhD')).toEqual({
-      typed: 'Dr. Ruiz, Ana, Jr., PhD',
+      typed: 'Dr Ana Ruiz Jr. PhD',
+      phrases: ['Dr Ana Ruiz Jr. PhD', 'Dr. Ruiz, Ana, Jr., PhD'],
       name: 'Ana Ruiz',
       suffixes: ['Jr.', 'PhD'],
       titles: ['Dr'],
-      exact: ['Dr. Ruiz, Ana, Jr., PhD', 'Ana Ruiz Jr. PhD', 'Ana Ruiz Jr.'],
+      exact: ['Dr Ana Ruiz Jr. PhD', 'Ana Ruiz Jr. PhD', 'Ana Ruiz Jr.'],
     });
     expect(readName('Ana Ruiz, PhD').exact).toContain('Ana Ruiz');
     expect(readName('Ana Ruiz, Jr.').exact).not.toContain('Ana Ruiz');
+  });
+});
+
+describe('readName — the phrase typed with a comma (#136)', () => {
+  it.each([
+    ['John F. Smith, Jr', 'John F. Smith Jr'],
+    ['William R. Jacobs, Jr.', 'William R. Jacobs Jr.'],
+    ['Jacobs, William R., Jr.', 'William R. Jacobs Jr.'],
+    ['Jacobs, William R. Jr.', 'William R. Jacobs Jr.'],
+    ['Jacobs, Jr., William R.', 'William R. Jacobs Jr.'],
+    ['Jennifer Doudna, PhD', 'Jennifer Doudna PhD'],
+    ['Doudna, Jennifer, PhD', 'Jennifer Doudna PhD'],
+    ['Dr. Jennifer Doudna, PhD', 'Dr Jennifer Doudna PhD'],
+    ['Smith, John, MD, PhD', 'John Smith MD PhD'],
+    ['John Smith, MD PhD', 'John Smith MD PhD'],
+    ['John Smith, M.D./Ph.D.', 'John Smith M.D. Ph.D.'],
+    ['Kumar, Sunil, Ph.D.', 'Sunil Kumar Ph.D.'],
+    ['Doudna, Dr. Jennifer', 'Dr Jennifer Doudna'],
+    ['Prof. Doudna, Jennifer', 'Prof Jennifer Doudna'],
+    ['Al Mamun, PhD', 'Al Mamun PhD'],
+    ['Al Mamun, Jr', 'Al Mamun Jr'],
+    // Titles written together stay together: ORCID indexes `Prof.Dr` as one word.
+    ['Kzar, Prof.Dr Mazin', 'Prof.Dr Mazin Kzar'],
+    ['Nawrocki, Dr.med. Werner', 'Dr.med Werner Nawrocki'],
+    ['Smith, Dr.Prof. John, Jr.', 'Dr.Prof John Smith Jr.'],
+    ['Müller, Prof. Dr.med. Hans', 'Prof Dr.med Hans Müller'],
+  ])('puts the titles of %j before its name words and the suffixes after them', (input, typed) => {
+    const reading = readName(input);
+    expect(reading.typed).toBe(typed);
+    expect(reading.exact[0]).toBe(typed);
+  });
+
+  it.each([
+    // Capitals alone after the comma can be the given name (`Md`) or its initials.
+    ['Al Mamun, MD', 'MD Al Mamun'],
+    ['John Smith, MD', 'MD John Smith'],
+    ['Al Mamun, M.D.', 'M.D. Al Mamun'],
+    ['Chika Grace, MBA', 'MBA Chika Grace'],
+    // Unchanged from 0.4.6: no comma, a comma with nothing left out, or one name word.
+    ['Jacobs Jr., William R.', 'William R. Jacobs Jr.'],
+    ['John F. Smith Jr', 'John F. Smith Jr'],
+    ['Dr. Jennifer Doudna Ph.D.', 'Dr. Jennifer Doudna Ph.D.'],
+    ['Doudna, Jennifer', 'Jennifer Doudna'],
+    ['Doudna, Jennifer, Anne', 'Doudna, Jennifer, Anne'],
+    ['Ruiz, PhD', 'PhD Ruiz'],
+    ['Smith, Jr.', 'Jr. Smith'],
+    // Name words still split by a comma have no given-family reading to put the affixes around.
+    [
+      'Ekaterina Loginova Ph. D., associate Professor of Commerce, service and tourism DEPARTMENT, VO.',
+      'Ekaterina Loginova Ph. D., associate Professor of Commerce, service and tourism DEPARTMENT, VO.',
+    ],
+    [
+      'FARAH GONUL AYDIN, DVM, MRCVS, CertAqV., Ph. D',
+      'FARAH GONUL AYDIN, DVM, MRCVS, CertAqV., Ph. D',
+    ],
+    ['Müller, Hans, Dr. rer. nat.', 'Müller, Hans, Dr. rer. nat.'],
+  ])('reads %j as 0.4.6 did, as %j', (input, typed) => {
+    const reading = readName(input);
+    expect(reading.typed).toBe(typed);
+    expect(reading.exact[0]).toBe(typed);
+  });
+
+  it.each([
+    // A title typed before the family name: some records hold it there, as 0.4.6 searched it.
+    ['Dr. med. Schwarz, Silke', ['Dr med Silke Schwarz', 'Silke Dr. med. Schwarz']],
+    ['Prof. Doudna, Jennifer', ['Prof Jennifer Doudna', 'Jennifer Prof. Doudna']],
+    ['Dr. Ruiz, Ana, Jr.', ['Dr Ana Ruiz Jr.', 'Dr. Ruiz, Ana, Jr.']],
+    // Only one phrase where the title follows the comma, or nothing moved.
+    ['Doudna, Dr. Jennifer', ['Dr Jennifer Doudna']],
+    ['Doudna, Jennifer, PhD', ['Jennifer Doudna PhD']],
+    ['Dr. Jennifer Doudna', ['Dr. Jennifer Doudna']],
+    ['Al Mamun, MD', ['MD Al Mamun']],
+  ])('searches %j in the exact phrases %j', (input, phrases) => {
+    expect(readName(input).phrases).toEqual(phrases);
   });
 });
 
@@ -178,6 +258,7 @@ describe('readName — names kept whole', () => {
   ])('reads every word of %j', (input, typed) => {
     expect(readName(input)).toEqual({
       typed,
+      phrases: [typed],
       name: typed,
       suffixes: [],
       titles: [],
@@ -209,8 +290,36 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     ['Karim Rahman, MD', 'MD KARIM RAHMAN', 0],
     ['Karim Rahman, MD', 'Karim Md Rahman', 0],
     ['Karim Rahman, MD', 'Karim Rahman, MD', 1],
+    ['Karim Rahman, M.D.', 'Md Karim Rahman', 0],
+    ['Karim Rahman, M.D.', 'Karim Rahman MD', 1],
+    // Each spelling records hold an affix in counts as that affix (#134).
+    ['Ana Ruiz, Ph.D.', 'Ana M Ruiz, PhD', 1],
+    ['Ana Ruiz PhD', 'Ana M Ruiz Ph. D.', 1],
+    ['Professor Ana Ruiz', 'Prof. Ana M Ruiz', 1],
+    ['Prof. Ana Ruiz', 'Professor Ana M Ruiz', 1],
+    ['Assoc. Prof. Ana Ruiz', 'Associate Professor Ana M Ruiz', 2],
+    ['Assistant Professor Ana Ruiz', 'Asst. Prof. Ana M Ruiz', 2],
+    ['Dra. Ana Ruiz', 'Dr. Ana M Ruiz', 1],
+    ['Priv.-Doz. Dr. Ana Ruiz', 'PD Dr. Ana M Ruiz', 2],
+    ['Prof. Dr. Ana Ruiz', 'Prof.Dr. Ana M Ruiz', 2],
+    ['Ana Ruiz Jnr', 'Ana M Ruiz Jr.', 1],
+    ['Ana Ruiz Sr.', 'Ana M Ruiz Snr', 1],
+    ['Ana Ruiz 2nd', 'Ana M Ruiz II', 1],
+    ['Ana Ruiz III', 'Ana M Ruiz 3rd', 1],
+    ['Ana Ruiz IV', 'Ana M Ruiz 4th', 1],
+    ['Ana Ruiz III', 'Ana M Ruiz Jr', 0],
+    // A name word is never one of them.
+    ['Dr. Ana Ruiz', 'Doctor Ana M Ruiz', 0],
+    ['Ana Ruiz Jr.', 'Ana M Ruiz Junior', 0],
+    ['Ana Ruiz Sr.', 'Ana M Ruiz Senior', 0],
   ])('%j against a record named %j: %i held', (input, record, expected) => {
     expect(typedAffixesHeld(readName(input), [record])).toBe(expected);
+  });
+
+  it('counts a record holding the title in another spelling, and grades it exact (#134)', () => {
+    const reading = readName('Professor Rajesh Kumar');
+    expect(typedAffixesHeld(reading, ['Prof. Rajesh', 'Kumar'])).toBe(1);
+    expect(comparableNames(reading, ['Prof. Rajesh', 'Kumar'])).toContain('Rajesh Kumar');
   });
 
   it.each([
@@ -234,6 +343,14 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     ['Ana Ruiz, PhD', 'Dr. med. Ana Ruiz', 'Dr Ana Ruiz'],
     ['Karim Rahman, MD', 'Md Karim Rahman', 'Md Karim Rahman'],
     ['Karim Rahman, MD', 'MD KARIM RAHMAN', 'MD KARIM RAHMAN'],
+    ['Professor Ana Ruiz', 'Prof. Ana Ruiz', 'Ana Ruiz'],
+    ['Assoc. Prof. Ana Ruiz', 'Associate Professor Ana Ruiz', 'Ana Ruiz'],
+    ['Dr. Ana Ruiz, Ph.D.', 'Dra. Ana Ruiz, PhD', 'Ana Ruiz'],
+    ['Dr. Ana Ruiz', 'Doctor Ana Ruiz', 'Doctor Ana Ruiz'],
+    ['Ana Ruiz Jnr', 'Ana Ruiz Jr.', 'Ana Ruiz Jnr'],
+    ['Ana Ruiz III', 'Ana Ruiz 3rd', 'Ana Ruiz III'],
+    ['Ana Ruiz Jr.', 'Ana Ruiz Jr', 'Ana Ruiz Jr'],
+    ['Ana Ruiz III', 'Ana Ruiz Jr', 'Ana Ruiz Jr'],
   ])('%j also compares %j as %j', (input, record, expected) => {
     expect(comparableNames(readName(input), [record])).toEqual([record, expected, expected]);
   });
@@ -245,6 +362,137 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     expect(comparableNames(readName('Ana Ruiz'), ['Prof.', 'Ana Ruiz'])).toEqual([
       'Prof. Ana Ruiz',
     ]);
+  });
+});
+
+describe('the spellings records hold a typed suffix, credential, or title in (#134)', () => {
+  it.each([
+    ['Rajesh Kumar Ph.D.', [['Ph.D.', 'PhD', 'Ph. D.']], []],
+    ['Rajesh Kumar PhD', [['PhD', 'Ph.D.', 'Ph. D.']], []],
+    ['Rajesh Kumar Ph D', [['Ph D', 'PhD', 'Ph.D.']], []],
+    ['Ana Ruiz, PHD', [['PHD', 'Ph.D.', 'Ph. D.']], []],
+    ['Ana Ruiz, Pharm. D.', [['Pharm. D.', 'PharmD', 'Pharm.D.']], []],
+    [
+      'Ana Ruiz Jr., M.D.',
+      [
+        ['Jr.', 'Jnr'],
+        ['M.D.', 'MD'],
+      ],
+      [],
+    ],
+    ['Ana Ruiz, MS, DrPH', [['MS'], ['DrPH', 'Dr.P.H.']], []],
+    ['Ana Ruiz Esq.', [['Esq.']], []],
+    ['Ana Ruiz 3rd', [['3rd', 'III']], []],
+    ['Ana Ruiz II', [['II', '2nd']], []],
+    ['Professor Rajesh Kumar', [], [['Professor', 'Prof']]],
+    ['Assistant Ana Ruiz', [], [['Assistant', 'Asst', 'Assist']]],
+    ['Dra. Ana Ruiz', [], [['Dra', 'Dr']]],
+    [
+      'Priv.-Doz. Dr. Ana Ruiz',
+      [],
+      [
+        // Alone, `PD` is initials to ORCID, so it is searched only where typed.
+        ['Priv.-Doz', 'Privatdozent', 'Priv.-Doz.Dr'],
+        ['Dr', 'Dra', 'Priv.-Doz.Dr'],
+      ],
+    ],
+    // Typed, it is the title (it stands before `Dr.`), and searched with the others of its set.
+    [
+      'PD Dr. Ana Ruiz',
+      [],
+      [
+        ['PD', 'Priv-Doz', 'Privatdozent', 'PD.Dr'],
+        ['Dr', 'Dra', 'PD.Dr'],
+      ],
+    ],
+    // Titles written together are one word to ORCID: `Dr.med.`, `Prof.Dr.`, `Dr.rer.nat.`.
+    [
+      'Dr. med. Ana Ruiz',
+      [],
+      [
+        ['Dr', 'Dra', 'Dr.med'],
+        ['med', 'Dr.med'],
+      ],
+    ],
+    [
+      'Dr.med. Ana Ruiz',
+      [],
+      [
+        ['Dr', 'Dra', 'Dr.med'],
+        ['med', 'Dr.med'],
+      ],
+    ],
+    [
+      'Prof. Dr. Ana Ruiz, PhD',
+      [['PhD', 'Ph.D.', 'Ph. D.']],
+      [
+        ['Prof', 'Professor', 'Prof.Dr'],
+        ['Dr', 'Dra', 'Prof.Dr'],
+      ],
+    ],
+    [
+      'Dr. rer. nat. Ana Ruiz',
+      [],
+      [
+        ['Dr', 'Dra', 'Dr.rer', 'Dr.rer.nat'],
+        ['rer', 'Dr.rer', 'Dr.rer.nat', 'rer.nat'],
+        ['nat', 'Dr.rer.nat', 'rer.nat'],
+      ],
+    ],
+    // Each affix once, however often it is typed.
+    ['Dr. Dr. Ana Ruiz', [], [['Dr', 'Dra', 'Dr.Dr']]],
+    ['Ana Ruiz, PhD, Ph.D.', [['PhD', 'Ph.D.', 'Ph. D.']], []],
+    ['Ana Ruiz', [], []],
+    ['Ana Ruiz Junior', [], []],
+  ])('spells the affixes of %j', (input, suffixes, titles) => {
+    expect(affixSpellings(readName(input))).toEqual({ suffixes, titles });
+  });
+
+  it.each([
+    'Ana Ruiz PhD',
+    'Ana Ruiz, Pharm.D.',
+    'Ana Ruiz M.D.',
+    'Ana Ruiz, MSc',
+    'Ana Ruiz, EdD',
+    'Ana Ruiz, MPhil',
+    'Ana Ruiz, DSc',
+    'Ana Ruiz, BSc',
+    'Ana Ruiz, DPhil',
+    'Ana Ruiz, PsyD',
+    'Ana Ruiz, MPH',
+    'Ana Ruiz, MBA',
+    'Ana Ruiz, MBBS',
+    'Ana Ruiz, DDS',
+    'Ana Ruiz, DVM',
+    'Ana Ruiz, FACP',
+    'Ana Ruiz, FACS',
+    'Ana Ruiz Jr.',
+    'Ana Ruiz Sr.',
+    'Ana Ruiz IV',
+    'Prof. Ana Ruiz',
+    'Assoc. Ana Ruiz',
+    'Asst. Ana Ruiz',
+    'Dr. Ana Ruiz',
+    'Priv.-Doz. Dr. Ana Ruiz',
+    'Prof. Dr. med. Ana Ruiz',
+    'Dr. rer. nat. Ana Ruiz',
+  ])('counts a record holding any spelling of the affixes of %j as holding them', (input) => {
+    const reading = readName(input);
+    const { suffixes, titles } = affixSpellings(reading);
+    expect(suffixes.length + titles.length).toBeGreaterThan(0);
+    for (const group of suffixes) {
+      for (const spelling of group) {
+        expect(typedAffixesHeld(reading, [`Ana M Ruiz ${spelling}`]), spelling).toBe(1);
+      }
+    }
+    for (const [i, group] of titles.entries()) {
+      for (const spelling of group) {
+        // The other titles stay, since `PD` is a title only before `Dr.`
+        const held = titles.map(([title], j) => `${j === i ? spelling : title}.`);
+        const record = [...held, 'Ana M Ruiz'].join(' ');
+        expect(typedAffixesHeld(reading, [record]), record).toBe(titles.length);
+      }
+    }
   });
 });
 
@@ -291,5 +539,23 @@ describe('readName — cost on long input', () => {
       expect(readName(build(size)).suffixes).toEqual([]);
     }
     expectLinearCpu(readName, build, { microsPerChar: 1 });
+  });
+
+  it.each([
+    ['titles throughout', (n: number) => `${fill('Dr. ', n)}Ana Ruiz`, 1],
+    ['different titles throughout', (n: number) => `${fill('Prof. Dr. med. ', n)}Ana Ruiz`, 3],
+    ['titles on their own lines', (n: number) => `${fill('Dr.\n', n)}Ana Ruiz`, 1],
+    ['titles on one line ending in a break', (n: number) => `${fill('Dr. ', n)}\nAna Ruiz`, 1],
+    ['suffixes throughout', (n: number) => `Ana Ruiz${fill(' Jr. Ph. D.', n)}`, 2],
+    ['periods inside a credential', (n: number) => `Ana Ruiz M${'.'.repeat(n)}D`, 1],
+    ['spaces inside a split credential', (n: number) => `Ana Ruiz Ph${' '.repeat(n)}D`, 1],
+    ['hyphens inside a title', (n: number) => `${fill('Priv.-Doz. ', n)}Dr. Ana Ruiz`, 2],
+  ])('spells %s in linear CPU time', { timeout: 0 }, (_label, build, affixes) => {
+    const spell = (input: string) => affixSpellings(readName(input));
+    for (const size of [5_000, 40_000, 320_000]) {
+      const { suffixes, titles } = spell(build(size));
+      expect(suffixes.length + titles.length).toBe(affixes);
+    }
+    expectLinearCpu(spell, build, { microsPerChar: 1 });
   });
 });

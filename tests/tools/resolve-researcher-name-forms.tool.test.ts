@@ -69,8 +69,14 @@ const carberry = researcher('0000-0002-1825-0097', 'Josiah', 'Carberry', {
 });
 
 /** The exact-phrase clause of a name of two or more words, written as escaped. */
-const phraseOf = (name: string) =>
-  `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`;
+const phraseOf = (...names: [string, ...string[]]) => {
+  const either = (field: string) => {
+    const each = names.map((name) => `${field}:"${name}"`);
+    return each.length > 1 ? `(${each.join(' OR ')})` : each[0];
+  };
+  const fullName = either('given-and-family-names');
+  return `(${fullName}^4 OR (${either('credit-name')} -${fullName}))`;
+};
 
 /** The same clause with slop, as the relaxed and first-and-last stages send it. */
 const relaxedOf = (name: string, slop = 2) =>
@@ -450,7 +456,16 @@ describe('orcidResolveResearcher — "Family, Given" names (#53)', () => {
     ],
     [
       'Smith, John, Jr.',
-      '(given-and-family-names:"Smith, John, Jr."^4 OR (credit-name:"Smith, John, Jr." -given-and-family-names:"Smith, John, Jr."))',
+      '(given-and-family-names:"John Smith Jr."^4 OR (credit-name:"John Smith Jr." -given-and-family-names:"John Smith Jr."))',
+    ],
+    // A suffix or credential after a comma is searched where records hold it (#136).
+    [
+      'John F. Smith, Jr',
+      '(given-and-family-names:"John F. Smith Jr"^4 OR (credit-name:"John F. Smith Jr" -given-and-family-names:"John F. Smith Jr"))',
+    ],
+    [
+      'Kumar, Sunil, Ph.D.',
+      '(given-and-family-names:"Sunil Kumar Ph.D."^4 OR (credit-name:"Sunil Kumar Ph.D." -given-and-family-names:"Sunil Kumar Ph.D."))',
     ],
     [', Jennifer', '(given-and-family-names:", Jennifer" OR credit-name:", Jennifer")'],
     ['Doudna,', '(given-and-family-names:"Doudna," OR credit-name:"Doudna,")'],
@@ -1126,17 +1141,24 @@ describe('orcidResolveResearcher — extra, dropped, and reordered words (#116)'
 
 describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', () => {
   /**
-   * {@link relaxedOf} for a name typed with suffixes: each of `held`, the name with one suffix kept,
-   * adds its own constant score, so a record holding more of them comes first, and one holding it in
-   * the full name before one holding it only in the credit name.
+   * {@link relaxedOf} for a name typed with suffixes: each of `held`, the name with one suffix kept
+   * in each spelling of it (#134), adds its own constant score, so a record holding more of them
+   * comes first, and one holding it in the full name before one holding it only in the credit name.
    */
-  const relaxedHolding = (name: string, ...held: string[]) => {
-    const scores = held.map(
-      (value) =>
-        `(given-and-family-names:"${value}"~2)^=2000 OR (credit-name:"${value}"~2 -given-and-family-names:"${value}"~2)^=1800`,
-    );
+  const relaxedHolding = (name: string, ...held: (string | readonly string[])[]) => {
+    const anyOf = (clauses: string[]) =>
+      clauses.length > 1 ? `(${clauses.join(' OR ')})` : clauses.join('');
+    const scores = held.map((spellings) => {
+      const values = typeof spellings === 'string' ? [spellings] : spellings;
+      const full = anyOf(values.map((value) => `given-and-family-names:"${value}"~2`));
+      const credit = anyOf(values.map((value) => `credit-name:"${value}"~2`));
+      return `(${full})^=2000 OR (${credit} -${full})^=1800`;
+    });
     return `(${[relaxedOf(name), ...scores].join(' OR ')})`;
   };
+  /** Each spelling of a suffix after `words`. */
+  const suffixed = (words: string, ...spellings: string[]) =>
+    spellings.map((suffix) => `${words} ${suffix}`);
   const otherOf = (name: string) => `other-names:"${name}"`;
 
   /** The spelled-out query of every search a name runs when nothing matches it. */
@@ -1224,54 +1246,138 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
   it('leaves the suffix out of the relaxed search and never searches it as a surname', async () => {
     expect(await chainFor('William R. Jacobs Jr.')).toEqual([
       '(given-and-family-names:"William R. Jacobs Jr."^4 OR (credit-name:"William R. Jacobs Jr." -given-and-family-names:"William R. Jacobs Jr."))',
-      '((given-and-family-names:"William Jacobs"~2^4 OR (credit-name:"William Jacobs"~2 -given-and-family-names:"William Jacobs"~2)) OR (given-and-family-names:"William Jacobs Jr."~2)^=2000 OR (credit-name:"William Jacobs Jr."~2 -given-and-family-names:"William Jacobs Jr."~2)^=1800)',
+      '((given-and-family-names:"William Jacobs"~2^4 OR (credit-name:"William Jacobs"~2 -given-and-family-names:"William Jacobs"~2)) OR ((given-and-family-names:"William Jacobs Jr."~2 OR given-and-family-names:"William Jacobs Jnr"~2))^=2000 OR ((credit-name:"William Jacobs Jr."~2 OR credit-name:"William Jacobs Jnr"~2) -(given-and-family-names:"William Jacobs Jr."~2 OR given-and-family-names:"William Jacobs Jnr"~2))^=1800)',
       'other-names:"William R. Jacobs"',
     ]);
   });
 
   it.each([
-    ['William R. Jacobs, Jr.', 'Jr. William R. Jacobs', 'William Jacobs', ['Jr.']],
-    ['Jacobs, William R., Jr.', 'Jacobs, William R., Jr.', 'William Jacobs', ['Jr.']],
-    ['Jacobs, Jr., William R.', 'Jacobs, Jr., William R.', 'William Jacobs', ['Jr.']],
-    ['Jacobs, William R. Jr.', 'William R. Jr. Jacobs', 'William Jacobs', ['Jr.']],
-    ['JACOBS JR, William R.', 'William R. JACOBS JR', 'William JACOBS', ['JR']],
-    ['Smith, John A., III', 'Smith, John A., III', 'John Smith', ['III']],
-    ['Jennifer Doudna, PhD', 'PhD Jennifer Doudna', 'Jennifer Doudna', ['PhD']],
-    ['Jennifer Doudna Ph.D.', 'Jennifer Doudna Ph.D.', 'Jennifer Doudna', ['Ph.D.']],
-    ['Jennifer Doudna, Ph. D.', 'Ph. D. Jennifer Doudna', 'Jennifer Doudna', ['Ph. D.']],
-    ['Jennifer Doudna (PhD)', String.raw`Jennifer Doudna \(PhD\)`, 'Jennifer Doudna', ['PhD']],
-    ['Doudna, Jennifer, PhD', 'Doudna, Jennifer, PhD', 'Jennifer Doudna', ['PhD']],
-    ['John Smith, MD PhD', 'MD PhD John Smith', 'John Smith', ['MD', 'PhD']],
-    ['John Smith, M.D./Ph.D.', String.raw`M.D.\/Ph.D. John Smith`, 'John Smith', ['M.D.', 'Ph.D.']],
-    ['John Smith MD-PhD', String.raw`John Smith MD\-PhD`, 'John Smith', [String.raw`MD\-PhD`]],
-    ['John A. Smith 3rd', 'John A. Smith 3rd', 'John Smith', ['3rd']],
+    ['William R. Jacobs, Jr.', 'William R. Jacobs Jr.', 'William Jacobs', [['Jr.', 'Jnr']]],
+    ['Jacobs, William R., Jr.', 'William R. Jacobs Jr.', 'William Jacobs', [['Jr.', 'Jnr']]],
+    ['Jacobs, Jr., William R.', 'William R. Jacobs Jr.', 'William Jacobs', [['Jr.', 'Jnr']]],
+    ['Jacobs, William R. Jr.', 'William R. Jacobs Jr.', 'William Jacobs', [['Jr.', 'Jnr']]],
+    ['JACOBS JR, William R.', 'William R. JACOBS JR', 'William JACOBS', [['JR', 'Jnr']]],
+    ['Smith, John A., III', 'John A. Smith III', 'John Smith', [['III', '3rd']]],
+    [
+      'Jennifer Doudna, PhD',
+      'Jennifer Doudna PhD',
+      'Jennifer Doudna',
+      [['PhD', 'Ph.D.', 'Ph. D.']],
+    ],
+    [
+      'Jennifer Doudna Ph.D.',
+      'Jennifer Doudna Ph.D.',
+      'Jennifer Doudna',
+      [['Ph.D.', 'PhD', 'Ph. D.']],
+    ],
+    [
+      'Jennifer Doudna, Ph. D.',
+      'Jennifer Doudna Ph. D.',
+      'Jennifer Doudna',
+      [['Ph. D.', 'PhD', 'Ph.D.']],
+    ],
+    [
+      'Jennifer Doudna (PhD)',
+      String.raw`Jennifer Doudna \(PhD\)`,
+      'Jennifer Doudna',
+      [['PhD', 'Ph.D.', 'Ph. D.']],
+    ],
+    [
+      'Doudna, Jennifer, PhD',
+      'Jennifer Doudna PhD',
+      'Jennifer Doudna',
+      [['PhD', 'Ph.D.', 'Ph. D.']],
+    ],
+    [
+      'John Smith, MD PhD',
+      'John Smith MD PhD',
+      'John Smith',
+      [
+        ['MD', 'M.D.'],
+        ['PhD', 'Ph.D.', 'Ph. D.'],
+      ],
+    ],
+    [
+      'John Smith, M.D./Ph.D.',
+      'John Smith M.D. Ph.D.',
+      'John Smith',
+      [
+        ['M.D.', 'MD'],
+        ['Ph.D.', 'PhD', 'Ph. D.'],
+      ],
+    ],
+    ['John Smith MD-PhD', String.raw`John Smith MD\-PhD`, 'John Smith', [[String.raw`MD\-PhD`]]],
+    ['John A. Smith 3rd', 'John A. Smith 3rd', 'John Smith', [['3rd', 'III']]],
     // Beside a recognized credential, other capitals after the name are credentials too.
-    ['John Smith, MD, MS', 'John Smith, MD, MS', 'John Smith', ['MD', 'MS']],
-    ['John Smith, RN, PhD', 'John Smith, RN, PhD', 'John Smith', ['RN', 'PhD']],
-    ['Smith, John, MS, PhD', 'Smith, John, MS, PhD', 'John Smith', ['MS', 'PhD']],
+    ['John Smith, MD, MS', 'John Smith MD MS', 'John Smith', [['MD', 'M.D.'], ['MS']]],
+    [
+      'John Smith, RN, PhD',
+      'John Smith RN PhD',
+      'John Smith',
+      [['RN'], ['PhD', 'Ph.D.', 'Ph. D.']],
+    ],
+    [
+      'Smith, John, MS, PhD',
+      'John Smith MS PhD',
+      'John Smith',
+      [['MS'], ['PhD', 'Ph.D.', 'Ph. D.']],
+    ],
   ])('relaxes %j to its name words', async (name, exact, words, suffixes) => {
     const chain = await chainFor(name);
 
     expect(chain).toHaveLength(3);
     expect(chain[0]).toContain(exact);
-    expect(chain[1]).toBe(relaxedHolding(words, ...suffixes.map((suffix) => `${words} ${suffix}`)));
+    expect(chain[1]).toBe(
+      relaxedHolding(words, ...suffixes.map((spellings) => suffixed(words, ...spellings))),
+    );
   });
 
   it.each([
-    ['Dr. Jennifer Doudna', 'Dr. Jennifer Doudna', ['Dr']],
-    ['Prof. Dr. Jennifer Doudna', 'Prof. Dr. Jennifer Doudna', ['Prof', 'Dr']],
-    ['Assoc. Prof.Dr.Jennifer Doudna', 'Assoc. Prof.Dr.Jennifer Doudna', ['Assoc', 'Prof', 'Dr']],
-    ['Doudna, Dr. Jennifer', 'Dr. Jennifer Doudna', ['Dr']],
-    ['Prof. Doudna, Jennifer', 'Jennifer Prof. Doudna', ['Prof']],
-    ['Ms Jennifer Doudna', 'Ms Jennifer Doudna', ['Ms']],
-    ['Prof. Dr. med. Jennifer Doudna', 'Prof. Dr. med. Jennifer Doudna', ['Prof', 'Dr', 'med']],
+    ['Dr. Jennifer Doudna', 'Dr. Jennifer Doudna', [['Dr', 'Dra']]],
+    [
+      'Prof. Dr. Jennifer Doudna',
+      'Prof. Dr. Jennifer Doudna',
+      [
+        ['Prof', 'Professor', 'Prof.Dr'],
+        ['Dr', 'Dra', 'Prof.Dr'],
+      ],
+    ],
+    [
+      'Assoc. Prof.Dr.Jennifer Doudna',
+      'Assoc. Prof.Dr.Jennifer Doudna',
+      [
+        ['Assoc', 'Associate', 'Assoc.Prof', 'Assoc.Prof.Dr'],
+        ['Prof', 'Professor', 'Assoc.Prof', 'Assoc.Prof.Dr', 'Prof.Dr'],
+        ['Dr', 'Dra', 'Assoc.Prof.Dr', 'Prof.Dr'],
+      ],
+    ],
+    ['Doudna, Dr. Jennifer', 'Dr Jennifer Doudna', [['Dr', 'Dra']]],
+    // A title typed before the family name is also searched where 0.4.6 put it, in the family name.
+    [
+      'Prof. Doudna, Jennifer',
+      ['Prof Jennifer Doudna', 'Jennifer Prof. Doudna'],
+      [['Prof', 'Professor']],
+    ],
+    ['Ms Jennifer Doudna', 'Ms Jennifer Doudna', [['Ms']]],
+    [
+      'Prof. Dr. med. Jennifer Doudna',
+      'Prof. Dr. med. Jennifer Doudna',
+      [
+        ['Prof', 'Professor', 'Prof.Dr', 'Prof.Dr.med'],
+        ['Dr', 'Dra', 'Prof.Dr', 'Prof.Dr.med', 'Dr.med'],
+        ['med', 'Prof.Dr.med', 'Dr.med'],
+      ],
+    ],
   ])(
     'relaxes %j to its name words, with records holding the title first',
     async (name, exact, titles) => {
       const words = 'Jennifer Doudna';
       expect(await chainFor(name)).toEqual([
-        phraseOf(exact),
-        relaxedHolding(words, ...titles.map((title) => `${title} ${words}`)),
+        phraseOf(...([exact].flat() as [string, ...string[]])),
+        relaxedHolding(
+          words,
+          ...titles.map((spellings) => spellings.map((title) => `${title} ${words}`)),
+        ),
         otherOf(words),
       ]);
     },
@@ -1343,7 +1449,12 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
 
   it('scores each of several suffixes and titles a record holds', async () => {
     expect((await chainFor('Dr. John Smith Jr., MD'))[1]).toBe(
-      relaxedHolding('John Smith', 'John Smith Jr.', 'John Smith MD', 'Dr John Smith'),
+      relaxedHolding(
+        'John Smith',
+        suffixed('John Smith', 'Jr.', 'Jnr'),
+        suffixed('John Smith', 'MD', 'M.D.'),
+        ['Dr John Smith', 'Dra John Smith'],
+      ),
     );
   });
 
@@ -1393,26 +1504,91 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
     });
   });
 
+  it.each([
+    ['Rajesh Kumar Ph.D.', 'Rajesh Kumar', suffixed('Rajesh Kumar', 'Ph.D.', 'PhD', 'Ph. D.')],
+    ['Sunil Kumar PhD', 'Sunil Kumar', suffixed('Sunil Kumar', 'PhD', 'Ph.D.', 'Ph. D.')],
+    ['Professor Rajesh Kumar', 'Rajesh Kumar', ['Professor Rajesh Kumar', 'Prof Rajesh Kumar']],
+    [
+      'Dr.med. Hans Weber',
+      'Hans Weber',
+      ['Dr Hans Weber', 'Dra Hans Weber', 'Dr.med Hans Weber'],
+      ['med Hans Weber', 'Dr.med Hans Weber'],
+    ],
+  ])(
+    'ranks the records holding the affixes of %j in any spelling first (#134)',
+    async (name, words, ...held) => {
+      expect((await chainFor(name))[1]).toBe(relaxedHolding(words, ...held));
+    },
+  );
+
+  it.each([
+    ['Professor Rajesh Kumar', 'Prof. Rajesh', 'Kumar'],
+    ['Prof. Rajesh Kumar', 'Prof. Rajesh', 'Kumar'],
+    ['Prof. Rajesh Kumar', 'Professor Rajesh', 'Kumar'],
+    ['Rajesh Kumar PhD', 'Rajesh', 'Kumar, Ph.D.'],
+    ['Rajesh Kumar Ph.D.', 'RAJESH', 'KUMAR, PhD'],
+    ['Rajesh Kumar Jnr', 'Rajesh', 'Kumar Jr.'],
+    ['Rajesh Kumar III', 'Rajesh', 'Kumar 3rd'],
+  ])(
+    'puts the record holding the affix of %j as %s %s first, graded exact (#134)',
+    async (name, given, family) => {
+      const holder = researcher('0000-0001-0000-0146', given, family);
+      const others = ['0000-0001-0000-0147', '0000-0001-0000-0148'].map((orcidId) =>
+        researcher(orcidId, 'Rajesh', 'Kumar', { institutionNames: ['MIT'] }),
+      );
+      mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+        spelledOut(q).includes('~2') ? found(...others, holder) : NONE,
+      );
+
+      const result = await runToolContract(orcidResolveResearcher, { name });
+
+      expect(result.structuredContent).toMatchObject({
+        candidates: [
+          { orcidId: holder.orcidId, nameMatchType: 'exact' },
+          ...others.map(({ orcidId }) => ({ orcidId })),
+        ],
+      });
+      expect(contentText(result).match(/\*\*Name Match:\*\* \S+/)?.[0]).toBe(
+        '**Name Match:** exact',
+      );
+    },
+  );
+
+  it('never counts a name word as a spelling of a suffix or title (#134)', async () => {
+    const named = researcher('0000-0001-0000-0149', 'Doctor Rajesh', 'Kumar Junior');
+    const plain = researcher('0000-0001-0000-0150', 'Rajesh', 'Kumar Jr');
+    mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+      spelledOut(q).includes('~2') ? found(named, plain) : NONE,
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, { name: 'Dr. Rajesh Kumar Jr.' });
+
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ orcidId: plain.orcidId }, { orcidId: named.orcidId }],
+    });
+    expect(queriesSent()[1]).not.toMatch(/Doctor|Junior/);
+  });
+
   it('searches the first and last name words, never the suffix, of a longer name', async () => {
     expect(await chainFor('Henry Louis Gates Jr.')).toEqual([
       phraseOf('Henry Louis Gates Jr.'),
-      relaxedHolding('Henry Louis Gates', 'Henry Louis Gates Jr.'),
+      relaxedHolding('Henry Louis Gates', suffixed('Henry Louis Gates', 'Jr.', 'Jnr')),
       otherOf('Henry Louis Gates'),
-      relaxedHolding('Henry Gates', 'Henry Gates Jr.'),
+      relaxedHolding('Henry Gates', suffixed('Henry Gates', 'Jr.', 'Jnr')),
     ]);
   });
 
   it('reads an initial beside a suffix as a byline, whose initial the suffix cannot supply', async () => {
     expect(await chainFor('J. Smith Jr.')).toEqual([
       phraseOf('J. Smith Jr.'),
-      '((given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) OR (given-and-family-names:"Smith Jr."~2 AND given-names:J*)^=2000 OR (credit-name:"Smith Jr."~2 AND given-names:J* -given-and-family-names:"Smith Jr."~2)^=1800)',
+      '((given-and-family-names:("Smith" AND J*) OR credit-name:("Smith" AND J*)) OR ((given-and-family-names:"Smith Jr."~2 OR given-and-family-names:"Smith Jnr"~2) AND given-names:J*)^=2000 OR ((credit-name:"Smith Jr."~2 OR credit-name:"Smith Jnr"~2) AND given-names:J* -(given-and-family-names:"Smith Jr."~2 OR given-and-family-names:"Smith Jnr"~2))^=1800)',
       otherOf('J. Smith'),
     ]);
   });
 
   it.each([
     ['Dr. Susan Eister', phraseOf('Dr. Susan Eister')],
-    ['Susan Eister, PhD', phraseOf('PhD Susan Eister')],
+    ['Susan Eister, PhD', phraseOf('Susan Eister PhD')],
   ])('finds the person %j names by another name on the record', async (name, exact) => {
     const janssen = researcher('0000-0003-0000-9291', 'Sue', 'Janssen', {
       otherNames: ['Susan Eister'],
@@ -1496,7 +1672,7 @@ describe('orcidResolveResearcher — suffixes, credentials, and titles (#131)', 
       pmid: '123',
     });
 
-    const union = `(${phraseOf('William Jacobs Jr.')} OR ${relaxedHolding('William Jacobs', 'William Jacobs Jr.')} OR ${otherOf('William Jacobs')})`;
+    const union = `(${phraseOf('William Jacobs Jr.')} OR ${relaxedHolding('William Jacobs', suffixed('William Jacobs', 'Jr.', 'Jnr'))} OR ${otherOf('William Jacobs')})`;
     expect(queriesSent().map(spelledOut)).toEqual(
       expect.arrayContaining([`${union} AND ${DOI_CLAUSE}`, `${union} AND pmid-self:"123"`]),
     );

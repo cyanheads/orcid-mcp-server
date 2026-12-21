@@ -130,12 +130,20 @@ function isCredential(word: string): boolean {
   });
 }
 
-/** One comma-separated part of a name: its name words, and the titles and suffixes left out. */
-type NamePart = { rest: string; titles: string[]; suffixes: string[] };
+/** The trimmed comma-separated parts of a name. */
+const commaParts = (name: string) => name.split(',').map((part) => part.trim());
+
+/**
+ * One comma-separated part of a name: its name words, and the titles and suffixes left out.
+ * `lead` is its titles as records write them, without a period at the end: those typed together
+ * stay joined by their period (`Prof.Dr`, which ORCID indexes as one word), the others are spaced.
+ */
+type NamePart = { rest: string; titles: string[]; lead: string; suffixes: string[] };
 
 /** One comma-separated part of a name without its leading titles and trailing suffixes. */
 function dropAffixes(part: string): NamePart {
   const titles: string[] = [];
+  let lead = '';
   let start = 0;
   for (;;) {
     LEADING_TITLE.lastIndex = start;
@@ -144,6 +152,9 @@ function dropAffixes(part: string): NamePart {
     DOCTOR.lastIndex = LEADING_TITLE.lastIndex;
     const doctorate = titles.length > 0 && period && DOCTORATES.has(title.toLowerCase());
     if (!isTitle(title) && !(title === 'PD' && DOCTOR.test(part)) && !doctorate) break;
+    // The title before this one ended at a period with no space after it (`Prof.Dr`).
+    const joined = start > 0 && part.charAt(start - 1) === '.';
+    lead += `${lead && (joined ? '.' : ' ')}${title}`;
     titles.push(title);
     start = LEADING_TITLE.lastIndex;
   }
@@ -155,10 +166,15 @@ function dropAffixes(part: string): NamePart {
     kept--;
   }
   const suffixes = words.slice(kept);
-  if (!suffixes[0]) return { rest: part.slice(start).trim(), titles, suffixes: [] };
+  if (!suffixes[0]) return { rest: part.slice(start).trim(), titles, lead, suffixes: [] };
   let end = start + suffixes[0].index;
   while (end > start && SEPARATOR.test(part.charAt(end - 1))) end--;
-  return { rest: part.slice(start, end).trim(), titles, suffixes: suffixes.map(([word]) => word) };
+  return {
+    rest: part.slice(start, end).trim(),
+    titles,
+    lead,
+    suffixes: suffixes.map(([word]) => word),
+  };
 }
 
 /**
@@ -186,8 +202,18 @@ export function searchableNameWords(name: string): string[] {
 
 /** A name as typed, and the same name without its suffixes, credentials, and titles. */
 export type NameReading = {
-  /** Every word typed, a "Family, Given" name in given-family order. */
+  /**
+   * Every word typed, in given-family order. With a comma, a "Family, Given" name is reordered, and
+   * one holding a suffix, credential, or title is written as records hold it: the titles, the name
+   * words, then the suffixes and credentials (#136).
+   */
   typed: string;
+  /**
+   * The phrases the exact stage searches: `typed`, and with a title typed before the family name
+   * ("Dr. med. Schwarz, Silke") the reordered input as well, since most records hold a title in the
+   * given name but some hold it in the family name, where only the reordered phrase finds them.
+   */
+  phrases: readonly string[];
   /** The name words alone; the same as `typed` when nothing was left out. */
   name: string;
   /** The suffixes and credentials left out, as typed. */
@@ -213,7 +239,7 @@ function readParts(parts: readonly string[]): NamePart[] {
   const read = parts.map((part, i) => {
     const dropped = dropAffixes(part);
     // The words before the first comma hold the family name, so they are never all left out.
-    return i === 0 && !dropped.rest ? { rest: part, titles: [], suffixes: [] } : dropped;
+    return i === 0 && !dropped.rest ? { rest: part, titles: [], lead: '', suffixes: [] } : dropped;
   });
   const family = read[0]?.rest ?? '';
   if (read.every(({ suffixes }) => suffixes.every(isGeneration)) || !/\p{Ll}/u.test(family)) {
@@ -227,6 +253,24 @@ function readParts(parts: readonly string[]): NamePart[] {
 }
 
 /**
+ * True when the part after a name's one comma is a single credential in capitals ("Al Mamun, MD"),
+ * which can be the given name (`Md`) or its initials, so that name keeps its "Family, Given" reading
+ * (`MD Al Mamun`), the one that finds those records.
+ */
+function givenAsCapitals([, given, ...more]: readonly NamePart[]): boolean {
+  const [credential] = given?.suffixes ?? [];
+  return (
+    more.length === 0 &&
+    given?.rest === '' &&
+    given.titles.length === 0 &&
+    given.suffixes.length === 1 &&
+    credential !== undefined &&
+    !isGeneration(credential) &&
+    /^\p{Lu}+$/u.test(credential.replaceAll('.', ''))
+  );
+}
+
+/**
  * Read a name, recognizing suffixes and credentials at the end of it or of its family name, or
  * after a comma, and titles at the start (#131). They are left out only when at least two name words
  * remain, an initial included, so a name that merely ends in one ("Karim MD") keeps every word.
@@ -234,39 +278,187 @@ function readParts(parts: readonly string[]): NamePart[] {
  * @param input - A name as the caller typed it.
  */
 export function readName(input: string): NameReading {
-  const typed = reorderCommaName(input);
-  const unchanged = { typed, name: typed, suffixes: [], titles: [], exact: [typed] };
+  const reordered = reorderCommaName(input);
+  const unchanged = {
+    typed: reordered,
+    phrases: [reordered],
+    name: reordered,
+    suffixes: [],
+    titles: [],
+    exact: [reordered],
+  };
 
-  const typedParts = input.split(',').map((part) => part.trim());
+  const typedParts = commaParts(input);
   const parts = readParts(typedParts);
   if (parts.every(({ rest }, i) => rest === typedParts[i])) return unchanged;
   const name = reorderCommaName(parts.flatMap(({ rest }) => rest || []).join(', '));
   if (searchableNameWords(name).length < 2) return unchanged;
 
   const suffixes = parts.flatMap((part) => part.suffixes);
+  const titles = parts.flatMap((part) => part.titles);
   const generations = suffixes.filter(isGeneration);
+  // With a comma, the reordered input can put a suffix first or keep a "Family, Given, Jr." order.
+  // Name words still split by a comma have no given-family reading, so they stay as typed.
+  const typed =
+    parts.length === 1 || name.includes(',') || givenAsCapitals(parts)
+      ? reordered
+      : [...parts.flatMap(({ lead }) => lead || []), name, ...suffixes].join(' ');
   return {
     typed,
+    phrases: typed !== reordered && parts[0]?.titles.length ? [typed, reordered] : [typed],
     name,
     suffixes,
-    titles: parts.flatMap((part) => part.titles),
+    titles,
     exact: [typed, [name, ...suffixes].join(' '), [name, ...generations].join(' ')],
   };
 }
 
-/** A suffix, credential, or title as two spellings of it compare: `Ph. D.` is `phd`. */
-const affixKey = (word: string) => word.replace(/[.\s]/g, '').toLowerCase();
+/**
+ * The spellings records hold a suffix, credential, or title in, the first one naming the set (#134).
+ * ORCID's index holds `PhD`, `Ph.D.`, and `Ph. D.` as three different words, and `Prof` and
+ * `Professor` as two, so a record matches only the spelling it holds; a period at the end of a word
+ * needs no entry, since `Prof.` and `Prof` index alike. Each one is read by {@link readName} as that
+ * affix, so a record matching it is one the candidate sort counts. `Doctor`, `Junior`, and `Senior`
+ * are given and family names on ORCID and stay out.
+ */
+const SPELLINGS: readonly (readonly string[])[] = [
+  ['PhD', 'Ph.D.', 'Ph. D.'],
+  ['PharmD', 'Pharm.D.', 'Pharm. D.'],
+  ['MD', 'M.D.'],
+  ['MSc', 'M.Sc.'],
+  ['EdD', 'Ed.D.'],
+  ['MPhil', 'M.Phil.'],
+  ['DSc', 'D.Sc.'],
+  ['BSc', 'B.Sc.'],
+  ['DPhil', 'D.Phil.'],
+  ['DrPH', 'Dr.P.H.'],
+  ['PsyD', 'Psy.D.'],
+  ['MPH', 'M.P.H.'],
+  ['MBA', 'M.B.A.'],
+  ['MBBS', 'M.B.B.S.'],
+  ['DDS', 'D.D.S.'],
+  ['DVM', 'D.V.M.'],
+  ['FACP', 'F.A.C.P.'],
+  ['FACS', 'F.A.C.S.'],
+  ['Prof', 'Professor'],
+  ['Assoc', 'Associate'],
+  ['Asst', 'Assist', 'Assistant'],
+  ['Dr', 'Dra'],
+  ['PD', 'Priv-Doz', 'Privatdozent'],
+  ['Jr', 'Jnr'],
+  ['Sr', 'Snr'],
+  ['II', '2nd'],
+  ['III', '3rd'],
+  ['IV', '4th'],
+];
+
+/**
+ * Spellings searched only as typed. Alone, `PD` is a pair of initials to ORCID's index (`PD Sharma`);
+ * {@link readName} reads it as the title only before `Dr.`, so a record holding it counts in the sort,
+ * but searching it for a typed `Priv.-Doz.` would rank records by initials.
+ */
+const TYPED_ONLY = new Set(['pd']);
+
+/** A suffix, credential, or title without its periods and spaces, in lowercase: `Ph. D.` is `phd`. */
+const foldAffix = (word: string) => word.replace(/[.\s]/g, '').toLowerCase();
+
+/** The set in {@link SPELLINGS} each spelling, folded, belongs to. */
+const SPELLING_SETS = new Map(
+  SPELLINGS.flatMap((set) => set.map((spelling) => [foldAffix(spelling), set] as const)),
+);
+
+/**
+ * A suffix, credential, or title as any two spellings of it compare: `Ph. D.` and `PhD` are `phd`,
+ * `Professor` is `prof`.
+ */
+function affixKey(word: string): string {
+  const folded = foldAffix(word);
+  const [first] = SPELLING_SETS.get(folded) ?? [];
+  return first ? foldAffix(first) : folded;
+}
+
+/** `word` without the periods at its end. */
+function withoutEndPeriods(word: string): string {
+  let end = word.length;
+  while (end > 0 && word.charAt(end - 1) === '.') end--;
+  return word.slice(0, end);
+}
+
+/**
+ * A spelling as ORCID's index holds it, so two that match the same records compare equal: in
+ * lowercase, split at spaces and hyphens, each word without the periods at its end (`Ph. D.` and
+ * `Ph D` are `ph d`, `Priv.-Doz.` and `Priv-Doz` are `priv doz`).
+ */
+const indexedAs = (spelling: string) =>
+  spelling
+    .toLowerCase()
+    .split(/[\s-]+/)
+    .map(withoutEndPeriods)
+    .filter(Boolean)
+    .join(' ');
+
+/**
+ * The titles typed beside the one at `at`, two or three in a row, written together with a period,
+ * as records hold `Dr.med.`, `Prof.Dr.`, and `Dr.rer.nat.`, which ORCID indexes as one word.
+ */
+function titlesTogether(titles: readonly string[], at: number): string[] {
+  const together: string[] = [];
+  for (let from = Math.max(0, at - 2); from <= at; from++) {
+    for (let to = Math.max(from + 1, at); to <= Math.min(from + 2, titles.length - 1); to++) {
+      together.push(titles.slice(from, to + 1).join('.'));
+    }
+  }
+  return together;
+}
+
+/**
+ * Each affix of `typed` once, by its {@link affixKey}, with every spelling of it: as typed, then
+ * the others of its set but those searched only as typed ({@link TYPED_ONLY}), then the ones it was
+ * given, each that ORCID indexes differently.
+ */
+function spellingGroups(typed: readonly (readonly [string, ...string[]])[]): string[][] {
+  const groups = new Map<string, Map<string, string>>();
+  for (const [affix, ...given] of typed) {
+    const key = affixKey(affix);
+    const group = groups.get(key) ?? new Map<string, string>();
+    groups.set(key, group);
+    const others = (SPELLING_SETS.get(foldAffix(affix)) ?? []).filter(
+      (spelling) => !TYPED_ONLY.has(foldAffix(spelling)),
+    );
+    for (const spelling of [affix, ...others, ...given]) {
+      const indexed = indexedAs(spelling);
+      if (!group.has(indexed)) group.set(indexed, spelling);
+    }
+  }
+  return [...groups.values()].map((group) => [...group.values()]);
+}
+
+/**
+ * The suffixes and credentials, and the titles, typed in a name, each once, with every spelling a
+ * record may hold it in (#134), the typed one first: the others of its set in {@link SPELLINGS}, and
+ * for a title typed beside another, the two or three written together (`Dr.med`, `Prof.Dr`).
+ */
+export function affixSpellings({ suffixes, titles }: NameReading): {
+  suffixes: string[][];
+  titles: string[][];
+} {
+  return {
+    suffixes: spellingGroups(suffixes.map((suffix) => [suffix])),
+    titles: spellingGroups(titles.map((title, at) => [title, ...titlesTogether(titles, at)])),
+  };
+}
 
 /**
  * A record's name fields read as a typed name is, so a word counts as a suffix, credential, or title
  * only where and as one is written: the `Md` of "Md Karim Rahman" is Mohammed, not a typed `MD`.
  */
 const readRecordName = (fields: readonly string[]) =>
-  fields.flatMap((field) => readParts(field.split(',').map((part) => part.trim())));
+  fields.flatMap((field) => readParts(commaParts(field)));
 
 /**
- * How many of the suffixes, credentials, and titles the caller typed a record's name holds. The name
- * is read field by field and whole, since a title can be all a record's given name holds ("Prof.").
+ * How many of the suffixes, credentials, and titles the caller typed a record's name holds, each in
+ * any of its spellings (`Prof.` for `Professor`, #134). The name is read field by field and whole,
+ * since a title can be all a record's given name holds ("Prof.").
  * With a generational suffix typed only that one counts, since it tells two people apart and a
  * shared credential does not.
  *
@@ -289,7 +481,8 @@ export function typedAffixesHeld(reading: NameReading, fields: readonly string[]
  * titles the caller typed, read field by field and whole as in {@link typedAffixesHeld}, so a record
  * that holds only some of them compares equal to the name words. Its generational suffix, and any
  * credential or title the caller did not type, stay, except what a doctorate is in, which says no
- * more about the person than its `Dr.` does.
+ * more about the person than its `Dr.` does. Each counts in any of its spellings (#134), so a
+ * generational suffix spelled another way than typed (`3rd` for `III`) reads as typed.
  *
  * @param fields - The record's given and family names, or one other name of its alone.
  */
@@ -297,14 +490,22 @@ export function comparableNames(reading: NameReading, fields: readonly string[])
   const whole = fields.join(' ');
   const credentials = reading.suffixes.filter((suffix) => !isGeneration(suffix));
   const typed = new Set([...credentials, ...reading.titles].map(affixKey));
-  if (typed.size === 0) return [whole];
+  const generations = new Map(
+    reading.suffixes.filter(isGeneration).map((suffix) => [affixKey(suffix), suffix]),
+  );
+  if (typed.size === 0 && generations.size === 0) return [whole];
   const untyped = (words: string[]) => words.filter((word) => !typed.has(affixKey(word)));
+  // A generational suffix the record spells another way than typed (`Jnr` for `Jr.`) reads as typed.
+  const asTyped = (suffix: string) => {
+    const generation = generations.get(affixKey(suffix));
+    return generation && foldAffix(generation) !== foldAffix(suffix) ? generation : suffix;
+  };
   const stripped = (parts: readonly string[]) =>
     readRecordName(parts)
       .flatMap(({ rest, titles, suffixes }) => [
         ...untyped(titles).filter((title) => !DOCTORATES.has(affixKey(title))),
         rest,
-        ...untyped(suffixes),
+        ...untyped(suffixes).map(asTyped),
       ])
       .filter(Boolean)
       .join(' ');

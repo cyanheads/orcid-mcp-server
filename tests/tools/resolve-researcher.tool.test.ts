@@ -8,6 +8,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
 import { normalizeExpandedSearch } from '@/services/orcid/normalizers.js';
+import { credentialsRefused } from '@/services/orcid/orcid-token.js';
 import { everySpelling, everyWeight, reachesWords, spelledOut } from '../helpers/search-query.js';
 
 const mockExpandedSearch = vi.fn();
@@ -259,6 +260,19 @@ describe('orcidResolveResearcher', () => {
     expect(err).toBeInstanceOf(McpError);
     expect(err.data?.reason).toBe('query_failed');
     expect(err.cause).toBe(upstream);
+  });
+
+  it('passes refused client credentials through for the operator, not as query_failed', async () => {
+    const refused = credentialsRefused(401, 'the configured client credentials');
+    mockExpandedSearch.mockRejectedValueOnce(refused);
+
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    const input = orcidResolveResearcher.input.parse({ name: 'Jennifer Doudna' });
+    const err = await Promise.resolve(orcidResolveResearcher.handler(input, ctx)).catch(
+      (e: unknown) => e,
+    );
+
+    expect(err).toBe(refused);
   });
 
   it('formats candidates with disambiguation signals', () => {
@@ -541,7 +555,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     expect(noticeLines(result)).toEqual([`> ${notice}`]);
   });
 
-  it('decides each stage on its own: a later stage that fits keeps every spelling, without the notice', async () => {
+  it('decides each stage on its own: a later stage that fits keeps every spelling, and the notice names what the earlier ones left out (#135)', async () => {
     const affiliation = affiliationOf(fits + 1);
     mockExpandedSearch
       .mockResolvedValueOnce({ numFound: 0, results: [] })
@@ -559,10 +573,29 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
       `${DOUDNA_RELAXED} AND affiliation-org-name:"${affiliation}"`,
       DOUDNA_PHRASE,
     ]);
-    expect(result.structuredContent).toMatchObject({
-      queryUsed: DOUDNA_PHRASE,
+    const notice = `In earlier searches that found nothing, credit names and the affiliation ${TYPED}`;
+    expect(result.structuredContent).toMatchObject({ queryUsed: DOUDNA_PHRASE, notice });
+    expect(noticeLines(result)).toEqual([`> ${notice}`]);
+  });
+
+  it('names a value the answering search also narrowed once, in its own part (#135)', async () => {
+    const affiliation = affiliationOf(fits + 1);
+    const relaxedThere = `${DOUDNA_RELAXED} AND affiliation-org-name:"${affiliation}"`;
+    mockExpandedSearch
+      .mockResolvedValueOnce({ numFound: 0, results: [] })
+      .mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Jennifer Doudna',
+      affiliation,
     });
-    expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+
+    expect(mockExpandedSearch.mock.calls.map(([params]) => params.q)).toEqual([
+      `${DOUDNA_PHRASE} AND affiliation-org-name:"${affiliation}"`,
+      relaxedThere,
+    ]);
+    const notice = `Credit names and the affiliation ${TYPED}`;
+    expect(result.structuredContent).toMatchObject({ queryUsed: relaxedThere, notice });
   });
 
   it('narrows a dual-anchor name union that would not fit to the name as typed, and says so', async () => {
@@ -694,10 +727,36 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
 
       expect(result.isError).toBeFalsy();
       expect(mockExpandedSearch.mock.calls.at(-1)![0].q).toBe(TYPED_DOI);
+      // The name stages narrowed the DOI too; it is named once, in the DOI-only stage's part (#135).
       expect(result.structuredContent).toMatchObject({
         queryUsed: TYPED_DOI,
-        notice: `The DOI matched ${DOI_PUNCTUATION} No record matched "Jennifer Doudna" with DOI ${LONG_DOI}; these candidates were found by the DOI alone.`,
+        notice: `The DOI matched ${DOI_PUNCTUATION} In earlier searches that found nothing, credit names and other names ${TYPED} No record matched "Jennifer Doudna" with DOI ${LONG_DOI}; these candidates were found by the DOI alone.`,
       });
+    });
+
+    it('names the DOI that only earlier searches narrowed when the PMID name search answers (#135)', async () => {
+      serveUpToLimit((q) =>
+        q.includes('pmid-self:') && !q.includes('doi-self:')
+          ? { numFound: 1, results: [doudnaResult] }
+          : { numFound: 0, results: [] },
+      );
+
+      const result = await runToolContract(orcidResolveResearcher, {
+        name: 'Jennifer Doudna',
+        doi: LONG_DOI,
+        pmid: '22745249',
+      });
+
+      // The three name stages and the DOI name search, all with the typed DOI, then the PMID one.
+      const queries = mockExpandedSearch.mock.calls.map(([params]) => params.q as string);
+      expect(queries.map((q) => q.includes(TYPED_DOI))).toEqual([true, true, true, true, false]);
+      expect(everySpelling(queries.at(-1)!)).toBeDefined();
+      const notice = `In earlier searches that found nothing, credit names and other names matched only as typed, without accent or apostrophe variants, and the DOI ${DOI_PUNCTUATION} No record matched "Jennifer Doudna" with both DOI ${LONG_DOI} and PMID 22745249; these candidates matched the name with the PMID anchor.`;
+      expect(result.structuredContent).toMatchObject({
+        queryUsed: spelledOut(queries.at(-1)!),
+        notice,
+      });
+      expect(noticeLines(result)).toEqual([`> ${notice}`]);
     });
 
     it('keeps every spelling of a punctuation-heavy DOI whose request fits', async () => {
@@ -865,6 +924,143 @@ describe('orcidResolveResearcher — spellings a record holds that the value doe
 
     expect(result.structuredContent).toMatchObject({
       candidates: [{ nameMatchType: 'exact', institutionOverlap: true }],
+    });
+  });
+});
+
+describe('orcidResolveResearcher — spellings an earlier search left out (#135)', () => {
+  const empty = { numFound: 0, results: [] };
+  const sent = () => mockExpandedSearch.mock.calls.map(([params]) => params.q as string);
+  /** Which spellings each search sent: every one, the typed and apostrophe ones, or as typed. */
+  const forms = () =>
+    sent()
+      .map((q) => (everySpelling(q) ? 'every' : q.includes('’') ? 'spelled' : 'typed'))
+      .join(', ');
+  /** Whether each search also sent every spelling; a value with no apostrophe has no other form. */
+  const everySent = () => sent().map((q) => everySpelling(q) !== undefined);
+  const noticeOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    (result.structuredContent as { notice?: string }).notice;
+  const noticeLines = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content
+      .flatMap((b) => (b.type === 'text' ? b.text.split('\n') : []))
+      .filter((line) => line.startsWith('> '));
+  const ACCENTS =
+    'matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.';
+  const TYPED =
+    'matched only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.';
+  const DISTANCIA =
+    'Universidad Nacional de Educacion a Distancia Facultad de Ciencias Economicas y Empresariales Departamento de Administracion';
+  const BIOMEDICAS =
+    'Universidad Nacional Autonoma de Mexico Instituto de Investigaciones Biomedicas';
+  const maria = (i: number) => ({
+    ...doudnaResult,
+    orcidId: `0000-0003-3980-850${i}`,
+    givenNames: 'Maria',
+    familyNames: 'Garcia',
+    institutionNames: [],
+  });
+
+  it('names the values both affiliation searches left the accents out of when the exact name answers', async () => {
+    expect(DISTANCIA).toHaveLength(124);
+    mockExpandedSearch
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce({ numFound: 1, results: [maria(1)] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Maria Garcia',
+      affiliation: DISTANCIA,
+    });
+
+    expect(everySent()).toEqual([false, false, true]);
+    const notice = `In earlier searches that found nothing, credit names and the affiliation ${ACCENTS}`;
+    expect(result.structuredContent).toMatchObject({ queryUsed: spelledOut(sent()[2]!), notice });
+    expect(noticeLines(result)).toEqual([`> ${notice}`]);
+  });
+
+  it('names them for the one search that left them out: the relaxed name at a 79-character affiliation', async () => {
+    expect(BIOMEDICAS).toHaveLength(79);
+    mockExpandedSearch
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce({ numFound: 1, results: [maria(1)] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Maria Garcia',
+      affiliation: BIOMEDICAS,
+    });
+
+    expect(everySent()).toEqual([true, false, true]);
+    expect(noticeOf(result)).toBe(
+      `In an earlier search that found nothing, credit names and the affiliation ${ACCENTS}`,
+    );
+  });
+
+  it('follows the same rule with no candidates', async () => {
+    mockExpandedSearch.mockResolvedValue(empty);
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Maria Qzxgarcia',
+      affiliation: DISTANCIA,
+    });
+
+    expect(everySent()).toEqual([false, false, true, true, true]);
+    const notice = `In earlier searches that found nothing, credit names and the affiliation ${ACCENTS} No ORCID records found matching "Maria Qzxgarcia". Try a different spelling or use orcid_search_researchers with a broader query.`;
+    expect(result.structuredContent).toMatchObject({
+      candidates: [],
+      queryUsed: 'other-names:"Maria Qzxgarcia"',
+      notice,
+    });
+    expect(noticeLines(result)).toEqual([`> ${notice}`]);
+  });
+
+  it("keeps 0.4.6's notice when every search fits", async () => {
+    mockExpandedSearch.mockResolvedValueOnce({
+      numFound: 8,
+      results: [1, 2, 3, 4, 5].map(maria),
+    });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Maria Garcia',
+      affiliation: 'Universidad Nacional Autonoma de Mexico',
+    });
+
+    expect(everySent()).toEqual([true]);
+    expect(noticeOf(result)).toBe(
+      'The ranking covers 5 of 8 matching records. Call again with rows: 8 to rank all of them.',
+    );
+  });
+
+  describe('a value earlier searches sent in different forms', () => {
+    /** Every search finds nothing until the first and last words, sent without the affiliation. */
+    async function run(middleWords: number, affiliationLength: number) {
+      mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) =>
+        q.includes('"Ana Lopez"~2') && !q.includes('affiliation-org-name')
+          ? { numFound: 1, results: [doudnaResult] }
+          : empty,
+      );
+      return runToolContract(orcidResolveResearcher, {
+        name: `Ana O'Shea${' Quinby'.repeat(middleWords)} Lopez`,
+        affiliation: `King's ${'e'.repeat(affiliationLength)}`,
+      });
+    }
+
+    it('names it in the narrowest one, counting only the searches that sent it so', async () => {
+      const result = await run(20, 3350);
+
+      expect(forms()).toBe('spelled, typed, spelled, spelled, spelled, every');
+      expect(noticeOf(result)).toBe(
+        `In an earlier search that found nothing, credit names and the affiliation ${TYPED} In an earlier search that found nothing, other names ${ACCENTS}`,
+      );
+    });
+
+    it('gives each form its own part, each value once', async () => {
+      const result = await run(16, 3450);
+
+      expect(forms()).toBe('typed, typed, spelled, spelled, spelled, every');
+      const notice = `In earlier searches that found nothing, credit names and the affiliation ${TYPED} In an earlier search that found nothing, other names ${ACCENTS}`;
+      expect(noticeOf(result)).toBe(notice);
+      expect(noticeLines(result)).toEqual([`> ${notice}`]);
     });
   });
 });

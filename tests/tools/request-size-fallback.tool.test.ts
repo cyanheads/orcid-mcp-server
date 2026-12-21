@@ -211,6 +211,80 @@ describe('resolver request-size fallback', () => {
   });
 });
 
+describe('the spellings of a typed suffix, given up first (#134)', () => {
+  it('leaves out the spellings not typed before the ranking and before any accent spelling', async () => {
+    /** The relaxed search a name sends, or `undefined` when it was skipped. */
+    const relaxedFor = async (name: string) => {
+      expandedSearch.mockClear();
+      const result = await runToolContract(orcidResolveResearcher, { name, rows: 20 });
+      const { notice = '' } = result.structuredContent as { notice?: string };
+      return /relaxed name[^.]*skipped/.test(notice) ? undefined : sent()[1];
+    };
+    const accentsOf = (q: string) =>
+      everySpelling(q) ? 'every' : q.includes('’') ? 'spelled' : 'typed';
+    /** The form a name of `words` extra words is sent in, checked against the typed-only suffix. */
+    const formAt = new Map<number, string>();
+    const formOf = async (words: number) => {
+      const name = `Ana O'Shea${' Quinby'.repeat(words)}`;
+      const spelled = await relaxedFor(`${name} Ph.D.`);
+      // `Esq.` has no other spelling, so it is ranked only as typed, as every suffix was before.
+      const typedOnly = await relaxedFor(`${name} Esq.`);
+      expect(spelled === undefined, `${words} words`).toBe(typedOnly === undefined);
+      let form = 'skipped';
+      if (spelled !== undefined && typedOnly !== undefined) {
+        expect(fits(spelled), `${words} words`).toBe(true);
+        expect(accentsOf(spelled), `${words} words`).toBe(accentsOf(typedOnly));
+        const affixes = spelled.includes('Ph. D.')
+          ? 'every spelling'
+          : spelled.includes('Ph.D.')
+            ? 'as typed'
+            : 'unranked';
+        expect(affixes !== 'unranked', `${words} words`).toBe(typedOnly.includes('Esq.'));
+        if (affixes !== 'every spelling') {
+          expect(spelled.replaceAll('Ph.D.', 'Esq.'), `${words} words`).toBe(typedOnly);
+        }
+        form = `${accentsOf(spelled)}, ${affixes}`;
+      }
+      formAt.set(words, form);
+      return form;
+    };
+    /**
+     * Every eighth length, then a bisection of each step where the form changes, so both sides
+     * of every boundary are checked without sending one call per length (802 calls timed out
+     * under a loaded full suite).
+     */
+    const STRIDE = 8;
+    // Forms only move forward as the name grows, so equal ends mean no form between them.
+    const refine = async (lo: number, hi: number): Promise<void> => {
+      if (hi - lo <= 1 || formAt.get(lo) === formAt.get(hi)) return;
+      const mid = (lo + hi) >> 1;
+      await formOf(mid);
+      await refine(lo, mid);
+      await refine(mid, hi);
+    };
+    await formOf(0);
+    for (let words = STRIDE; words <= 400; words += STRIDE) {
+      await formOf(words);
+      await refine(words - STRIDE, words);
+    }
+    const seen: string[] = [];
+    for (const words of [...formAt.keys()].sort((a, b) => a - b)) {
+      const form = formAt.get(words) as string;
+      if (seen.at(-1) !== form) seen.push(form);
+    }
+    expect(seen).toEqual([
+      'every, every spelling',
+      'every, as typed',
+      'every, unranked',
+      'spelled, every spelling',
+      'spelled, as typed',
+      'spelled, unranked',
+      'typed, unranked',
+      'skipped',
+    ]);
+  });
+});
+
 describe('a search longer than ORCID accepts (#128)', () => {
   const VALUE = `Zq${'x'.repeat(9_000)}`;
   const MESSAGE =
