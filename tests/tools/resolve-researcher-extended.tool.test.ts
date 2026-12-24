@@ -122,7 +122,7 @@ describe('orcidResolveResearcher — name match types', () => {
   it('detects other-name match on an equal other name that word overlap misses', async () => {
     // The input's initial counts only when a name's first word starts with it, and this other
     // name starts with "Doudna", so word overlap finds one word: only equality reaches other-name.
-    mockExpandedSearch.mockResolvedValueOnce({
+    mockExpandedSearch.mockResolvedValue({
       numFound: 1,
       results: [
         { ...baseCandidate, givenNames: 'Someone', familyNames: 'Else', otherNames: ['Doudna J.'] },
@@ -143,7 +143,7 @@ describe('orcidResolveResearcher — name match types', () => {
   ])(
     'drops ASCII punctuation on both sides: "%s" is an exact match',
     async (name, given, family) => {
-      mockExpandedSearch.mockResolvedValueOnce({
+      mockExpandedSearch.mockResolvedValue({
         numFound: 1,
         results: [{ ...baseCandidate, givenNames: given, familyNames: family }],
       });
@@ -954,7 +954,7 @@ describe('orcidResolveResearcher — accent-insensitive name matching (#35)', ()
   it.each([
     ['山中 伸弥', { givenNames: 'Robert', familyNames: 'Smith' }, 'none'],
     ['山中 伸弥', { givenNames: 'Robert', familyNames: 'Smith', creditName: '山中 伸弥' }, 'exact'],
-    ['김 철수', { givenNames: '철수', familyNames: '김' }, 'partial'],
+    ['김 철수', { givenNames: '철수', familyNames: '김' }, 'exact'],
     ['Ива\u0301нов Пётр', { givenNames: 'Иванов', familyNames: 'Петр' }, 'exact'],
   ])(
     'matches non-Latin "%s" on its own letters rather than folding it to nothing',
@@ -1091,6 +1091,44 @@ describe('orcidResolveResearcher — folding cost stays linear in name length (#
     expect(times.get(80_000)! / t5).toBeLessThan(64);
     expect(times.get(320_000)! / t5).toBeLessThan(256);
   }, 30_000);
+
+  it.each([
+    ['unspaced CJK', (size: number) => '王'.repeat(size)],
+    [
+      'two-part spaced CJK',
+      (size: number) => `${'王'.repeat(Math.floor(size / 2))} ${'明'.repeat(Math.ceil(size / 2))}`,
+    ],
+    ['CJK with line breaks', (size: number) => '王晓\r\n'.repeat(Math.floor(size / 4))],
+  ])(
+    'handles 5k to 320k character %s names in linear CPU time (#143)',
+    async (_label, build) => {
+      const times = new Map<number, number>();
+      for (const size of [5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 320_000]) {
+        const long = build(size);
+        let best = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < 3; i++) {
+          mockExpandedSearch.mockResolvedValueOnce({
+            numFound: 1,
+            results: [
+              { ...baseCandidate, givenNames: long, familyNames: '王', otherNames: [long] },
+            ],
+          });
+          const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+          const input = orcidResolveResearcher.input.parse({ name: long });
+          const start = process.threadCpuUsage();
+          await orcidResolveResearcher.handler(input, ctx);
+          const used = process.threadCpuUsage(start);
+          best = Math.min(best, used.user + used.system);
+        }
+        expect(best).toBeLessThan(1_000_000);
+        times.set(size, best);
+      }
+      const t5 = Math.max(times.get(5_000)!, 2_000);
+      expect(times.get(80_000)! / t5).toBeLessThan(64);
+      expect(times.get(320_000)! / t5).toBeLessThan(256);
+    },
+    30_000,
+  );
 });
 
 describe('orcidResolveResearcher — generic institution words in other languages (#46)', () => {
@@ -1465,7 +1503,11 @@ describe('orcidResolveResearcher — a value ORCID cannot search (#110)', () => 
 
     expect(result.isError).toBeFalsy();
     const [{ q }] = mockExpandedSearch.mock.calls[0]!;
-    expect(q).toContain(`given-and-family-names:"${name}"`);
+    expect(q).toContain(
+      name === "O'Brien"
+        ? String.raw`given-and-family-names:("O'Brien" OR "O\&apos;Brien")`
+        : `given-and-family-names:"${name}"`,
+    );
     expect(q.includes('affiliation-org-name:"★"')).toBe(affiliation === '★');
     expect(q.includes('affiliation-org-name:')).toBe(affiliation === '★');
   });

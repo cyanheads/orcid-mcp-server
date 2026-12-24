@@ -37,8 +37,10 @@ import {
   DOI_INPUT_PATTERN,
   doiInputClause,
   escapeSolrValue,
+  fullNameSpellings,
   isInitial,
   isSearchableValue,
+  joinHyphenatedName,
   PMID_INPUT_PATTERN,
   phraseSpellings,
   type Spelling,
@@ -183,6 +185,94 @@ const ORG_STOPWORDS = new Set([
   'voor',
   'studi',
 ]);
+
+/**
+ * Pure-CJK name characters: Han, Hangul, Hiragana, Katakana, the iteration mark `々` (U+3005),
+ * and the katakana-hiragana prolonged sound mark `ー` (U+30FC), plus whitespace.
+ */
+const PURE_CJK_NAME =
+  /^[\p{Script=Han}\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}\u3005\u30FC\s]+$/u;
+
+/**
+ * Upper bound on unspaced CJK code points for generating `(family-name AND given-names)` splits:
+ * 32 CJK code points produce 31 splits whose URL-encoded CJK bytes alone exceed
+ * `31 × 32 × 9 = 8,928 > MAX_SEARCH_URL_LENGTH`, so longer inputs can never fit with splits and
+ * skipping split construction keeps runtime linear while preserving the exact `unranked` output.
+ */
+const MAX_UNSPACED_CJK_SPLIT_CHARS = 32;
+
+/** True when `value` has at least two Unicode code points (O(1) without array allocation). */
+function hasAtLeastTwoCodePoints(value: string): boolean {
+  let count = 0;
+  for (const _ of value) {
+    if (++count >= 2) return true;
+  }
+  return false;
+}
+
+/**
+ * Family-name-first `(family-name AND given-names)` split clauses for pure-CJK names (#143):
+ * every code-point split for an unspaced name of 2+ characters (iterated by code point so
+ * surrogate pairs such as `𠮷` never tear), or the single `(family, given)` pair for a two-part
+ * spaced name. Returns `[]` for mixed/other scripts, 1-char names, 3+ parts, or unspaced names
+ * too long for splits to ever fit in an ORCID search URL.
+ */
+function cjkSplitClauses(value: string): string[] {
+  const nfc = toNfc(value).trim();
+  if (!nfc || !PURE_CJK_NAME.test(nfc)) return [];
+  const parts = nfc.split(/\s+/);
+  if (parts.length === 1) {
+    const [part] = parts;
+    if (!part || part.length > MAX_UNSPACED_CJK_SPLIT_CHARS * 2) return [];
+    const chars = [...part];
+    if (chars.length < 2 || chars.length > MAX_UNSPACED_CJK_SPLIT_CHARS) return [];
+    const splits: string[] = [];
+    for (let i = 1; i < chars.length; i++) {
+      const family = escapeSolrValue(chars.slice(0, i).join(''));
+      const given = escapeSolrValue(chars.slice(i).join(''));
+      splits.push(`(family-name:"${family}" AND given-names:"${given}")`);
+    }
+    return splits;
+  }
+  if (parts.length === 2) {
+    const [family, given] = parts;
+    if (!family || !given) return [];
+    return [
+      `(family-name:"${escapeSolrValue(family)}" AND given-names:"${escapeSolrValue(given)}")`,
+    ];
+  }
+  return [];
+}
+
+/**
+ * OR `splits` into `base`'s exact-phrase clause, attaching `base` as `unranked` so `compose`
+ * drops the splits cleanly when they would push the request past ORCID's URL length limit (#143).
+ */
+function withCjkSplits(base: Clause, splits: readonly string[]): Clause {
+  if (splits.length === 0) return base;
+  const suffix = ` OR ${splits.join(' OR ')})`;
+  const addSplits = (compiled: string) =>
+    compiled.endsWith(')') ? `${compiled.slice(0, -1)}${suffix}` : `(${compiled}${suffix}`;
+  const baseEvery = base.every;
+  return {
+    ...clause(
+      base.matches,
+      (spelling) => addSplits(base.compile(spelling)),
+      baseEvery && (() => addSplits(baseEvery())),
+    ),
+    unranked: base.unranked ?? base,
+  };
+}
+
+/** Merge `leading` ahead of `rest`, deduplicated by `orcidId` keeping first occurrence. */
+function mergeCandidates(
+  leading: readonly ExpandedSearchResult[],
+  rest: readonly ExpandedSearchResult[],
+): ExpandedSearchResult[] {
+  if (leading.length === 0) return [...rest];
+  const seen = new Set(leading.map((r) => r.orcidId));
+  return [...leading, ...rest.filter((r) => !seen.has(r.orcidId))];
+}
 
 /** Rejection text for an empty or whitespace-only `name`; also the synthesized recovery hint. */
 const BLANK_NAME_MESSAGE =
@@ -390,35 +480,46 @@ function rankingNotice(ranked: number, total: number, rows: number, listedBy: st
 
 /**
  * Match `value` in either name field and add up both scores, so a record matching in both ranks
- * first. ORCID folds accents and apostrophes in the given and family names but holds a credit name
- * only as the record spells it, so the credit name is matched in every spelling (#117), or only as
- * typed. With `initial`, each field also needs a word starting with it.
+ * first. ORCID folds accents and apostrophes in the given and family names but not `&apos;` (#145)
+ * or hyphen-joined names (#144), and holds a credit name only as the record spells it, so both
+ * fields expand personal-name spellings (with typed ahead of joined) or send only as typed. With
+ * `initial`, each field also needs a word starting with it.
  */
 function nameFieldGroup(value: string, initial?: string): Clause {
   const prefix = initial && `${initial.normalize('NFC')}*`;
   const withInitial = (phrase: string) => (prefix ? `(${phrase} AND ${prefix})` : phrase);
-  const fullName = `given-and-family-names:${withInitial(`"${escapeSolrValue(value)}"`)}`;
+  const fullName = (spelling: Spelling, weights?: { typed?: string; joined?: string }) =>
+    `given-and-family-names:${withInitial(fullNameSpellings(value, '', spelling, weights))}`;
   return clause(
     'credit names',
     (spelling) =>
-      `(${fullName} OR credit-name:${withInitial(phraseSpellings(value, '', spelling))})`,
+      `(${fullName(spelling, { typed: '^4' })} OR credit-name:${withInitial(
+        phraseSpellings(value, '', spelling, {
+          personalName: true,
+          joinedWeights: { typed: '^4' },
+        }),
+      )})`,
     takesAccents(value)
       ? () => {
-          const credit = everySpellingClause('credit-name', value);
-          return everyName(fullName, '', prefix ? `(${credit} AND credit-name:${prefix})` : credit);
+          const credit = everySpellingClause('credit-name', value, { personalName: true });
+          return everyName(
+            fullName('all', { typed: '^4' }),
+            fullName('all'),
+            prefix ? `(${credit} AND credit-name:${prefix})` : credit,
+          );
         }
       : undefined,
   );
 }
 
 /**
- * The every-spelling form of a name clause (#130): the full name at `weight`, or `credit`, a credit
- * name in any accented spelling, on a record the full name does not match, at a constant score
- * below every full-name score. The exclusion comes first because its slop would not count after
- * the credit-name clause (`accentClause` in accent-spellings.ts).
+ * The every-spelling form of a name clause (#130): `fullNameScored`, or `credit`, a credit name in
+ * any accented spelling, on a record `fullNameMatch` does not match, at a constant score below
+ * every full-name score. The exclusion comes first because its slop would not count after the
+ * credit-name clause (`accentClause` in accent-spellings.ts).
  */
-function everyName(fullName: string, weight: string, credit: string): string {
-  return `(${fullName}${weight} OR (-${fullName} ${credit}^=0.1))`;
+function everyName(fullNameScored: string, fullNameMatch: string, credit: string): string {
+  return `(${fullNameScored} OR (-${fullNameMatch} ${credit}^=0.1))`;
 }
 
 /** `clauses` ORed in one group, or the one clause alone. */
@@ -427,31 +528,58 @@ const anyOf = (clauses: readonly string[]) =>
 
 /**
  * The clause for a phrase of two or more words, `slop` included: the given and family names, or
- * a credit name in every spelling (#117) or only as typed, on a record those do not match. Lucene
- * adds up the scores of every OR branch a record matches and few records publish a credit name,
- * so overlapping branches rank a longer name that has one ("José García Moros") above the exact
- * name without one. The exclusion stops the double score, and the weight keeps a given and family
- * match ahead of a credit-name-only one (#109). Several `values` are alternative phrases of one
- * name, matched as one: a record matching any of them in its full name is excluded from them all
- * in the credit name.
+ * a credit name in every spelling (#117, #144, #145) or only as typed, on a record those do not
+ * match. Lucene adds up the scores of every OR branch a record matches and few records publish a
+ * credit name, so overlapping branches rank a longer name that has one ("José García Moros") above
+ * the exact name without one. The exclusion stops the double score, and the weights keep given and
+ * family matches ahead of credit-name-only ones (#109) and typed hyphenation ahead of joined-only
+ * matches (#144: typed full `^16`, joined full `^4`, typed credit `^1`, joined credit `^0.25`).
+ * Several `values` are alternative phrases of one name, matched as one: a record matching any of
+ * them in its full name is excluded from them all in the credit name.
  */
 function namePhraseClause(values: readonly string[], slop = 0): Clause {
   const suffix = slop > 0 ? `~${slop}` : '';
+  const hasJoined = values.some((value) => joinHyphenatedName(toNfc(value)) !== undefined);
   // Several phrases of one name are alternatives (`NameReading.phrases`), each in each field.
-  const fullName = anyOf(
-    values.map((value) => `given-and-family-names:"${escapeSolrValue(value)}"${suffix}`),
-  );
+  const fullNameMatch = (spelling: Spelling) =>
+    anyOf(
+      values.map((value) => `given-and-family-names:${fullNameSpellings(value, suffix, spelling)}`),
+    );
+  const fullNameScored = (spelling: Spelling) => {
+    if (spelling === 'typed' || !hasJoined) return `${fullNameMatch(spelling)}^4`;
+    return anyOf(
+      values.map((value) => {
+        const joined = joinHyphenatedName(toNfc(value)) !== undefined;
+        return joined
+          ? `given-and-family-names:${fullNameSpellings(value, suffix, 'all', { typed: '^16', joined: '^4' })}`
+          : `given-and-family-names:${fullNameSpellings(value, suffix, 'all')}^16`;
+      }),
+    );
+  };
   const creditName = (spelling: Spelling) =>
-    anyOf(values.map((value) => `credit-name:${phraseSpellings(value, suffix, spelling)}`));
+    anyOf(
+      values.map(
+        (value) =>
+          `credit-name:${phraseSpellings(value, suffix, spelling, {
+            personalName: true,
+            ...(hasJoined && { joinedWeights: { joined: '^0.25' } }),
+          })}`,
+      ),
+    );
   return clause(
     'credit names',
-    (spelling) => `(${fullName}^4 OR (${creditName(spelling)} -${fullName}))`,
+    (spelling) =>
+      `(${fullNameScored(spelling)} OR (${creditName(spelling)} -${fullNameMatch(spelling)}))`,
     values.some((value) => takesAccents(value))
       ? () =>
           everyName(
-            fullName,
-            '^4',
-            anyOf(values.map((value) => everySpellingClause('credit-name', value, { slop }))),
+            fullNameScored('all'),
+            fullNameMatch('all'),
+            anyOf(
+              values.map((value) =>
+                everySpellingClause('credit-name', value, { personalName: true, slop }),
+              ),
+            ),
           )
       : undefined,
   );
@@ -492,10 +620,15 @@ function heldAffixesFirst(
   const withInitial = initial ? ` AND given-names:${initial.normalize('NFC')}*` : '';
   const scoreOf = (values: readonly string[], spelling: Spelling) => {
     const fullName = anyOf(
-      values.map((value) => `given-and-family-names:"${escapeSolrValue(value)}"~${slop}`),
+      values.map(
+        (value) => `given-and-family-names:${fullNameSpellings(value, `~${slop}`, spelling)}`,
+      ),
     );
     const creditName = anyOf(
-      values.map((value) => `credit-name:${phraseSpellings(value, `~${slop}`, spelling)}`),
+      values.map(
+        (value) =>
+          `credit-name:${phraseSpellings(value, `~${slop}`, spelling, { personalName: true })}`,
+      ),
     );
     return `(${fullName}${withInitial})^=2000 OR (${creditName}${withInitial} -${fullName})^=1800`;
   };
@@ -638,7 +771,28 @@ function computeNameMatch(candidate: ExpandedSearchResult, input: NameReading): 
   const fullName = nameFields.join(' ');
   const creditName = candidate.creditName ?? '';
 
-  if (isInputName(nameFields) || isInputName([creditName])) {
+  // Pure-CJK names (>= 2 code points ignoring spaces) match exact regardless of spacing or
+  // family/given order (#143); longer given names (e.g. 娜娜 for 李娜) do not match exact.
+  const nfcInput = toNfc(input.name).trim();
+  const compact = (s: string) => foldForMatching(s).replace(/\s+/g, '');
+  const compactCjkInput =
+    nfcInput.length > 0 &&
+    PURE_CJK_NAME.test(nfcInput) &&
+    hasAtLeastTwoCodePoints(nfcInput.replace(/\s+/g, ''))
+      ? compact(nfcInput)
+      : '';
+  const isCompactCjk = (value: string) =>
+    compactCjkInput !== '' && value !== '' && compact(value) === compactCjkInput;
+  const given = candidate.givenNames ?? '';
+  const family = candidate.familyNames ?? '';
+
+  if (
+    isInputName(nameFields) ||
+    isInputName([creditName]) ||
+    isCompactCjk(`${family}${given}`) ||
+    isCompactCjk(`${given}${family}`) ||
+    isCompactCjk(creditName)
+  ) {
     return 'exact';
   }
 
@@ -699,7 +853,7 @@ function computeNameMatch(candidate: ExpandedSearchResult, input: NameReading): 
 
   // Check other-names
   for (const otherName of candidate.otherNames) {
-    if (isInputName([otherName])) return 'other-name';
+    if (isInputName([otherName]) || isCompactCjk(otherName)) return 'other-name';
     if (covers(otherName, matchTokens(otherName)[0])) return 'other-name';
   }
 
@@ -774,7 +928,7 @@ function institutionOverlapMatcher(
 export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
   title: 'Resolve ORCID Researcher',
   description:
-    'Disambiguate an author name to a verified ORCID iD. Returns ranked candidates (5 by default, at most 20 per search stage) with transparent disambiguation signals — name match type (exact/partial/other-name/none), institution overlap flag, and whether a DOI or PMID anchor was used in the query — plus the other names listed on each record. Searches given and family names and published credit names as an exact phrase first, then relaxed: a suffix, credential, or title (Jr., PhD, Dr.) left out, initials dropped, and up to two extra words allowed, more for a name with more initials (David Relman finds David A. Relman), a two-word name in either order, and a lone surname with its first initial (J. Doudna). With an affiliation, the exact and relaxed names are searched at that institution before anywhere. Other names come next, then the first and last words alone of a name of three or more words; each search runs only when every earlier one found nothing, and a relaxed match grades partial, or exact when only a credential or title was left out. A DOI or PMID anchor is near-deterministic — it filters to researchers who have linked that specific work to their ORCID record; when both are supplied and no name stage matches both together, each anchor is tried with the name (DOI then PMID) before falling back to each anchor alone, and the notice says which anchor matched or answered alone. The ranking covers only the candidates returned: when totalFound is larger, the notice gives the rows value that ranks more and the orcid_search_researchers call that lists the rest, without match signals. Use this tool (not orcid_search_researchers) when the input is an ambiguous name that needs ranked disambiguation. No synthetic scores are used — raw signals only.',
+    'Disambiguate an author name to a verified ORCID iD. Returns ranked candidates (5 by default, at most 20 per search stage) with transparent disambiguation signals — name match type (exact/partial/other-name/none), institution overlap flag, and whether a DOI or PMID anchor was used in the query — plus the other names listed on each record. Searches given and family names and published credit names as an exact phrase first (with family-and-given-name splits ORed in for pure-CJK names written family name first, unspaced or two-part), then relaxed: a suffix, credential, or title (Jr., PhD, Dr.) left out, initials dropped, and up to two extra words allowed, more for a name with more initials (David Relman finds David A. Relman), a two-word name in either order, and a lone surname with its first initial (J. Doudna). For a one-surname byline (K. Miller, J. Smith, J. A. Smith, J.-L. Picard), an exact-phrase stage falls through to the paired relaxed byline stage at the same scope unless it fills rows with exact-graded matches, preserving any exact hits ahead of the byline results. With an affiliation, the exact and relaxed names are searched at that institution before anywhere. Other names come next, then the first and last words alone of a name of three or more words; each search runs only when earlier stages did not satisfy the stop rule, and a relaxed match grades partial, or exact when only a credential or title was left out. A DOI or PMID anchor is near-deterministic — it filters to researchers who have linked that specific work to their ORCID record; when both are supplied and no name stage matches both together, each anchor is tried with the name (DOI then PMID) before falling back to each anchor alone, and the notice says which anchor matched or answered alone. The ranking covers only the candidates returned: when totalFound is larger, the notice gives the rows value that ranks more and the orcid_search_researchers call that lists the rest, without match signals. Use this tool (not orcid_search_researchers) when the input is an ambiguous name that needs ranked disambiguation. No synthetic scores are used — raw signals only.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -783,7 +937,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       .min(1, { message: BLANK_NAME_MESSAGE, abort: true })
       .refine((name) => name.trim().length > 0, { message: BLANK_NAME_MESSAGE })
       .describe(
-        'Author name to disambiguate: a full name ("Jennifer Doudna"), a byline with initials ("J. Doudna", "J.-L. Picard"), or "Family, Given" ("Doudna, Jennifer", read as Jennifer Doudna). The exact phrase across full and credit names comes first; relaxed (initials dropped, extra words, two words reversed), other-name, and first-and-last-word fallbacks follow. A generational suffix (Jr., III), credential (PhD, MD), or title (Dr., Prof.) can stay in: the exact phrase puts one typed after a comma where records hold it ("Smith, John, Jr." as John Smith Jr.), the fallbacks leave it out when two other words remain, and the relaxed ones rank records holding it first, in any of its common spellings (PhD, Ph.D., or Ph. D.; Prof. or Professor). A value with no letter, digit, or emoji is rejected.',
+        'Author name to disambiguate: a full name ("Jennifer Doudna"), a byline with initials ("J. Doudna", "J.-L. Picard"), "Family, Given" ("Doudna, Jennifer", read as Jennifer Doudna), or a Chinese, Japanese, or Korean name written family name first ("김민준", "王晓明", "長谷川太郎", "王 晓明", "김 민준"). The exact phrase across full and credit names (plus family-and-given splits for pure-CJK names) comes first; relaxed (initials dropped, extra words, two words reversed; one-surname bylines also merge exact hits with the paired relaxed byline when exact hits do not fill rows), other-name, and first-and-last-word fallbacks follow. A hyphenated non-initial name also matches the joined spelling (Xiao-Ming Wang finds Xiaoming Wang, with the typed spelling ranked first), and an apostrophe also matches records stored with &apos; (O\'Donnell finds O&apos;Donnell). A generational suffix (Jr., III), credential (PhD, MD), or title (Dr., Prof.) can stay in: the exact phrase puts one typed after a comma where records hold it ("Smith, John, Jr." as John Smith Jr.), the fallbacks leave it out when two other words remain, and the relaxed ones rank records holding it first, in any of its common spellings (PhD, Ph.D., or Ph. D.; Prof. or Professor). A value with no letter, digit, or emoji is rejected.',
       ),
     affiliation: z
       .string()
@@ -841,7 +995,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
             nameMatchType: z
               .enum(['exact', 'partial', 'other-name', 'none'])
               .describe(
-                'How closely the candidate matches the input name, compared case- and accent-insensitively (José = Jose, Søren = Soren): exact (the full or credit name matches, whether or not it holds the credentials and titles in the input, and a suffix in any of its common spellings, 3rd for III), partial (name token overlap, with the first-name prefix for eligible leading or single-surname initials; a suffix, credential, or title is not a name token, and a full name without the Jr. or III in the input is partial), other-name (match on an alternate name), or none.',
+                'How closely the candidate matches the input name, compared case- and accent-insensitively (José = Jose, Søren = Soren): exact (the full or credit name matches, whether or not it holds the credentials and titles in the input, and a suffix in any of its common spellings, 3rd for III; for pure-CJK names of 2+ characters, family+given, given+family, or credit name matches ignoring spaces), partial (name token overlap, with the first-name prefix for eligible leading or single-surname initials; a suffix, credential, or title is not a name token, and a full name without the Jr. or III in the input is partial), other-name (match on an alternate name), or none.',
               ),
             institutionOverlap: z
               .boolean()
@@ -885,7 +1039,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     queryUsed: z
       .string()
       .describe(
-        'The Solr query that produced the returned candidates — the primary query, or the last fallback stage run when the primary found nothing. Like relaxedQuery and primaryQuery, it never shows the accented spellings of credit names, other names, and the affiliation, or the character-reference ones of the affiliation, that a search also matches when they fit in the request; the notice says when this query, or an earlier search that found nothing, was sent without them. Paired with totalFound.',
+        'The Solr query that produced the returned candidates — the primary query, or the last fallback stage run when the primary found nothing or a one-surname byline fell through to its paired relaxed stage. Like relaxedQuery and primaryQuery, it never shows the accented spellings of credit names, other names, and the affiliation, or the character-reference ones of the affiliation, that a search also matches when they fit in the request; the notice says when this query, or an earlier search that found nothing, was sent without them. Paired with totalFound.',
       ),
     fullQuery: z
       .string()
@@ -897,7 +1051,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       .string()
       .optional()
       .describe(
-        'The last fallback stage run (the relaxed name, affiliation dropped, other names, first and last words, name with one anchor when both were supplied, or an anchor alone), present only when the primary query found nothing.',
+        'The last fallback stage run (the relaxed name, affiliation dropped, other names, first and last words, name with one anchor when both were supplied, or an anchor alone), present when a fallback ran — because the primary query found nothing or a one-surname byline fell through to its paired relaxed stage.',
       ),
     totalFound: z
       .number()
@@ -912,13 +1066,13 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     primaryTotalFound: z
       .number()
       .describe(
-        'Total ORCID records matching primaryQuery, in every spelling searched. Zero when the primary query found nothing and a relaxed fallback produced the returned candidates.',
+        'Total ORCID records matching primaryQuery, in every spelling searched. Zero when the primary query found nothing and a relaxed fallback produced the returned candidates; non-zero when a one-surname byline fell through because primary exact matches did not fill rows.',
       ),
     notice: z
       .string()
       .optional()
       .describe(
-        "One string joining, in order: the requested/effective candidate cap; what the call's searches matched without the accents the value leaves out (credit names, other names, or the affiliation), or only as typed (those or the DOI), because their other spellings, for the DOI the percent-encoded and character-reference ones of its punctuation, would make the request longer than ORCID accepts, first for queryUsed, then for each value only an earlier search, which found nothing, sent so, named once and in the narrowest form any of them sent it; the optional searches (the relaxed name without a byline initial, the first and last words) skipped, or left out of a single-anchor name search, because even matched only as typed they would make the request longer than ORCID accepts; when both anchors were supplied and only one matched the name, or when candidates were found by a DOI or PMID anchor alone, which anchor produced them, and for an anchor alone how many of them match the name by nameMatchType; and, when totalFound exceeds the candidates returned, how many the ranking covers, the rows value that ranks more, and the orcid_search_researchers call that lists the rest; then the candidates ORCID's search index lists under its deactivation placeholder instead of a name, whose givenNames and familyNames are omitted and never graded as a name match (orcid_get_profile shows each record's current state). With no candidates, the cap, the spellings the searches left out, the searches skipped or left out, and recovery guidance instead.",
+        "One string joining, in order: the requested/effective candidate cap; what the call's searches matched without the spellings the value leaves out (accents on credit names, other names, or the affiliation, or character references on the affiliation), or only as typed (those or the DOI), because their other spellings, for the DOI the percent-encoded and character-reference ones of its punctuation, would make the request longer than ORCID accepts, first for queryUsed, then for each value only an earlier search, which found nothing, sent so, named once and in the narrowest form any of them sent it; the optional searches (the relaxed name without a byline initial, the first and last words) skipped, or left out of a single-anchor name search, because even matched only as typed they would make the request longer than ORCID accepts; when both anchors were supplied and only one matched the name, or when candidates were found by a DOI or PMID anchor alone, which anchor produced them, and for an anchor alone how many of them match the name by nameMatchType; and, when totalFound exceeds the candidates returned, how many the ranking covers, the rows value that ranks more, and the orcid_search_researchers call that lists the rest; then the candidates ORCID's search index lists under its deactivation placeholder instead of a name, whose givenNames and familyNames are omitted and never graded as a name match (orcid_get_profile shows each record's current state). With no candidates, the cap, the spellings the searches left out, the searches skipped or left out, and recovery guidance instead.",
       ),
   },
 
@@ -965,12 +1119,13 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     // Transient conditions keep their original code so the client retains the retryable
     // signal — the service layer has already exhausted its retry budget. Each query sent is kept,
     // since the notice names the spellings any of them left out (#135).
-    const sentQueries: StageQuery[] = [];
+    const sentQueries: { query: StageQuery; numFound: number }[] = [];
     const search = async (query: StageQuery) => {
-      sentQueries.push(query);
       const { sent, shown } = query;
       try {
-        return await service.expandedSearch({ q: sent, rows: effectiveRows }, ctx);
+        const response = await service.expandedSearch({ q: sent, rows: effectiveRows }, ctx);
+        sentQueries.push({ query, numFound: response.numFound });
+        return response;
       } catch (err) {
         if (passesThrough(err, ctx.signal)) throw err;
         throw ctx.fail('query_failed', queryFailedMessage(err, shown), undefined, { cause: err });
@@ -1076,26 +1231,36 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     // (#109).
     const multiWord = searchableNameWords(name.typed).length > 1;
     // A second phrase (`NameReading.phrases`) gives way first when the request is too long, so a
-    // stage that fit with the typed phrase alone still sends it.
-    const phrase = multiWord
+    // stage that fit with the typed phrase alone still sends it. Pure-CJK names (unspaced 2+ chars
+    // or two-part spaced) OR `(family-name AND given-names)` splits into the exact phrase and fall
+    // back to the base phrase via `unranked` when splits push the URL past ORCID's limit (#143).
+    const basePhrase = multiWord
       ? {
           ...namePhraseClause(name.phrases),
           ...(name.phrases.length > 1 && { unranked: namePhraseClause([name.typed]) }),
         }
       : nameFieldGroup(name.typed);
+    const phrase = withCjkSplits(basePhrase, cjkSplitClauses(name.typed));
     const { relaxed, firstLast } = relaxedNameClauses(name);
     // With a byline initial, the relaxed clause is the byline stage (#53), which always runs;
     // without one it is optional, as is the first-and-last stage, and an optional stage that cannot
     // fit is skipped.
-    const hasInitial = searchableNameWords(name.name).some(isInitial);
+    const nameWords = searchableNameWords(name.name);
+    const hasInitial = nameWords.some(isInitial);
+    const isOneSurnameByline =
+      hasInitial && nameWords.filter((word) => !isInitial(word)).length === 1;
     const newRelaxed = hasInitial ? undefined : 'the relaxed name';
     const newFirstLast = 'the first and last words';
     // A phrase of the name words also matches another name listed with the suffix or title.
     const otherNames = clause(
       'other names',
-      (spelling) => `other-names:${phraseSpellings(name.name, '', spelling)}`,
+      (spelling) =>
+        `other-names:${phraseSpellings(name.name, '', spelling, {
+          personalName: true,
+          joinedWeights: { typed: '^4' },
+        })}`,
       takesAccents(name.name)
-        ? () => `${everySpellingClause('other-names', name.name)}^=0.1`
+        ? () => `${everySpellingClause('other-names', name.name, { personalName: true })}^=0.1`
         : undefined,
     );
     const primaryQuery = stage(phrase, true);
@@ -1116,8 +1281,48 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
 
     let relaxedQuery: StageQuery | undefined;
     let finalResponse = primaryResponse;
+    // For a one-surname byline ("K. Miller", "J. Smith"), an exact-phrase stage matches middle
+    // initials ("Bryan K. Miller"), so it stops only when it fills `effectiveRows` with `exact`
+    // matches. Otherwise preserve its `exact` hits, run the paired relaxed byline stage at the
+    // same scope, and merge them ahead of the byline results (#141).
+    let pendingBylineMerge:
+      | {
+          exactHits: ExpandedSearchResult[];
+          fallbackQuery: StageQuery | undefined;
+          fallbackResponse: typeof primaryResponse;
+        }
+      | undefined;
+
+    const queueBylineMerge = (
+      response: typeof primaryResponse,
+      fallbackQuery: StageQuery | undefined,
+    ) => {
+      if (!isOneSurnameByline || response.numFound === 0) return;
+      const exactHits = response.results.filter((r) => computeNameMatch(r, name) === 'exact');
+      if (exactHits.length < effectiveRows) {
+        pendingBylineMerge = { exactHits, fallbackQuery, fallbackResponse: response };
+      }
+    };
+
+    queueBylineMerge(primaryResponse, undefined);
 
     for (const [nameClause, withAffiliation, newStage] of fallbackStages) {
+      if (pendingBylineMerge) {
+        const query = stage(nameClause, withAffiliation);
+        const bylineResponse = await search(query);
+        if (bylineResponse.numFound > 0) {
+          relaxedQuery = query;
+          finalResponse = {
+            numFound: bylineResponse.numFound,
+            results: mergeCandidates(pendingBylineMerge.exactHits, bylineResponse.results),
+          };
+        } else {
+          relaxedQuery = pendingBylineMerge.fallbackQuery;
+          finalResponse = pendingBylineMerge.fallbackResponse;
+        }
+        pendingBylineMerge = undefined;
+        break;
+      }
       if (finalResponse.numFound > 0) break;
       const query = newStage
         ? composeIfFits(...stageParts(nameClause, withAffiliation))
@@ -1128,6 +1333,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       }
       relaxedQuery = query;
       finalResponse = await search(query);
+      if (nameClause === phrase) queueBylineMerge(finalResponse, relaxedQuery);
     }
 
     // Dual-anchor name fallback (#88): when both anchors were supplied and no combined-anchor
@@ -1181,12 +1387,6 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
     const anchorType: Anchor['type'] | 'none' =
       answeredAlone?.type ?? singleAnchorNameMatch?.type ?? anchorClauses[0]?.type ?? 'none';
 
-    ctx.log.info('orcid_resolve_researcher completed', {
-      primaryFound: primaryResponse.numFound,
-      finalFound: finalResponse.numFound,
-      candidateCount: finalResponse.results.length,
-    });
-
     const matchesInstitution = institutionOverlapMatcher(input.affiliation);
     const scored = finalResponse.results.map((r) => {
       const nameMatch = computeNameMatch(r, name);
@@ -1218,7 +1418,15 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
       return 0;
     });
 
-    const candidates = scored.map(({ candidate, nameMatch, instOverlap }) => ({
+    const topScored = scored.slice(0, effectiveRows);
+
+    ctx.log.info('orcid_resolve_researcher completed', {
+      primaryFound: primaryResponse.numFound,
+      finalFound: finalResponse.numFound,
+      candidateCount: topScored.length,
+    });
+
+    const candidates = topScored.map(({ candidate, nameMatch, instOverlap }) => ({
       orcidId: candidate.orcidId,
       orcidUri: `https://orcid.org/${candidate.orcidId}`,
       ...(candidate.givenNames && { givenNames: candidate.givenNames }),
@@ -1261,7 +1469,7 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
                 input.name,
                 anchorClauses,
                 answeredAlone,
-                scored.filter(({ nameMatch }) => nameMatch !== 'none').length,
+                topScored.filter(({ nameMatch }) => nameMatch !== 'none').length,
               ),
             rankingNotice(
               candidates.length,
@@ -1271,18 +1479,21 @@ export const orcidResolveResearcher = tool('orcid_resolve_researcher', {
             ),
           )
         : emptyResultNotice(input.name, anchorClauses);
-    // Every search sent before the one that produced the candidates found nothing.
+    // Only earlier searches that actually found nothing are labeled as such in the spellings notice
+    // (#141: a one-surname byline's stage 1 can return non-zero hits before falling through).
+    const effectiveIndex = sentQueries.findIndex((entry) => entry.query === effectiveQuery);
+    const earlierEmptyQueries = (
+      effectiveIndex === -1 ? sentQueries : sentQueries.slice(0, effectiveIndex)
+    )
+      .filter((entry) => entry.numFound === 0)
+      .map((entry) => entry.query);
     const notice = joinNotices(
       capNotice,
-      spellingsNotice(
-        effectiveQuery,
-        sentQueries.filter((query) => query !== effectiveQuery),
-        doiClause,
-      ),
+      spellingsNotice(effectiveQuery, earlierEmptyQueries, doiClause),
       leftOutNotice(skippedStages, leftOutOfUnion, narrowedUnions),
       resultNotice,
       indexedPlaceholderNotice(
-        scored
+        topScored
           .filter(({ candidate }) => candidate.namePlaceholder)
           .map(({ candidate }) => candidate.orcidId),
       ),

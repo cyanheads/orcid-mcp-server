@@ -1,8 +1,8 @@
 /**
  * @fileoverview The spellings a record may hold a value in that the value itself does not give:
  * accents the caller left out, accents stored as separate combining marks, joined letters
- * (`ß`, `ﬁ`), and, for organization names, character references. ORCID's text fields match only
- * the spelling a record was written in, so these are searched beside the spellings
+ * (`ß`, `ﬁ`), and, for organization names and keywords, character references. ORCID's text fields
+ * match only the spelling a record was written in, so these are searched beside the spellings
  * `phraseSpellings` writes out.
  * @module services/orcid/accent-spellings
  */
@@ -11,6 +11,7 @@ import {
   APOSTROPHES,
   escapeSolrValue,
   indexedParts,
+  personalNameExtras,
   phraseSpellings,
   toNfc,
 } from './solr-query.js';
@@ -214,36 +215,53 @@ export function accentClause(field: string, value: string, slop = 0): string | u
 
 /**
  * The clause matching `value` in `field` in every spelling a record may hold: the accented ones
- * ({@link accentClause}), or the spellings the value gives when it has no letter to accent, and for
- * `references` (an organization name) the ones with character references ({@link referencePhrases}).
+ * ({@link accentClause}), or the spellings the value gives when it has no letter to accent, plus
+ * plain personal-name spellings `accentClause` does not cover (`&apos;`, hyphen-joined) when
+ * `personalName` is true, and character-reference phrases ({@link referencePhrases}) for
+ * organization names and keywords when `references` is true.
  *
  * @param field - The ORCID field the value is searched in.
  * @param value - A structured value as the caller supplied it.
- * @param options.references - Whether the field holds character references.
+ * @param options.references - Whether the field holds HTML character references (`&amp;`, etc.).
+ * @param options.personalName - Whether the field is a personal name (`&apos;`, hyphen-joined).
  * @param options.slop - Extra words the phrase may hold, as in {@link accentClause}.
  */
 export function everySpellingClause(
   field: string,
   value: string,
-  { references = false, slop = 0 }: { references?: boolean; slop?: number } = {},
+  {
+    references = false,
+    personalName = false,
+    slop = 0,
+  }: { references?: boolean; personalName?: boolean; slop?: number } = {},
 ): string {
-  const text =
-    accentClause(field, value, slop) ??
-    `${field}:${phraseSpellings(value, slop > 0 ? `~${slop}` : '')}`;
-  const encoded = references ? referencePhrases(value) : undefined;
-  return encoded ? `(${text} OR ${field}:${encoded})` : text;
+  const suffix = slop > 0 ? `~${slop}` : '';
+  const accented = accentClause(field, value, slop);
+  const text = accented ?? `${field}:${phraseSpellings(value, suffix, 'all', { personalName })}`;
+  const extras: string[] = [];
+  if (accented && personalName) {
+    const extra = personalNameExtras(value, suffix);
+    if (extra) extras.push(`${field}:${extra}`);
+  }
+  if (references) {
+    const encoded = referencePhrases(value);
+    if (encoded) extras.push(`${field}:${encoded}`);
+  }
+  if (extras.length === 0) return text;
+  // Plain phrases with a slop must precede `_query_`, because ORCID drops `~N` after one.
+  return slop > 0 ? `(${[...extras, text].join(' OR ')})` : `(${[text, ...extras].join(' OR ')})`;
 }
 
 /** A letter outside ASCII. */
 const NON_ASCII_LETTER = /(?![A-Za-z])\p{L}/gu;
 
 /**
- * The quoted phrases for an organization name as a record holds it with character references, ORed
- * in one group: `&`, `'`, and `"` as `&amp;`, `&#39;`, and `&quot;` with the letters as typed, and
- * the same with each letter outside ASCII as four uppercase hex digits (`&#x00F3;`). Organization
- * names are the only field that holds references, and these are the only forms it holds.
+ * The quoted phrases for an organization name or keyword as a record holds it with character
+ * references, ORed in one group: `&`, `'`, and `"` as `&amp;`, `&#39;`, and `&quot;` with the
+ * letters as typed, and the same with each letter outside ASCII as four uppercase hex digits
+ * (`&#x00F3;`).
  *
- * @param value - An organization name as the caller supplied it.
+ * @param value - An organization name or keyword as the caller supplied it.
  * @returns `undefined` when the value has nothing to encode.
  */
 export function referencePhrases(value: string): string | undefined {

@@ -14,9 +14,10 @@ export const andList = new Intl.ListFormat('en', { type: 'conjunction' });
 
 /**
  * Notice part for a search sent with each value only as typed because every spelling would make
- * the request longer than ORCID accepts (#117): `texts` name the values that lost their accent and
- * apostrophe variants, `doi` the DOI that lost the other spellings of its punctuation (#121).
- * Starts with the first name as given; `''` when nothing was narrowed.
+ * the request longer than ORCID accepts (#117): `texts` name the values that lost their spelling
+ * variants (accents, apostrophes, `&apos;`, hyphen-joined names, and character references), `doi`
+ * the DOI that lost the other spellings of its punctuation (#121). Starts with the first name as
+ * given; `''` when nothing was narrowed.
  */
 export function typedOnlyNotice(texts: readonly string[], doi?: string): string {
   const doiPart =
@@ -26,7 +27,7 @@ export function typedOnlyNotice(texts: readonly string[], doi?: string): string 
       ? `${doi} matched ${doiPart}, because adding those spellings would make the request longer than ORCID accepts.`
       : '';
   }
-  const textPart = `${andList.format(texts)} matched only as typed, without accent or apostrophe variants`;
+  const textPart = `${andList.format(texts)} matched only as typed, without accent, apostrophe, or other spelling variants`;
   return doi
     ? `${textPart}, and ${doi} ${doiPart}, because adding those spellings would make the request longer than ORCID accepts.`
     : `${textPart}, because adding them would make the request longer than ORCID accepts.`;
@@ -34,14 +35,14 @@ export function typedOnlyNotice(texts: readonly string[], doi?: string): string 
 
 /**
  * Notice part for a search that left out only the spellings a value does not type, accented (#130)
- * or, for an affiliation, with character references (#127), because they would make the request
- * longer than ORCID accepts. `names` are the values that lost them. Starts with the first name as
- * given; `''` when there are none.
+ * or, for an affiliation or keyword, with character references (#127, #145), because they would
+ * make the request longer than ORCID accepts. `names` are the values that lost them. Starts with
+ * the first name as given; `''` when there are none.
  */
 export function accentsLeftOutNotice(names: readonly string[]): string {
   return names.length === 0
     ? ''
-    : `${andList.format(names)} matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.`;
+    : `${andList.format(names)} matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.`;
 }
 
 /**

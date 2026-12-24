@@ -13,6 +13,7 @@ import {
   doiInputClause,
   doiSelfClause,
   escapeSolrValue,
+  fullNameSpellings,
   grantNumberMatcher,
   ISSN_INPUT_PATTERN,
   ISSN_PATTERN,
@@ -22,9 +23,11 @@ import {
   isSearchableValue,
   isValidIssn,
   isValidRorId,
+  joinHyphenatedName,
   normalizeDoi,
   normalizeIssn,
   normalizeRorId,
+  personalNameExtras,
   phraseSpellings,
   ROR_ID_PATTERN,
   splitNameWords,
@@ -217,6 +220,104 @@ describe('phraseSpellings (#117)', () => {
 
     it.each(shapes)('phraseSpellings grows linearly on %s', { timeout: 0 }, (_, build) => {
       expectLinearCpu(phraseSpellings, build, { microsPerChar: 2 });
+    });
+
+    const dashShapes: [string, (n: number) => string][] = [
+      ['long dash run', (n) => '-'.repeat(n)],
+      ['alternating hyphenated words', (n) => 'ab-cd '.repeat(n / 6)],
+      ['alternating initials with dashes', (n) => 'J-L '.repeat(n / 4)],
+      ['single long multi-hyphenated word', (n) => 'ab-'.repeat(n / 3)],
+      ['dashes and apostrophes', (n) => "O'a-b ".repeat(n / 6)],
+      ['one long hyphenated line ending in a break', (n) => `${'ab-cd '.repeat(n / 6)}\ny`],
+      ['breaks throughout with dashes', (n) => 'a-b\r\n'.repeat(n / 5)],
+    ];
+
+    it.each(dashShapes)(
+      'joinHyphenatedName and personal-name spellings grow linearly on %s',
+      { timeout: 0 },
+      (_, build) => {
+        expectLinearCpu(joinHyphenatedName, build, { microsPerChar: 3 });
+        expectLinearCpu(
+          (v) =>
+            phraseSpellings(v, '', 'all', { personalName: true, joinedWeights: { typed: '^4' } }),
+          build,
+          { microsPerChar: 6 },
+        );
+        expectLinearCpu(
+          (v) => fullNameSpellings(v, '', 'all', { typed: '^16', joined: '^4' }),
+          build,
+          { microsPerChar: 4 },
+        );
+        expectLinearCpu(personalNameExtras, build, { microsPerChar: 6 });
+      },
+    );
+  });
+
+  describe('personal-name dash joining (#144) and &apos; spellings (#145)', () => {
+    it.each([
+      ['Xiao-Ming', 'XiaoMing'],
+      ['Xiao–Ming', 'XiaoMing'],
+      ['Xiao‑Ming', 'XiaoMing'],
+      ['Xiao—Ming', 'XiaoMing'],
+      ['Al-Mansoor', 'AlMansoor'],
+      ['Jean-Pierre', 'JeanPierre'],
+      ["O'Brien-Smith", "O'BrienSmith"],
+      ["Jean-Luc O'Neill", "JeanLuc O'Neill"],
+      ["Wa'el-Al-Hadi", "Wa'elAlHadi"],
+      ['Xiao-Ming Al-Mansoor', 'XiaoMing AlMansoor'],
+      ['J.-L. Smith-Jones', 'J.-L. SmithJones'],
+      ['A-Young', 'AYoung'],
+    ])('joinHyphenatedName joins %j to %j', (input, expected) => {
+      expect(joinHyphenatedName(input)).toBe(expected);
+    });
+
+    it.each([
+      'Xiaoming',
+      'Doudna - J.',
+      'Suharto -',
+      '- Doudna',
+      'J.-L.',
+      'J-L',
+      'J.-L. Picard',
+      'C-H Wang',
+      'É.‑L. Durand',
+      'J.-A.-B. Smith',
+      'J.-Luc',
+      '---',
+    ])('joinHyphenatedName leaves %j unjoined', (input) => {
+      expect(joinHyphenatedName(input)).toBeUndefined();
+    });
+
+    it('keeps non-personal hyphenated values unchanged when personalName is false', () => {
+      expect(phraseSpellings('Max-Planck-Institute')).toBe(String.raw`"Max\-Planck\-Institute"`);
+      expect(phraseSpellings('COVID-19')).toBe(String.raw`"COVID\-19"`);
+      expect(phraseSpellings("King's College")).toBe(`("King's College" OR "King’s College")`);
+    });
+
+    it('composes dash joining, apostrophes, &apos;, and boosts for personal names', () => {
+      expect(
+        phraseSpellings("O'Brien-Smith", '', 'all', {
+          personalName: true,
+          joinedWeights: { typed: '^4' },
+        }),
+      ).toBe(
+        String.raw`("O'Brien\-Smith"^4 OR "O’Brien\-Smith"^4 OR "O\&apos;Brien\-Smith"^4 OR "O'BrienSmith" OR "O’BrienSmith" OR "O\&apos;BrienSmith")`,
+      );
+      expect(fullNameSpellings("O'Brien-Smith", '', 'all', { typed: '^16', joined: '^4' })).toBe(
+        String.raw`("O'Brien\-Smith"^16 OR "O\&apos;Brien\-Smith"^16 OR "O'BrienSmith"^4 OR "O\&apos;BrienSmith"^4)`,
+      );
+      expect(fullNameSpellings("O'Brien-Smith", '', 'typed', { typed: '^16', joined: '^4' })).toBe(
+        String.raw`"O'Brien\-Smith"`,
+      );
+    });
+
+    it('emits plain personalNameExtras for &apos; and joined forms only', () => {
+      expect(personalNameExtras('Jennifer Doudna')).toBeUndefined();
+      expect(personalNameExtras("O'Neill")).toBe(String.raw`"O\&apos;Neill"`);
+      expect(personalNameExtras('Xiao-Ming')).toBe('"XiaoMing"');
+      expect(personalNameExtras("O'Brien-Smith", '~2')).toBe(
+        String.raw`("O\&apos;Brien\-Smith"~2 OR "O'BrienSmith"~2 OR "O’BrienSmith"~2 OR "O\&apos;BrienSmith"~2)`,
+      );
     });
   });
 });

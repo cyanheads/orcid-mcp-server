@@ -3,9 +3,10 @@
  * @module tests/tools/search-researchers.tool.test
  */
 
+import { z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 import { CSV_SEARCH_COLUMNS } from '@/services/orcid/csv-search.js';
 import { credentialsRefused } from '@/services/orcid/orcid-token.js';
@@ -52,8 +53,8 @@ describe('orcidSearchResearchers', () => {
   it.each([
     ['J.-L.', 'given-names:J* AND given-names:L*'],
     ['J.‑L.', 'given-names:J* AND given-names:L*'],
-    ['Jean-Laurent', String.raw`given-names:"Jean\-Laurent"`],
-  ])('searches for given name %j (#100)', async (givenName, givenClause) => {
+    ['Jean-Laurent', String.raw`given-names:("Jean\-Laurent"^4 OR "JeanLaurent")`],
+  ])('searches for given name %j (#100, #144)', async (givenName, givenClause) => {
     const hits = [
       {
         orcidId: '0000-0003-1321-0843',
@@ -320,11 +321,12 @@ describe('orcidSearchResearchers', () => {
 
     it.each([
       [{ given_name: 'J. A.' }],
-      [{ keyword: '山中 伸弥' }],
+      [{ family_name: '山中 伸弥' }],
+      [{ keyword: '12-34' }],
       [{ grant_number: 'R01 GM123' }],
       [{ external_id: 'K-7015-2017' }],
       [{ query: 'family-name:Muller' }],
-    ])('adds no accented spelling for %o', async (input) => {
+    ])('adds no accented or character-reference spelling for %o', async (input) => {
       const { q } = await searched(input);
 
       expect(everySpelling(q)).toBeUndefined();
@@ -361,10 +363,111 @@ describe('orcidSearchResearchers', () => {
       },
     );
 
-    it('keeps character references out of names and keywords (#127)', async () => {
+    it('uses &apos; (never &#39;) for personal names and character references for keywords (#127, #145)', async () => {
       const { q } = await searched({ family_name: "D'Souza", keyword: 'R&D "lab"' });
 
-      expect(q).not.toMatch(/amp;|#39;|quot;/);
+      expect(spelledOut(q)).toContain(String.raw`"D\&apos;Souza"`);
+      expect(q).not.toContain('#39;');
+      expect(everySpelling(q)).toContain(String.raw`keyword:("R\&amp;D \&quot;lab\&quot;")`);
+    });
+  });
+
+  describe('hyphenated personal names (#144), personal-name &apos; and keyword references (#145), and accents recovery (#137)', () => {
+    const sampleHit = {
+      orcidId: '0000-0002-4906-0771',
+      givenNames: 'Xiaoming',
+      familyNames: 'Wang',
+      otherNames: [],
+      emails: [],
+      institutionNames: ['Nankai University'],
+    };
+
+    it('characterizes non-personal hyphenated values and joined names remaining single unjoined phrases', async () => {
+      for (const [input, expected] of [
+        [
+          { affiliation: 'Max-Planck-Institute' },
+          String.raw`affiliation-org-name:"Max\-Planck\-Institute"`,
+        ],
+        [{ keyword: 'COVID-19' }, String.raw`keyword:"COVID\-19"`],
+        [{ given_name: 'Xiaoming' }, 'given-names:"Xiaoming"'],
+      ] as const) {
+        mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [sampleHit] });
+        mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+        const result = await runToolContract(orcidSearchResearchers, input);
+        expect((result.structuredContent as { effectiveQuery: string }).effectiveQuery).toBe(
+          expected,
+        );
+      }
+    });
+
+    it('searches joined spellings for hyphenated given_name and family_name with typed boosted ahead (#144)', async () => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 222, results: [sampleHit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+      const r1 = await runToolContract(orcidSearchResearchers, {
+        given_name: 'Xiao-Ming',
+        family_name: 'Wang',
+      });
+      const q1 = mockExpandedSearch.mock.calls[0]![0].q as string;
+      expect(spelledOut(q1)).toBe(
+        String.raw`given-names:("Xiao\-Ming"^4 OR "XiaoMing") AND family-name:"Wang"`,
+      );
+      expect((r1.structuredContent as { effectiveQuery: string }).effectiveQuery).toBe(
+        spelledOut(q1),
+      );
+      expect(contentText(r1)).toContain('0000-0002-4906-0771');
+
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 22, results: [sampleHit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+      await runToolContract(orcidSearchResearchers, { family_name: 'Al-Mansoor' });
+      const q2 = mockExpandedSearch.mock.calls[1]![0].q as string;
+      expect(spelledOut(q2)).toBe(String.raw`family-name:("Al\-Mansoor"^4 OR "AlMansoor")`);
+
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 22, results: [sampleHit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+      await runToolContract(orcidSearchResearchers, { given_name: 'Xiao–Ming' });
+      const q3 = mockExpandedSearch.mock.calls[2]![0].q as string;
+      expect(spelledOut(q3)).toBe('given-names:("Xiao–Ming"^4 OR "XiaoMing")');
+    });
+
+    it('searches &apos; for apostrophe personal names, combined dash+apostrophe, and &amp; for keywords (#144, #145)', async () => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 3, results: [sampleHit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+      await runToolContract(orcidSearchResearchers, {
+        given_name: 'Audrey',
+        family_name: "O'Neill",
+      });
+      const q1 = mockExpandedSearch.mock.calls[0]![0].q as string;
+      expect(spelledOut(q1)).toBe(
+        String.raw`given-names:"Audrey" AND family-name:("O'Neill" OR "O’Neill" OR "O\&apos;Neill")`,
+      );
+
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [sampleHit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+      await runToolContract(orcidSearchResearchers, { family_name: "O'Brien-Smith" });
+      const q2 = mockExpandedSearch.mock.calls[1]![0].q as string;
+      expect(spelledOut(q2)).toBe(
+        String.raw`family-name:("O'Brien\-Smith"^4 OR "O’Brien\-Smith"^4 OR "O\&apos;Brien\-Smith"^4 OR "O'BrienSmith" OR "O’BrienSmith" OR "O\&apos;BrienSmith")`,
+      );
+
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 54, results: [sampleHit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+      await runToolContract(orcidSearchResearchers, { keyword: 'R&D Management' });
+      const q3 = mockExpandedSearch.mock.calls[2]![0].q as string;
+      expect(spelledOut(q3)).toBe(String.raw`keyword:"R\&D Management"`);
+      expect(everySpelling(q3)).toContain(String.raw`keyword:("R\&amp;D Management")`);
+    });
+
+    it('advises shortening the longest value or typing missing accents when every-spelling exceeds URL limit (#137)', async () => {
+      const aff =
+        'Universidad Nacional de Educación a Distancia Facultad de Ciencias Económicas y Empresariales Departamento de Administración';
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [sampleHit] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([sampleHit]));
+
+      const result = await runToolContract(orcidSearchResearchers, { affiliation: aff });
+      const expectedNotice =
+        'affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.';
+      expect((result.structuredContent as { notice?: string }).notice).toBe(expectedNotice);
+      expect(contentText(result)).toContain(expectedNotice);
     });
   });
 
@@ -392,7 +495,7 @@ describe('orcidSearchResearchers', () => {
     };
 
     const ACCENTS_LEFT_OUT =
-      'matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.';
+      'matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.';
 
     /** Search for `input` and return the query sent and the notice. */
     async function narrowed(input: Record<string, unknown>) {
@@ -421,7 +524,7 @@ describe('orcidSearchResearchers', () => {
       }
       expect(longest).toBeGreaterThan(40);
       expect(first?.q).toBe(
-        `given-names:J* AND family-name:("${nameOf(longest + 1)}" OR "${nameOf(longest + 1).replaceAll("'", '’')}")`,
+        `given-names:J* AND family-name:("${nameOf(longest + 1)}" OR "${nameOf(longest + 1).replaceAll("'", '’')}" OR "${nameOf(longest + 1).replaceAll("'", '\\&apos;')}")`,
       );
       expect(first?.notice).toBe(`family_name ${ACCENTS_LEFT_OUT}`);
     });
@@ -456,8 +559,8 @@ describe('orcidSearchResearchers', () => {
     it.each([
       [{}, 'affiliation matched'],
       [{ family_name: "O'Brien" }, 'family_name and affiliation matched'],
-      // Initials and a value in a script that takes no accent compile the same either way.
-      [{ given_name: 'J.', keyword: '山中' }, 'affiliation matched'],
+      // Initials and a value with no accent or character-reference spellings compile the same either way.
+      [{ given_name: 'J.', keyword: '12-34' }, 'affiliation matched'],
       [
         { given_name: 'Josiah', family_name: 'Carberry' },
         'given_name, family_name, and affiliation matched',
@@ -482,7 +585,7 @@ describe('orcidSearchResearchers', () => {
         expect(q).toContain(typed(value));
         expect(q).not.toContain('’');
         expect(q).not.toContain('given-and-family-names');
-        const notice = `${fields} only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.`;
+        const notice = `${fields} only as typed, without accent, apostrophe, or other spelling variants, because adding them would make the request longer than ORCID accepts.`;
         expect((result.structuredContent as { notice?: string }).notice).toBe(notice);
         expect(contentText(result)).toContain(notice);
       },
@@ -546,7 +649,7 @@ describe('orcidSearchResearchers', () => {
         [
           150,
           { affiliation: "King's College" },
-          'affiliation matched only as typed, without accent or apostrophe variants, and doi only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.',
+          'affiliation matched only as typed, without accent, apostrophe, or other spelling variants, and doi only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.',
         ],
       ])(
         'searches a DOI of %i < characters, beside %o, with the typed clause, and says so',
@@ -1265,5 +1368,523 @@ describe('orcidSearchResearchers — current/past institution enrichment (#95)',
     expect(text).not.toMatch(/^#+ (?:Forged|Also Forged)/m);
     expect(text).toContain('**Current Institutions:** Current Org ## Forged\n');
     expect(text).toContain('**Past Institutions:** Past Org ### Also Forged\n');
+  });
+});
+
+describe('orcidSearchResearchers — inputAliases for given_name and family_name (#142)', () => {
+  const DOUDNA_HIT = {
+    orcidId: '0000-0001-9161-999X',
+    givenNames: 'Jennifer',
+    familyNames: 'Doudna',
+    otherNames: [],
+    emails: [],
+    institutionNames: ['University of California, Berkeley'],
+  };
+
+  const callRaw = (args: Record<string, unknown>) => runToolContract(orcidSearchResearchers, args);
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ givenName: 'Jennifer' }, 'given-names:"Jennifer"'],
+    [{ 'given-name': 'Jennifer' }, 'given-names:"Jennifer"'],
+    [{ familyName: 'Doudna' }, 'family-name:"Doudna"'],
+    [{ 'family-name': 'Doudna' }, 'family-name:"Doudna"'],
+  ])('characterizes framework case-style auto-alias %o', async (input, expectedClause) => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [DOUDNA_HIT] });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor([DOUDNA_HIT]));
+
+    const result = await callRaw(input);
+
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as { effectiveQuery: string }).effectiveQuery).toBe(
+      expectedClause,
+    );
+  });
+
+  it.each([
+    ['given_names', 'Jennifer', 'given-names:"Jennifer"'],
+    ['given-names', 'Jennifer', 'given-names:"Jennifer"'],
+    ['givenNames', 'Jennifer', 'given-names:"Jennifer"'],
+    ['first_name', 'Jennifer', 'given-names:"Jennifer"'],
+    ['firstName', 'Jennifer', 'given-names:"Jennifer"'],
+    ['family_names', 'Doudna', 'family-name:"Doudna"'],
+    ['family-names', 'Doudna', 'family-name:"Doudna"'],
+    ['familyNames', 'Doudna', 'family-name:"Doudna"'],
+    ['last_name', 'Doudna', 'family-name:"Doudna"'],
+    ['lastName', 'Doudna', 'family-name:"Doudna"'],
+  ])('accepts alias %s through runToolContract and compiles %s', async (key, value, clause) => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [DOUDNA_HIT] });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor([DOUDNA_HIT]));
+
+    const result = await runToolContract(orcidSearchResearchers, { [key]: value });
+
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as {
+      effectiveQuery: string;
+      results: { orcidId: string }[];
+    };
+    expect(structured.effectiveQuery).toBe(clause);
+    expect(structured.results[0]?.orcidId).toBe(DOUDNA_HIT.orcidId);
+    expect(contentText(result)).toContain(DOUDNA_HIT.orcidId);
+  });
+
+  it('combines given and family aliases into the same ANDed Solr query', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [DOUDNA_HIT] });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor([DOUDNA_HIT]));
+
+    const result = await callRaw({
+      given_names: 'Jennifer',
+      lastName: 'Doudna',
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect((result.structuredContent as { effectiveQuery: string }).effectiveQuery).toBe(
+      'given-names:"Jennifer" AND family-name:"Doudna"',
+    );
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      'alias alongside canonical key',
+      { given_names: 'Jennifer', given_name: 'Jenny' },
+      'given_names is an alias of given_name; send one of them, not both.',
+    ],
+    [
+      'two aliases for given_name',
+      { given_names: 'Jennifer', first_name: 'Jenny' },
+      'given_names and first_name are aliases of given_name; send one of them, not both.',
+    ],
+    [
+      'family alias alongside canonical key',
+      { last_name: 'Doudna', family_name: 'Smith' },
+      'last_name is an alias of family_name; send one of them, not both.',
+    ],
+    [
+      'two aliases for family_name',
+      { family_names: 'Doudna', lastName: 'Smith' },
+      'family_names and lastName are aliases of family_name; send one of them, not both.',
+    ],
+  ])('rejects %s without calling ORCID', async (_, input, expectedHint) => {
+    const result = await callRaw(input);
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as {
+      error: { code: number; data: { recovery: { hint: string } } };
+    };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.data.recovery.hint).toContain(expectedHint);
+    expect(contentText(result)).toContain(expectedHint);
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+  });
+
+  it('rejects an array passed to an alias instead of coercing it', async () => {
+    const result = await callRaw({
+      given_names: ['Jennifer', 'Anne'],
+    });
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as {
+      error: { code: number; message: string; data: { recovery: { hint: string } } };
+    };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.message).toContain('given_name');
+    expect(error.data.recovery.hint).toContain('given_name');
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+  });
+
+  it.each<[Record<string, unknown>, string]>([
+    [{ name: 'Jennifer Doudna' }, 'name'],
+    [{ credit_name: 'Jennifer A. Doudna' }, 'credit_name'],
+  ])('keeps whole-name key %o rejected', async (input, key) => {
+    const result = await callRaw(input);
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as {
+      error: { code: number; message: string };
+    };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.message).toContain(key);
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+  });
+
+  it('leaves the advertised inputSchema unchanged', () => {
+    const schema = z.toJSONSchema(orcidSearchResearchers.input, { io: 'input' }) as {
+      properties: Record<string, unknown>;
+    };
+    expect(schema.properties).toHaveProperty('given_name');
+    expect(schema.properties).toHaveProperty('family_name');
+    for (const alias of [
+      'given_names',
+      'given-names',
+      'givenNames',
+      'first_name',
+      'firstName',
+      'family_names',
+      'family-names',
+      'familyNames',
+      'last_name',
+      'lastName',
+    ]) {
+      expect(schema.properties).not.toHaveProperty(alias);
+    }
+  });
+});
+
+describe('orcidSearchResearchers — pagination ceiling, client credentials, and query hints (#147, #148)', () => {
+  const MAX_START_CREDENTIALED = 2_147_482_647;
+
+  function advertisedStart(definition: typeof orcidSearchResearchers) {
+    const schema = z.toJSONSchema(definition.input, { io: 'input' }) as unknown as {
+      properties: {
+        start: { minimum: number; maximum: number; default: number; description: string };
+      };
+    };
+    return schema.properties.start;
+  }
+
+  function advertisedNextStart(definition: typeof orcidSearchResearchers) {
+    const schema = z.toJSONSchema(definition.output) as unknown as {
+      properties: { nextStart: { description: string } };
+    };
+    return schema.properties.nextStart;
+  }
+
+  function advertisedTruncated(definition: typeof orcidSearchResearchers) {
+    const schema = z.toJSONSchema(z.object(definition.enrichment!)) as unknown as {
+      properties: { truncated: { description: string } };
+    };
+    return schema.properties.truncated;
+  }
+
+  it('characterizes anonymous start schema bounds and rejects negative/fractional offsets locally', async () => {
+    const start = advertisedStart(orcidSearchResearchers);
+    expect(start.minimum).toBe(0);
+    expect(start.maximum).toBe(10_000);
+    expect(start.default).toBe(0);
+
+    for (const bad of [-1, 1.5]) {
+      const result = await runToolContract(orcidSearchResearchers, {
+        family_name: 'Smith',
+        start: bad,
+      });
+      expect(result.isError).toBe(true);
+    }
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+  });
+
+  it('documents orcid:(…) batch contributor lookup in query description (#148)', () => {
+    const description = orcidSearchResearchers.input.shape.query.description ?? '';
+    expect(description).toContain('orcid:(');
+    expect(description).toContain('orcid_get_work_detail');
+  });
+
+  it('rejects anonymous start > 10,000 naming both client credentials and profile-submission-date partitioning', async () => {
+    const result = await runToolContract(orcidSearchResearchers, {
+      family_name: 'Smith',
+      start: 10_001,
+    });
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as {
+      error: { code: number; message: string; data: { reason: string } };
+    };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.data.reason).toBe('invalid_arguments');
+    expect(error.message).toContain('ORCID_CLIENT_ID');
+    expect(error.message).toContain('profile-submission-date');
+    expect(contentText(result)).toContain('ORCID_CLIENT_ID');
+    expect(contentText(result)).toContain('profile-submission-date');
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+  });
+
+  it('names client credentials and profile-submission-date ranges in the anonymous ceiling notice (#147, #148)', async () => {
+    const hit = {
+      orcidId: '0000-0001-9522-8779',
+      givenNames: 'Jennifer',
+      familyNames: 'Doudna',
+      otherNames: [],
+      emails: [],
+      institutionNames: [],
+    };
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 66_687, results: [hit] });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      affiliation: 'Universidade de São Paulo',
+      rows: 1,
+    });
+    const structured = result.structuredContent as { truncated: boolean; notice?: string };
+
+    expect(structured.truncated).toBe(true);
+    expect(structured.notice).toContain('cannot page beyond offset 10,000');
+    expect(structured.notice).toContain('ORCID_CLIENT_ID');
+    expect(structured.notice).toContain('profile-submission-date');
+    expect(contentText(result)).toContain(structured.notice!);
+  });
+
+  describe('with client credentials configured', () => {
+    async function start(env: { clientId?: string; clientSecret?: string }) {
+      if (env.clientId !== undefined) vi.stubEnv('ORCID_CLIENT_ID', env.clientId);
+      if (env.clientSecret !== undefined) vi.stubEnv('ORCID_CLIENT_SECRET', env.clientSecret);
+      vi.resetModules();
+      const config = await import('@/config/server-config.js');
+      const mod = await import('@/mcp-server/tools/definitions/search-researchers.tool.js');
+      return { getServerConfig: config.getServerConfig, tool: mod.orcidSearchResearchers };
+    }
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    });
+
+    it('keeps anonymous schema metadata before getServerConfig() runs, even with partial credentials in env', async () => {
+      const { getServerConfig, tool } = await start({ clientId: 'APP-ONLY-ONE' });
+
+      expect(advertisedStart(tool).maximum).toBe(10_000);
+      expect(advertisedStart(tool).description).toContain('0–10,000');
+      expect(() => getServerConfig()).toThrow('ORCID_CLIENT_SECRET');
+    });
+
+    it('updates advertised start, nextStart, and truncated metadata once credentials are loaded', async () => {
+      const { getServerConfig, tool } = await start({
+        clientId: 'APP-TESTCLIENT0001',
+        clientSecret: 'secret-test-value',
+      });
+      getServerConfig();
+
+      expect(advertisedStart(tool).maximum).toBe(MAX_START_CREDENTIALED);
+      expect(advertisedStart(tool).description).toContain('2,147,482,647');
+      expect(advertisedNextStart(tool).description).not.toContain('10,000');
+      expect(advertisedTruncated(tool).description).toContain('2,147,482,647');
+    });
+
+    it('pages past offset 10,000 through the final match with truncated false on both surfaces', async () => {
+      const { getServerConfig, tool } = await start({
+        clientId: 'APP-TESTCLIENT0001',
+        clientSecret: 'secret-test-value',
+      });
+      getServerConfig();
+
+      const page1Rows = Array.from({ length: 5 }, (_, i) => ({
+        orcidId: `0000-0000-0066-${String(i).padStart(4, '0')}`,
+        givenNames: `Researcher${i}`,
+        familyNames: 'Silva',
+        otherNames: [],
+        emails: [],
+        institutionNames: ['Universidade de São Paulo'],
+      }));
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 66_687, results: page1Rows });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor(page1Rows));
+
+      const page1 = await runToolContract(tool, {
+        affiliation: 'Universidade de São Paulo',
+        start: 66_000,
+        rows: 5,
+      });
+
+      expect(page1.isError).toBeFalsy();
+      expect(mockExpandedSearch).toHaveBeenCalledWith(
+        expect.objectContaining({ start: 66_000, rows: 5 }),
+        expect.anything(),
+      );
+      expect(page1.structuredContent).toMatchObject({
+        start: 66_000,
+        rows: 5,
+        nextStart: 66_005,
+        numFound: 66_687,
+        truncated: false,
+      });
+      expect(page1.structuredContent).not.toHaveProperty('notice');
+      expect(contentText(page1)).toContain(
+        '**Returned:** 5 | **Offset:** 66000\n**Next Start:** 66005',
+      );
+      expect(contentText(page1)).toContain('**Truncated:** false');
+
+      // Final page reaches the last match and omits nextStart.
+      const finalRows = Array.from({ length: 87 }, (_, i) => ({
+        orcidId: `0000-0000-0067-${String(i).padStart(4, '0')}`,
+        otherNames: [],
+        emails: [],
+        institutionNames: [],
+      }));
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 66_687, results: finalRows });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor(finalRows));
+
+      const lastPage = await runToolContract(tool, {
+        affiliation: 'Universidade de São Paulo',
+        start: 66_600,
+        rows: 100,
+      });
+      expect(lastPage.isError).toBeFalsy();
+      expect(lastPage.structuredContent).toMatchObject({
+        start: 66_600,
+        rows: 87,
+        numFound: 66_687,
+        truncated: false,
+      });
+      expect(lastPage.structuredContent).not.toHaveProperty('nextStart');
+      expect(lastPage.structuredContent).not.toHaveProperty('notice');
+    });
+
+    it('handles empty, past-end, and >int32-ceiling responses in credentialed mode', async () => {
+      const { getServerConfig, tool } = await start({
+        clientId: 'APP-TESTCLIENT0001',
+        clientSecret: 'secret-test-value',
+      });
+      getServerConfig();
+
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+      const empty = await runToolContract(tool, { family_name: 'XyzNoMatch' });
+      expect(empty.isError).toBeFalsy();
+      expect(empty.structuredContent).toMatchObject({
+        numFound: 0,
+        rows: 0,
+        truncated: false,
+        notice: expect.stringContaining('No results found'),
+      });
+      expect(empty.structuredContent).not.toHaveProperty('nextStart');
+
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 66_687, results: [] });
+      const pastEnd = await runToolContract(tool, {
+        affiliation: 'Universidade de São Paulo',
+        start: 70_000,
+      });
+      expect(pastEnd.isError).toBeFalsy();
+      expect(pastEnd.structuredContent).toMatchObject({
+        numFound: 66_687,
+        rows: 0,
+        start: 70_000,
+        truncated: false,
+        notice: expect.stringContaining('Offset 70000 exceeds numFound (66687)'),
+      });
+      expect(pastEnd.structuredContent).not.toHaveProperty('nextStart');
+      expect(contentText(pastEnd)).toContain('Offset 70000 exceeds numFound (66687)');
+
+      const row = {
+        orcidId: '0000-0001-9522-8779',
+        otherNames: [],
+        emails: [],
+        institutionNames: [],
+      };
+      mockExpandedSearch.mockResolvedValueOnce({
+        numFound: MAX_START_CREDENTIALED + 1,
+        results: [row],
+      });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([row]));
+      const overCeiling = await runToolContract(tool, {
+        family_name: 'Smith',
+        start: MAX_START_CREDENTIALED,
+        rows: 1,
+      });
+      expect(overCeiling.isError).toBeFalsy();
+      expect(overCeiling.structuredContent).toMatchObject({
+        truncated: true,
+        notice: expect.stringContaining('2,147,482,647'),
+      });
+      expect(overCeiling.structuredContent).not.toHaveProperty('nextStart');
+      expect(contentText(overCeiling)).toContain('profile-submission-date');
+    });
+
+    it('accepts inclusive int32 ceiling 2_147_482_647 and rejects >= 2_147_482_648, negative, and fractional locally', async () => {
+      const { getServerConfig, tool } = await start({
+        clientId: 'APP-TESTCLIENT0001',
+        clientSecret: 'secret-test-value',
+      });
+      getServerConfig();
+
+      expect(
+        tool.input.safeParse({ family_name: 'Smith', start: MAX_START_CREDENTIALED }).success,
+      ).toBe(true);
+
+      for (const bad of [MAX_START_CREDENTIALED + 1, 2_147_483_647, -1, 1.5]) {
+        const result = await runToolContract(tool, { family_name: 'Smith', start: bad });
+        expect(result.isError).toBe(true);
+      }
+      expect(mockExpandedSearch).not.toHaveBeenCalled();
+    });
+
+    it('preserves JsonRpcErrorCode.Timeout and attaches a partitioning hint on deep-offset timeout', async () => {
+      const { getServerConfig, tool } = await start({
+        clientId: 'APP-TESTCLIENT0001',
+        clientSecret: 'secret-test-value',
+      });
+      getServerConfig();
+
+      const upstream = new McpError(
+        JsonRpcErrorCode.Timeout,
+        'ORCID request exceeded its 25000ms retry deadline after 1 attempt.',
+        { reason: 'retry_deadline_exceeded', retryable: true, deadlineMs: 25_000 },
+      );
+      mockExpandedSearch.mockRejectedValueOnce(upstream);
+
+      const result = await runToolContract(tool, {
+        query: 'given-names:a*',
+        start: 1_000_000,
+        rows: 1,
+      });
+
+      expect(result.isError).toBe(true);
+      const { error } = result.structuredContent as {
+        error: {
+          code: number;
+          message: string;
+          data: {
+            reason: string;
+            retryable: boolean;
+            deadlineMs: number;
+            recovery: { hint: string };
+          };
+        };
+      };
+      expect(error.code).toBe(JsonRpcErrorCode.Timeout);
+      expect(error.message).toBe(upstream.message);
+      expect(error.data.reason).toBe('retry_deadline_exceeded');
+      expect(error.data.retryable).toBe(true);
+      expect(error.data.deadlineMs).toBe(25_000);
+      expect(error.data.recovery.hint).toContain('profile-submission-date');
+      expect(contentText(result)).toContain('Recovery:');
+      expect(contentText(result)).toContain('profile-submission-date');
+
+      // Direct handler check: preserves original Timeout as cause.
+      mockExpandedSearch.mockRejectedValueOnce(upstream);
+      const ctx = createMockContext({ errors: tool.errors });
+      const parsed = tool.input.parse({ query: 'given-names:a*', start: 10_001, rows: 1 });
+      const thrown = (await Promise.resolve(tool.handler(parsed, ctx)).catch(
+        (e: unknown) => e,
+      )) as McpError;
+      expect(thrown).toBeInstanceOf(McpError);
+      expect(thrown.code).toBe(JsonRpcErrorCode.Timeout);
+      expect(thrown.cause).toBe(upstream);
+    });
+
+    it('rethrows shallow-offset Timeout and deep-offset caller AbortError untouched', async () => {
+      const { getServerConfig, tool } = await start({
+        clientId: 'APP-TESTCLIENT0001',
+        clientSecret: 'secret-test-value',
+      });
+      getServerConfig();
+
+      const shallowTimeout = new McpError(JsonRpcErrorCode.Timeout, 'ORCID timed out.', {
+        reason: 'retry_deadline_exceeded',
+      });
+      mockExpandedSearch.mockRejectedValueOnce(shallowTimeout);
+      const shallowCtx = createMockContext({ errors: tool.errors });
+      const shallowErr = await Promise.resolve(
+        tool.handler(tool.input.parse({ family_name: 'Smith', start: 10_000 }), shallowCtx),
+      ).catch((e: unknown) => e);
+      expect(shallowErr).toBe(shallowTimeout);
+
+      const controller = new AbortController();
+      const abortError = new DOMException('The operation was aborted.', 'AbortError');
+      mockExpandedSearch.mockImplementationOnce(async () => {
+        controller.abort(abortError);
+        throw abortError;
+      });
+      const abortCtx = createMockContext({ errors: tool.errors, signal: controller.signal });
+      const deepAbortErr = await Promise.resolve(
+        tool.handler(tool.input.parse({ family_name: 'Smith', start: 66_000 }), abortCtx),
+      ).catch((e: unknown) => e);
+      expect(deepAbortErr).toBe(abortError);
+      expect(deepAbortErr).not.toBeInstanceOf(McpError);
+    });
   });
 });

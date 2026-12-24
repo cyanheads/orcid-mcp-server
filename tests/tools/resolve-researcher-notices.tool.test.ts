@@ -214,7 +214,7 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
     [
       'the name has no other spelling',
       '山中 伸弥',
-      '(given-and-family-names:"山中 伸弥"^4 OR (credit-name:"山中 伸弥" -given-and-family-names:"山中 伸弥"))',
+      '(given-and-family-names:"山中 伸弥"^4 OR (credit-name:"山中 伸弥" -given-and-family-names:"山中 伸弥") OR (family-name:"山中" AND given-names:"伸弥"))',
       40,
     ],
   ])('leaves fullQuery out when %s', async (_, name, query, matches) => {
@@ -444,11 +444,9 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
       emails: [],
       institutionNames: [],
     };
-    const jamesPhrase =
-      '(given-and-family-names:"James Beilsten\\-Edmands"^4 OR (credit-name:"James Beilsten\\-Edmands" -given-and-family-names:"James Beilsten\\-Edmands"))';
-    const jamesRelaxed =
-      '(given-and-family-names:"James Beilsten\\-Edmands"~2^4 OR (credit-name:"James Beilsten\\-Edmands"~2 -given-and-family-names:"James Beilsten\\-Edmands"~2))';
-    const jamesOther = 'other-names:"James Beilsten\\-Edmands"';
+    const jamesPhrase = String.raw`(given-and-family-names:("James Beilsten\-Edmands"^16 OR "James BeilstenEdmands"^4) OR (credit-name:("James Beilsten\-Edmands" OR "James BeilstenEdmands"^0.25) -given-and-family-names:("James Beilsten\-Edmands" OR "James BeilstenEdmands")))`;
+    const jamesRelaxed = String.raw`(given-and-family-names:("James Beilsten\-Edmands"~2^16 OR "James BeilstenEdmands"~2^4) OR (credit-name:("James Beilsten\-Edmands"~2 OR "James BeilstenEdmands"~2^0.25) -given-and-family-names:("James Beilsten\-Edmands"~2 OR "James BeilstenEdmands"~2)))`;
+    const jamesOther = String.raw`other-names:("James Beilsten\-Edmands"^4 OR "James BeilstenEdmands")`;
     const jamesUnion = `(${jamesPhrase} OR ${jamesRelaxed} OR ${jamesOther})`;
     serve({
       [`${jamesPhrase} AND ${anchors}`]: [],

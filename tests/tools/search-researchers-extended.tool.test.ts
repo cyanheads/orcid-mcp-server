@@ -154,8 +154,14 @@ describe('orcidSearchResearchers — Solr clause building', () => {
     [{ given_name: 'Joa\u0303o' }, 'given-names:("João" OR "Joao")'],
     [{ family_name: 'Müller' }, 'family-name:("Müller" OR "Muller")'],
     [{ family_name: 'Mu\u0308ller' }, 'family-name:("Müller" OR "Muller")'],
-    [{ family_name: "D'Souza" }, `family-name:("D'Souza" OR "D’Souza")`],
-    [{ family_name: 'D’Souza' }, `family-name:("D’Souza" OR "D'Souza")`],
+    [
+      { family_name: "D'Souza" },
+      String.raw`family-name:("D'Souza" OR "D’Souza" OR "D\&apos;Souza")`,
+    ],
+    [
+      { family_name: 'D’Souza' },
+      String.raw`family-name:("D’Souza" OR "D'Souza" OR "D\&apos;Souza")`,
+    ],
   ])(
     'searches %o in its own field only, in every spelling the record may hold (#117)',
     async (input, clause) => {
@@ -1170,7 +1176,10 @@ describe('orcidSearchResearchers — a value ORCID cannot search (#110)', () => 
   it.each([
     [{ given_name: 'J.-L.' }, 'given-names:J* AND given-names:L*'],
     [{ given_name: 'Иван' }, givenClause('Иван')],
-    [{ family_name: "O'Brien" }, `family-name:("O'Brien" OR "O’Brien")`],
+    [
+      { family_name: "O'Brien" },
+      String.raw`family-name:("O'Brien" OR "O’Brien" OR "O\&apos;Brien")`,
+    ],
     [{ affiliation: '★' }, 'affiliation-org-name:"★"'],
     [{ affiliation: 'N/A' }, String.raw`affiliation-org-name:"N\/A"`],
     [{ keyword: 'C++' }, String.raw`keyword:"C\+\+"`],

@@ -510,7 +510,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
   let fits = 0;
   while (urlLength(spelledPrimary(affiliationOf(fits + 1))) <= LIMIT) fits++;
   const TYPED =
-    'matched only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.';
+    'matched only as typed, without accent, apostrophe, or other spelling variants, because adding them would make the request longer than ORCID accepts.';
   const noticeLines = (result: Awaited<ReturnType<typeof runToolContract>>) =>
     result.content
       .flatMap((b) => (b.type === 'text' ? b.text.split('\n') : []))
@@ -531,7 +531,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     });
     // The accented spellings (#130) are what no longer fits.
     expect((result.structuredContent as { notice?: string }).notice).toBe(
-      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.',
+      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.',
     );
   });
 
@@ -600,19 +600,26 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
 
   it('narrows a dual-anchor name union that would not fit to the name as typed, and says so', async () => {
     const pmid = 'pmid-self:"22745249"';
+    const apos = (value: string) => value.replaceAll("'", '\\&apos;');
+    const fullOf = (name: string, suffix = '') =>
+      `given-and-family-names:("${name}"${suffix} OR "${apos(name)}"${suffix})`;
+    const creditOf = (name: string, suffix = '') =>
+      `credit-name:("${name}"${suffix} OR "${curly(name)}"${suffix} OR "${apos(name)}"${suffix})`;
     const phraseOf = (name: string) =>
-      `(given-and-family-names:"${name}"^4 OR (credit-name:${both(name)} -given-and-family-names:"${name}"))`;
+      `(${fullOf(name)}^4 OR (${creditOf(name)} -${fullOf(name)}))`;
     const relaxedOf = (name: string) =>
-      `(given-and-family-names:"${name}"~2^4 OR (credit-name:("${name}"~2 OR "${curly(name)}"~2) -given-and-family-names:"${name}"~2))`;
+      `(${fullOf(name, '~2')}^4 OR (${creditOf(name, '~2')} -${fullOf(name, '~2')}))`;
+    const otherOf = (name: string) =>
+      `other-names:("${name}" OR "${curly(name)}" OR "${apos(name)}")`;
     const spelledUnion = (name: string) =>
-      `(${phraseOf(name)} OR ${relaxedOf(name)} OR other-names:${both(name)}) AND ${SCIENCE_DOI}`;
+      `(${phraseOf(name)} OR ${relaxedOf(name)} OR ${otherOf(name)}) AND ${SCIENCE_DOI}`;
     // The shortest name whose union with the DOI no longer fits.
     let length = 1;
     while (urlLength(spelledUnion(`O'Brien ${'a'.repeat(length)}`)) <= LIMIT) length++;
     const name = `O'Brien ${'a'.repeat(length)}`;
     const primary = `${phraseOf(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
     const relaxedStage = `${relaxedOf(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
-    const otherNamesStage = `other-names:${both(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
+    const otherNamesStage = `${otherOf(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
     expect(urlLength(relaxedStage)).toBeLessThanOrEqual(LIMIT);
     // The DOI as typed, without the escaped spellings of its slash (#121).
     const typedDoi = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
@@ -635,7 +642,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
       otherNamesStage,
       typedUnion,
     ]);
-    const notice = `Credit names and other names matched only as typed, without accent or apostrophe variants, and the DOI only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts. No record matched "${name}" with both DOI 10.1126/science.1225829 and PMID 22745249; these candidates matched the name with the DOI anchor.`;
+    const notice = `Credit names and other names matched only as typed, without accent, apostrophe, or other spelling variants, and the DOI only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts. No record matched "${name}" with both DOI 10.1126/science.1225829 and PMID 22745249; these candidates matched the name with the DOI anchor.`;
     expect(result.structuredContent).toMatchObject({
       queryUsed: typedUnion,
       notice,
@@ -684,17 +691,17 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
       [
         'Jennifer Doudna',
         DOUDNA_PHRASE,
-        `Credit names matched only as typed, without accent or apostrophe variants, and the DOI ${DOI_PUNCTUATION}`,
+        `Credit names matched only as typed, without accent, apostrophe, or other spelling variants, and the DOI ${DOI_PUNCTUATION}`,
       ],
       [
         '山中 伸弥',
-        '(given-and-family-names:"山中 伸弥"^4 OR (credit-name:"山中 伸弥" -given-and-family-names:"山中 伸弥"))',
+        '(given-and-family-names:"山中 伸弥"^4 OR (credit-name:"山中 伸弥" -given-and-family-names:"山中 伸弥") OR (family-name:"山中" AND given-names:"伸弥"))',
         `The DOI matched ${DOI_PUNCTUATION}`,
       ],
       [
         "O'Brien",
         `(given-and-family-names:"O'Brien" OR credit-name:"O'Brien")`,
-        `Credit names matched only as typed, without accent or apostrophe variants, and the DOI ${DOI_PUNCTUATION}`,
+        `Credit names matched only as typed, without accent, apostrophe, or other spelling variants, and the DOI ${DOI_PUNCTUATION}`,
       ],
     ])(
       'sends %j with the typed DOI clause instead of failing, and says so',
@@ -751,7 +758,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
       const queries = mockExpandedSearch.mock.calls.map(([params]) => params.q as string);
       expect(queries.map((q) => q.includes(TYPED_DOI))).toEqual([true, true, true, true, false]);
       expect(everySpelling(queries.at(-1)!)).toBeDefined();
-      const notice = `In earlier searches that found nothing, credit names and other names matched only as typed, without accent or apostrophe variants, and the DOI ${DOI_PUNCTUATION} No record matched "Jennifer Doudna" with both DOI ${LONG_DOI} and PMID 22745249; these candidates matched the name with the PMID anchor.`;
+      const notice = `In earlier searches that found nothing, credit names and other names matched only as typed, without accent, apostrophe, or other spelling variants, and the DOI ${DOI_PUNCTUATION} No record matched "Jennifer Doudna" with both DOI ${LONG_DOI} and PMID 22745249; these candidates matched the name with the PMID anchor.`;
       expect(result.structuredContent).toMatchObject({
         queryUsed: spelledOut(queries.at(-1)!),
         notice,
@@ -892,12 +899,12 @@ describe('orcidResolveResearcher — spellings a record holds that the value doe
       affiliation,
     });
 
-    const phrase = `given-and-family-names:"Ann O'Neil"`;
+    const phrase = String.raw`given-and-family-names:("Ann O'Neil" OR "Ann O\&apos;Neil")`;
     expect(sent()).toEqual([
-      `(${phrase}^4 OR (credit-name:("Ann O'Neil" OR "Ann O’Neil") -${phrase})) AND affiliation-org-name:"${affiliation}"`,
+      `(${phrase}^4 OR (credit-name:("Ann O'Neil" OR "Ann O’Neil" OR "Ann O\\&apos;Neil") -${phrase})) AND affiliation-org-name:"${affiliation}"`,
     ]);
     const notice =
-      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.';
+      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.';
     expect(result.structuredContent).toMatchObject({ queryUsed: sent()[0], notice });
     expect(result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain(
       `> ${notice}`,
@@ -926,6 +933,55 @@ describe('orcidResolveResearcher — spellings a record holds that the value doe
       candidates: [{ nameMatchType: 'exact', institutionOverlap: true }],
     });
   });
+
+  it('searches &apos; for apostrophe names and grades decoded O&apos;Donnell exact (#145)', async () => {
+    mockExpandedSearch.mockResolvedValueOnce(
+      normalizeExpandedSearch({
+        'expanded-result': [
+          {
+            'orcid-id': '0000-0002-0003-5495',
+            'given-names': 'Emmylu',
+            'family-names': 'O&apos;Donnell',
+            'institution-name': [],
+          },
+        ],
+        'num-found': 1,
+      }),
+    );
+
+    const result = await runToolContract(orcidResolveResearcher, { name: "Emmylu O'Donnell" });
+    const [q = ''] = sent();
+    expect(spelledOut(q)).toContain(String.raw`"Emmylu O\&apos;Donnell"`);
+    expect(result.structuredContent).toMatchObject({
+      candidates: [
+        {
+          orcidId: '0000-0002-0003-5495',
+          givenNames: 'Emmylu',
+          familyNames: "O'Donnell",
+          nameMatchType: 'exact',
+        },
+      ],
+    });
+    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+    expect(text).toContain("**Family Names:** O'Donnell");
+    expect(text).toContain('**Name Match:** exact');
+  });
+
+  it('gives dual length/accent recovery guidance for already-accented long affiliations (#137)', async () => {
+    const aff =
+      'Universidad Nacional de Educación a Distancia Facultad de Ciencias Económicas y Empresariales Departamento de Administración';
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [doudnaResult] });
+
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Maria Garcia',
+      affiliation: aff,
+    });
+    const expectedNotice =
+      'Credit names and the affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.';
+    expect((result.structuredContent as { notice?: string }).notice).toBe(expectedNotice);
+    const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+    expect(text).toContain(`> ${expectedNotice}`);
+  });
 });
 
 describe('orcidResolveResearcher — spellings an earlier search left out (#135)', () => {
@@ -945,9 +1001,9 @@ describe('orcidResolveResearcher — spellings an earlier search left out (#135)
       .flatMap((b) => (b.type === 'text' ? b.text.split('\n') : []))
       .filter((line) => line.startsWith('> '));
   const ACCENTS =
-    'matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.';
+    'matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.';
   const TYPED =
-    'matched only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.';
+    'matched only as typed, without accent, apostrophe, or other spelling variants, because adding them would make the request longer than ORCID accepts.';
   const DISTANCIA =
     'Universidad Nacional de Educacion a Distancia Facultad de Ciencias Economicas y Empresariales Departamento de Administracion';
   const BIOMEDICAS =
@@ -1046,7 +1102,7 @@ describe('orcidResolveResearcher — spellings an earlier search left out (#135)
     }
 
     it('names it in the narrowest one, counting only the searches that sent it so', async () => {
-      const result = await run(20, 3350);
+      const result = await run(20, 3071);
 
       expect(forms()).toBe('spelled, typed, spelled, spelled, spelled, every');
       expect(noticeOf(result)).toBe(
@@ -1121,7 +1177,7 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
       familyNames: 'Beilsten-Edmands',
       institutionNames: [],
     };
-    const primary = String.raw`(given-and-family-names:"James Beilsten\-Edmands"^4 OR (credit-name:"James Beilsten\-Edmands" -given-and-family-names:"James Beilsten\-Edmands")) AND doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193/`;
+    const primary = String.raw`(given-and-family-names:("James Beilsten\-Edmands"^16 OR "James BeilstenEdmands"^4) OR (credit-name:("James Beilsten\-Edmands" OR "James BeilstenEdmands"^0.25) -given-and-family-names:("James Beilsten\-Edmands" OR "James BeilstenEdmands"))) AND doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193/`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
       if (spelledOut(q) !== primary) throw new Error(`unmocked query: ${q}`);
       return { numFound: 1, results: [jamesBeilstenEdmands] };

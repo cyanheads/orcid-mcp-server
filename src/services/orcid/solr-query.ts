@@ -68,12 +68,108 @@ export function toNfc(value: string): string {
 /** Both apostrophes a record writes a name, institution, or keyword with. */
 export const APOSTROPHES = /['’]/g;
 
+/** Non-global apostrophe test so callers never depend on `lastIndex`. */
+const HAS_APOSTROPHE = /['’]/;
+
+/** Unicode dash punctuation (`\p{Pd}`) inside a personal name that may also be stored joined (#144). */
+const UNICODE_DASH = /\p{Pd}/u;
+
 /**
  * Which spellings a clause spells out: every one the value gives ({@link phraseSpellings}), or only
  * the value as typed, the shorter form a search sends when every spelling would make the request
  * longer than ORCID accepts (#117).
  */
 export type Spelling = 'all' | 'typed';
+
+/** Lucene boosts applied when a hyphen-joined personal-name spelling is added (#144). */
+export type JoinedWeights = { typed?: string; joined?: string };
+
+/** Options for {@link phraseSpellings}. */
+export type PhraseSpellingOptions = {
+  /**
+   * Expand personal-name spellings: `&apos;` for records stored with XML-escaped apostrophes
+   * (#145) and the hyphen-joined spelling for non-initial hyphenated words (#144).
+   */
+  personalName?: boolean;
+  /**
+   * Boosts for typed-hyphenation vs hyphen-joined phrases so typed records rank ahead of
+   * joined-only ones. Applied only when a joined spelling is added.
+   */
+  joinedWeights?: JoinedWeights;
+};
+
+/**
+ * Join Unicode dashes (`\p{Pd}`) inside non-initial words of a personal name (`Xiao-Ming` →
+ * `XiaoMing`, `Xiao–Ming` → `XiaoMing`, `Al-Mansoor` → `AlMansoor`, `O'Brien-Smith` →
+ * `O'BrienSmith`). Standalone dashes (`Doudna - J.`), edge dashes (`-foo`, `foo-`), hyphenated
+ * Latin initials (`J.-L.`, `J-L`, `C-H`), and period-terminated segments before a dash (`J.-Luc`)
+ * stay unjoined. Emits at most one all-joined spelling, in linear time.
+ *
+ * @param value - A personal name in {@link toNfc} form.
+ * @returns The all-joined spelling, or `undefined` when nothing changed.
+ */
+export function joinHyphenatedName(value: string): string | undefined {
+  if (!UNICODE_DASH.test(value)) return;
+  let changed = false;
+  const joined = value
+    .split(/(\s+)/)
+    .map((segment) => {
+      if (!UNICODE_DASH.test(segment)) return segment;
+      const parts = segment.split(/(\p{Pd}+)/u);
+      const lead = parts[0] === '' ? (parts[1] ?? '') : '';
+      const trail = parts.at(-1) === '' ? (parts.at(-2) ?? '') : '';
+      const start = lead ? 2 : 0;
+      const end = trail ? parts.length - 2 : parts.length;
+      const words: string[] = [];
+      for (let i = start; i < end; i += 2) {
+        const word = parts[i];
+        if (word) words.push(word);
+      }
+      if (words.length < 2) return segment;
+      if (words.every((w) => isInitial(w.replace(/\.$/, '')))) return segment;
+      if (words.slice(0, -1).some((w) => w.endsWith('.'))) return segment;
+      if (!words.every(isSearchableValue)) return segment;
+      changed = true;
+      return `${lead}${words.join('')}${trail}`;
+    })
+    .join('');
+  return changed ? joined : undefined;
+}
+
+/** Apostrophe variants of `text`: as typed, straight `'`, curly `’`, and optionally `&apos;`. */
+function apostropheForms(text: string, includeEntity: boolean): string[] {
+  if (!HAS_APOSTROPHE.test(text)) return [text];
+  const forms = [text, text.replace(APOSTROPHES, "'"), text.replace(APOSTROPHES, '’')];
+  if (includeEntity) forms.push(text.replace(APOSTROPHES, '&apos;'));
+  return [...new Set(forms)];
+}
+
+/** All unfolded spellings of `text`: apostrophe variants and their Latin-folded forms. */
+function expandUnfolded(text: string, includeEntity: boolean): string[] {
+  const forms = apostropheForms(text, includeEntity);
+  return [...new Set([...forms, ...forms.map(foldLatinLetters)])];
+}
+
+/** Spellings `given-and-family-names` does not fold itself: as typed and `&apos;` (#145). */
+function expandFolded(text: string): string[] {
+  return HAS_APOSTROPHE.test(text) ? [text, text.replace(APOSTROPHES, '&apos;')] : [text];
+}
+
+/** Format typed-tier and optional joined-tier spellings into one Lucene phrase expression. */
+function formatTieredPhrases(
+  typedForms: readonly string[],
+  joinedForms: readonly string[],
+  suffix: string,
+  joinedWeights?: JoinedWeights,
+): string {
+  const typedWeight = joinedForms.length > 0 ? (joinedWeights?.typed ?? '') : '';
+  const joinedWeight = joinedWeights?.joined ?? '';
+  const phrases = [
+    ...typedForms.map((form) => `"${escapeReserved(form)}"${suffix}${typedWeight}`),
+    ...joinedForms.map((form) => `"${escapeReserved(form)}"${suffix}${joinedWeight}`),
+  ];
+  return phrases.length > 1 ? `(${phrases.join(' OR ')})` : phrases.join('');
+}
 
 /**
  * The quoted phrase for each spelling of `value` the value itself gives, followed by `suffix` (a
@@ -83,21 +179,83 @@ export type Spelling = 'all' | 'typed';
  * only the spelling it was written in. The spellings are the value as typed, in {@link toNfc}
  * form, with every apostrophe as U+0027 and with every one as U+2019, and each of those through
  * {@link foldLatinLetters}: the value as typed first, then up to five more (a value mixing both
- * apostrophes keeps its own spelling beside the two single-apostrophe ones). A value with neither
- * an apostrophe nor a Latin letter to fold stays one phrase. The accented spellings of an
- * unaccented letter cannot be listed as phrases; `accentClause` matches those.
+ * apostrophes keeps its own spelling beside the two single-apostrophe ones). With
+ * `options.personalName`, apostrophes also include `&apos;` (#145) and non-initial hyphenated
+ * words also search the joined spelling (#144), with `options.joinedWeights` keeping typed ahead
+ * of joined-only matches. A value with nothing to expand stays one phrase. The accented spellings
+ * of an unaccented letter cannot be listed as phrases; `accentClause` matches those.
  *
  * @param value - A structured value as the caller supplied it.
  * @param suffix - Appended to every phrase.
  * @param spelling - `'typed'` returns only the first phrase, the value as typed.
+ * @param options - Personal-name expansion and typed-vs-joined boost options.
  */
-export function phraseSpellings(value: string, suffix = '', spelling: Spelling = 'all'): string {
+export function phraseSpellings(
+  value: string,
+  suffix = '',
+  spelling: Spelling = 'all',
+  options: PhraseSpellingOptions = {},
+): string {
   if (spelling === 'typed') return `"${escapeSolrValue(value)}"${suffix}`;
   const typed = toNfc(value);
-  const forms = [typed, typed.replace(APOSTROPHES, "'"), typed.replace(APOSTROPHES, '’')];
-  const spellings = new Set([...forms, ...forms.map(foldLatinLetters)]);
-  const phrases = [...spellings].map((form) => `"${escapeReserved(form)}"${suffix}`);
-  return spellings.size > 1 ? `(${phrases.join(' OR ')})` : phrases.join('');
+  const includeEntity = options.personalName ?? false;
+  const typedForms = expandUnfolded(typed, includeEntity);
+  const joined = options.personalName ? joinHyphenatedName(typed) : undefined;
+  if (!joined) return formatTieredPhrases(typedForms, [], suffix);
+  const seen = new Set(typedForms);
+  const joinedForms = expandUnfolded(joined, includeEntity).filter((form) => !seen.has(form));
+  return formatTieredPhrases(typedForms, joinedForms, suffix, options.joinedWeights);
+}
+
+/**
+ * The quoted phrases for a personal name in `given-and-family-names`, which already folds accents
+ * and curly apostrophes upstream: only the spellings it does not fold — `&apos;` (#145) and
+ * hyphen-joined words (#144), plus their combination — are added, with `joinedWeights` applied
+ * when a joined spelling is added. With `'typed'`, returns only the value as typed.
+ *
+ * @param value - A personal name as the caller supplied it.
+ * @param suffix - Appended to every phrase (e.g. `~2`).
+ * @param spelling - `'typed'` returns only the first phrase, the value as typed.
+ * @param joinedWeights - Boosts for typed-hyphenation vs joined phrases when joined is added.
+ */
+export function fullNameSpellings(
+  value: string,
+  suffix = '',
+  spelling: Spelling = 'all',
+  joinedWeights?: JoinedWeights,
+): string {
+  if (spelling === 'typed') return `"${escapeSolrValue(value)}"${suffix}`;
+  const typed = toNfc(value);
+  const typedForms = expandFolded(typed);
+  const joined = joinHyphenatedName(typed);
+  if (!joined) return formatTieredPhrases(typedForms, [], suffix);
+  const seen = new Set(typedForms);
+  const joinedForms = expandFolded(joined).filter((form) => !seen.has(form));
+  return formatTieredPhrases(typedForms, joinedForms, suffix, joinedWeights);
+}
+
+/**
+ * The plain personal-name spellings that `accentClause` does not reach: `&apos;` spellings of
+ * `value` (#145) and the unfolded spellings (including `&apos;`) of its hyphen-joined form (#144).
+ *
+ * @param value - A personal name as the caller supplied it.
+ * @param suffix - Appended to every phrase (e.g. `~2`).
+ * @returns One parenthesized phrase group (or single phrase), or `undefined` when none apply.
+ */
+export function personalNameExtras(value: string, suffix = ''): string | undefined {
+  const typed = toNfc(value);
+  const extras = new Set<string>();
+  if (HAS_APOSTROPHE.test(typed)) {
+    const entity = typed.replace(APOSTROPHES, '&apos;');
+    extras.add(entity);
+    extras.add(foldLatinLetters(entity));
+  }
+  const joined = joinHyphenatedName(typed);
+  if (joined) {
+    for (const form of expandUnfolded(joined, true)) extras.add(form);
+  }
+  if (extras.size === 0) return;
+  return formatTieredPhrases([...extras], [], suffix);
 }
 
 /**
@@ -366,10 +524,10 @@ export function doiInputClause(value: string, spelling: Spelling = 'all'): strin
  * @returns The non-empty words, in order.
  */
 export function splitNameWords(name: string): string[] {
-  if (!/\p{Pd}/u.test(name)) return name.split(/[\s.]+/).filter(Boolean);
+  if (!UNICODE_DASH.test(name)) return name.split(/[\s.]+/).filter(Boolean);
 
   return name.split(/\s+/).flatMap((word) => {
-    const parts = word.split(/\p{Pd}/u);
+    const parts = word.split(UNICODE_DASH);
     if (parts.length > 1) {
       const initials = parts.map((part) => part.replace(/\.$/, ''));
       if (initials.every(isInitial)) return initials;

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 type AppOptions = {
   setup: (core: object) => void;
   tools: { name: string; input: z.ZodObject }[];
+  instructions?: string;
 };
 
 const createApp = vi.hoisted(() => vi.fn());
@@ -173,6 +174,36 @@ describe('the entry point', () => {
     };
     return schema.properties.dois.maxItems;
   };
+
+  const advertisedMaxStart = ({ tools }: AppOptions) => {
+    const search = tools.find((tool) => tool.name === 'orcid_search_researchers');
+    const schema = z.toJSONSchema(search!.input, { io: 'input' }) as unknown as {
+      properties: { start: { maximum: number } };
+    };
+    return schema.properties.start.maximum;
+  };
+
+  it('setup() advertises start maximum 10,000 anonymously and 2,147,482,647 with client credentials (#147)', async () => {
+    const anonOptions = await appOptions();
+    anonOptions.setup(core);
+    expect(advertisedMaxStart(anonOptions)).toBe(10_000);
+
+    vi.resetModules();
+    createApp.mockReset();
+    vi.stubEnv('ORCID_CLIENT_ID', 'APP-TESTCLIENT0001');
+    vi.stubEnv('ORCID_CLIENT_SECRET', 'secret-5f0c9e1d-test');
+    const credOptions = await appOptions();
+    expect(advertisedMaxStart(credOptions)).toBe(10_000);
+    credOptions.setup(core);
+    expect(advertisedMaxStart(credOptions)).toBe(2_147_482_647);
+  });
+
+  it('keeps static instructions mode-neutral and within the 2,048-character budget (#147)', async () => {
+    const options = await appOptions();
+    expect(typeof options.instructions).toBe('string');
+    expect(options.instructions!.length).toBeLessThanOrEqual(2_048);
+    expect(options.instructions).toContain('anonymous 10,000-offset ceiling');
+  });
 
   it.each([
     ['false', 100],

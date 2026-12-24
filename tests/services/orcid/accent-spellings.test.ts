@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { accentClause, referencePhrases, takesAccents } from '@/services/orcid/accent-spellings.js';
+import {
+  accentClause,
+  everySpellingClause,
+  referencePhrases,
+  takesAccents,
+} from '@/services/orcid/accent-spellings.js';
 import { foldLatinLetters } from '@/services/orcid/text-folding.js';
 import { expectLinearCpu } from '../../helpers/cpu-growth.js';
 import { reachesWords } from '../../helpers/search-query.js';
@@ -217,6 +222,24 @@ describe('referencePhrases (#127)', () => {
       expect(referencePhrases(value)).toBeUndefined();
     },
   );
+});
+
+describe('everySpellingClause personalName & slop ordering (#144, #145)', () => {
+  it('places plain personal-name phrases with slop before _query_ so ORCID keeps ~slop', () => {
+    const clause = everySpellingClause('credit-name', 'Xiao-Ming Wang', {
+      personalName: true,
+      slop: 2,
+    });
+    expect(clause).toContain('credit-name:"XiaoMing Wang"~2');
+    expect(clause.indexOf('credit-name:"XiaoMing Wang"~2')).toBeLessThan(
+      clause.indexOf('_query_:'),
+    );
+  });
+
+  it('adds &amp; character-reference phrase for keywords when references is true', () => {
+    const clause = everySpellingClause('keyword', 'R&D Management', { references: true });
+    expect(clause).toContain(String.raw`keyword:("R\&amp;D Management")`);
+  });
 });
 
 describe('cost stays linear in input length', () => {

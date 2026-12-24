@@ -236,6 +236,23 @@ describe('resolver request-size fallback', () => {
       forms.map((form) => order.indexOf(form)).toSorted((a, b) => a - b),
     );
   });
+
+  it('drops CJK splits via unranked when they would push the request past MAX_SEARCH_URL_LENGTH (#143)', async () => {
+    const forms: string[] = [];
+    // Unspaced Han names from 20 to 30 chars cross MAX_SEARCH_URL_LENGTH (7,600) with their splits.
+    for (let len = 20; len <= 30; len++) {
+      expandedSearch.mockClear();
+      const name = '王'.repeat(len);
+      await runToolContract(orcidResolveResearcher, { name });
+      const [first = ''] = sent();
+      expect(fits(first), `${len} chars`).toBe(true);
+      forms.push(first.includes('family-name:') ? 'with splits' : 'base only');
+    }
+    expect([...new Set(forms)]).toEqual(['with splits', 'base only']);
+    // Order is strictly monotonic: splits first while they fit, then base phrase alone.
+    expect(forms.indexOf('base only')).toBeGreaterThan(0);
+    expect(forms.slice(forms.indexOf('base only')).every((f) => f === 'base only')).toBe(true);
+  });
 });
 
 describe('the spellings of a typed suffix, given up first (#134)', () => {
@@ -253,9 +270,9 @@ describe('the spellings of a typed suffix, given up first (#134)', () => {
     const formAt = new Map<number, string>();
     const formOf = async (words: number) => {
       const name = `Ana O'Shea${' Quinby'.repeat(words)}`;
-      const spelled = await relaxedFor(`${name} Ph.D.`);
-      // `Esq.` has no other spelling, so it is ranked only as typed, as every suffix was before.
-      const typedOnly = await relaxedFor(`${name} Esq.`);
+      const spelled = await relaxedFor(`${name} PhD`);
+      // `Esq` has the same length as `PhD` and no other spelling, so it is ranked only as typed.
+      const typedOnly = await relaxedFor(`${name} Esq`);
       expect(spelled === undefined, `${words} words`).toBe(typedOnly === undefined);
       let form = 'skipped';
       if (spelled !== undefined && typedOnly !== undefined) {
@@ -263,12 +280,12 @@ describe('the spellings of a typed suffix, given up first (#134)', () => {
         expect(accentsOf(spelled), `${words} words`).toBe(accentsOf(typedOnly));
         const affixes = spelled.includes('Ph. D.')
           ? 'every spelling'
-          : spelled.includes('Ph.D.')
+          : spelled.includes('PhD')
             ? 'as typed'
             : 'unranked';
-        expect(affixes !== 'unranked', `${words} words`).toBe(typedOnly.includes('Esq.'));
+        expect(affixes !== 'unranked', `${words} words`).toBe(typedOnly.includes('Esq'));
         if (affixes !== 'every spelling') {
-          expect(spelled.replaceAll('Ph.D.', 'Esq.'), `${words} words`).toBe(typedOnly);
+          expect(spelled.replaceAll('PhD', 'Esq'), `${words} words`).toBe(typedOnly);
         }
         form = `${accentsOf(spelled)}, ${affixes}`;
       }
@@ -306,6 +323,7 @@ describe('the spellings of a typed suffix, given up first (#134)', () => {
       'spelled, every spelling',
       'spelled, as typed',
       'spelled, unranked',
+      'typed, as typed',
       'typed, unranked',
       'skipped',
     ]);

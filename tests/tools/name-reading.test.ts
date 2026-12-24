@@ -131,11 +131,17 @@ describe('readName — words left out of a name', () => {
   it('matches exactly as typed, with the suffixes after the name, and without its credentials', () => {
     expect(readName('Dr. Ruiz, Ana, Jr., PhD')).toEqual({
       typed: 'Dr Ana Ruiz Jr. PhD',
-      phrases: ['Dr Ana Ruiz Jr. PhD', 'Dr. Ruiz, Ana, Jr., PhD'],
+      phrases: ['Dr Ana Ruiz Jr. PhD', 'Dr Ana Jr. Ruiz PhD', 'Dr. Ruiz, Ana, Jr., PhD'],
       name: 'Ana Ruiz',
       suffixes: ['Jr.', 'PhD'],
       titles: ['Dr'],
-      exact: ['Dr Ana Ruiz Jr. PhD', 'Ana Ruiz Jr. PhD', 'Ana Ruiz Jr.'],
+      exact: [
+        'Dr Ana Ruiz Jr. PhD',
+        'Ana Ruiz Jr. PhD',
+        'Ana Ruiz Jr.',
+        'Dr Ana Jr. Ruiz PhD',
+        'Ana Jr. Ruiz',
+      ],
     });
     expect(readName('Ana Ruiz, PhD').exact).toContain('Ana Ruiz');
     expect(readName('Ana Ruiz, Jr.').exact).not.toContain('Ana Ruiz');
@@ -205,14 +211,59 @@ describe('readName — the phrase typed with a comma (#136)', () => {
     // A title typed before the family name: some records hold it there, as 0.4.6 searched it.
     ['Dr. med. Schwarz, Silke', ['Dr med Silke Schwarz', 'Silke Dr. med. Schwarz']],
     ['Prof. Doudna, Jennifer', ['Prof Jennifer Doudna', 'Jennifer Prof. Doudna']],
-    ['Dr. Ruiz, Ana, Jr.', ['Dr Ana Ruiz Jr.', 'Dr. Ruiz, Ana, Jr.']],
+    ['Dr. Ruiz, Ana, Jr.', ['Dr Ana Ruiz Jr.', 'Dr Ana Jr. Ruiz', 'Dr. Ruiz, Ana, Jr.']],
+    ['Dr. Ruiz, Ana Jr.', ['Dr Ana Ruiz Jr.', 'Dr Ana Jr. Ruiz', 'Ana Jr. Dr. Ruiz']],
+    [
+      'Dr. med. Ruiz, Ana, Jr.',
+      ['Dr med Ana Ruiz Jr.', 'Dr med Ana Jr. Ruiz', 'Dr. med. Ruiz, Ana, Jr.'],
+    ],
+    // A comma-reordered generational suffix may live in given names (#140).
+    ['Sanchez, Alfredo Jr.', ['Alfredo Sanchez Jr.', 'Alfredo Jr. Sanchez']],
+    ['Sanchez, Alfredo, Jr.', ['Alfredo Sanchez Jr.', 'Alfredo Jr. Sanchez']],
+    ['Flores, Rogelio Jr', ['Rogelio Flores Jr', 'Rogelio Jr Flores']],
+    ['Reyes, Roberto Jr.', ['Roberto Reyes Jr.', 'Roberto Jr. Reyes']],
+    ['Castillo, Constantino III', ['Constantino Castillo III', 'Constantino III Castillo']],
+    ['Sanchez, Alfredo Jr., PhD', ['Alfredo Sanchez Jr. PhD', 'Alfredo Jr. Sanchez PhD']],
+    ['Ruiz, Ana, PhD, Jr.', ['Ana Ruiz PhD Jr.', 'Ana Jr. Ruiz PhD']],
+    ['Ruiz, Ana Jr., III', ['Ana Ruiz Jr. III', 'Ana Jr. III Ruiz']],
+    ['Ruiz, Dr. Ana Jr.', ['Dr Ana Ruiz Jr.', 'Dr Ana Jr. Ruiz']],
+    ['Kzar, Prof.Dr Mazin, Jr.', ['Prof.Dr Mazin Kzar Jr.', 'Prof.Dr Mazin Jr. Kzar']],
     // Only one phrase where the title follows the comma, or nothing moved.
     ['Doudna, Dr. Jennifer', ['Dr Jennifer Doudna']],
     ['Doudna, Jennifer, PhD', ['Jennifer Doudna PhD']],
+    ['Kumar, Sunil, Ph.D.', ['Sunil Kumar Ph.D.']],
+    ['John F. Smith, Jr', ['John F. Smith Jr']],
+    ['Alfredo Sanchez Jr.', ['Alfredo Sanchez Jr.']],
+    ['Smith, John, Anne, Jr.', ['Smith, John, Anne, Jr.']],
     ['Dr. Jennifer Doudna', ['Dr. Jennifer Doudna']],
     ['Al Mamun, MD', ['MD Al Mamun']],
   ])('searches %j in the exact phrases %j', (input, phrases) => {
     expect(readName(input).phrases).toEqual(phrases);
+  });
+
+  it.each([
+    ['Sanchez, Alfredo Jr.', ['Alfredo Sanchez Jr.', 'Alfredo Jr. Sanchez']],
+    ['Sanchez, Alfredo, Jr.', ['Alfredo Sanchez Jr.', 'Alfredo Jr. Sanchez']],
+    [
+      'Sanchez, Alfredo Jr., PhD',
+      [
+        'Alfredo Sanchez Jr. PhD',
+        'Alfredo Sanchez Jr.',
+        'Alfredo Jr. Sanchez PhD',
+        'Alfredo Jr. Sanchez',
+      ],
+    ],
+    [
+      'Ruiz, Ana, PhD, Jr.',
+      ['Ana Ruiz PhD Jr.', 'Ana Ruiz Jr.', 'Ana Jr. Ruiz PhD', 'Ana Jr. Ruiz'],
+    ],
+    ['Dr. Ruiz, Ana, Jr.', ['Dr Ana Ruiz Jr.', 'Ana Ruiz Jr.', 'Dr Ana Jr. Ruiz', 'Ana Jr. Ruiz']],
+    ['Ruiz, Ana Jr., III', ['Ana Ruiz Jr. III', 'Ana Jr. III Ruiz']],
+    ['John F. Smith, Jr', ['John F. Smith Jr']],
+    ['Kumar, Sunil, Ph.D.', ['Sunil Kumar Ph.D.', 'Sunil Kumar']],
+    ['Al Mamun, MD', ['MD Al Mamun', 'Al Mamun MD', 'Al Mamun']],
+  ])('grades %j exact against %j (#140)', (input, exact) => {
+    expect(readName(input).exact).toEqual(exact);
   });
 });
 
@@ -292,6 +343,11 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     ['Karim Rahman, MD', 'Karim Rahman, MD', 1],
     ['Karim Rahman, M.D.', 'Md Karim Rahman', 0],
     ['Karim Rahman, M.D.', 'Karim Rahman MD', 1],
+    ['Karim Rahman, MD', 'Karim Rahman M.D.', 1],
+    ['Chika Grace, M.B.A.', 'Chika Grace MBA', 1],
+    ['Chika Grace, MBA', 'Chika Grace M.B.A.', 1],
+    ['Thomas Lee, Ed.D.', 'Thomas Lee EdD', 1],
+    ['Thomas Lee, EdD', 'Thomas Lee Ed.D.', 1],
     // Each spelling records hold an affix in counts as that affix (#134).
     ['Ana Ruiz, Ph.D.', 'Ana M Ruiz, PhD', 1],
     ['Ana Ruiz PhD', 'Ana M Ruiz Ph. D.', 1],
@@ -305,8 +361,10 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     ['Ana Ruiz Jnr', 'Ana M Ruiz Jr.', 1],
     ['Ana Ruiz Sr.', 'Ana M Ruiz Snr', 1],
     ['Ana Ruiz 2nd', 'Ana M Ruiz II', 1],
+    ['Ana Ruiz II', 'Ana M Ruiz 2nd', 1],
     ['Ana Ruiz III', 'Ana M Ruiz 3rd', 1],
     ['Ana Ruiz IV', 'Ana M Ruiz 4th', 1],
+    ['Ana Ruiz 4th', 'Ana M Ruiz IV', 1],
     ['Ana Ruiz III', 'Ana M Ruiz Jr', 0],
     // A name word is never one of them.
     ['Dr. Ana Ruiz', 'Doctor Ana M Ruiz', 0],
@@ -349,6 +407,16 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     ['Dr. Ana Ruiz', 'Doctor Ana Ruiz', 'Doctor Ana Ruiz'],
     ['Ana Ruiz Jnr', 'Ana Ruiz Jr.', 'Ana Ruiz Jnr'],
     ['Ana Ruiz III', 'Ana Ruiz 3rd', 'Ana Ruiz III'],
+    ['Ana Ruiz 2nd', 'Ana Ruiz II', 'Ana Ruiz 2nd'],
+    ['Ana Ruiz II', 'Ana Ruiz 2nd', 'Ana Ruiz II'],
+    ['Ana Ruiz 4th', 'Ana Ruiz IV', 'Ana Ruiz 4th'],
+    ['Ana Ruiz IV', 'Ana Ruiz 4th', 'Ana Ruiz IV'],
+    ['Karim Rahman M.D.', 'Karim Rahman MD', 'Karim Rahman'],
+    ['Karim Rahman MD', 'Karim Rahman M.D.', 'Karim Rahman'],
+    ['Chika Grace M.B.A.', 'Chika Grace MBA', 'Chika Grace'],
+    ['Chika Grace MBA', 'Chika Grace M.B.A.', 'Chika Grace'],
+    ['Thomas Lee Ed.D.', 'Thomas Lee EdD', 'Thomas Lee'],
+    ['Thomas Lee EdD', 'Thomas Lee Ed.D.', 'Thomas Lee'],
     ['Ana Ruiz Jr.', 'Ana Ruiz Jr', 'Ana Ruiz Jr'],
     ['Ana Ruiz III', 'Ana Ruiz Jr', 'Ana Ruiz Jr'],
   ])('%j also compares %j as %j', (input, record, expected) => {
@@ -372,18 +440,24 @@ describe('the spellings records hold a typed suffix, credential, or title in (#1
     ['Rajesh Kumar Ph D', [['Ph D', 'PhD', 'Ph.D.']], []],
     ['Ana Ruiz, PHD', [['PHD', 'Ph.D.', 'Ph. D.']], []],
     ['Ana Ruiz, Pharm. D.', [['Pharm. D.', 'PharmD', 'Pharm.D.']], []],
-    [
-      'Ana Ruiz Jr., M.D.',
-      [
-        ['Jr.', 'Jnr'],
-        ['M.D.', 'MD'],
-      ],
-      [],
-    ],
+    ['Ana Ruiz Jr., M.D.', [['Jr.', 'Jnr'], ['M.D.']], []],
+    // Bare capitals that are real names in another case are searched only when typed (#139).
+    ['Karim Rahman M.D.', [['M.D.']], []],
+    ['Karim Rahman M.D', [['M.D']], []],
+    ['Chika Grace M.B.A.', [['M.B.A.']], []],
+    ['Thomas Lee Ed.D.', [['Ed.D.']], []],
+    ['Ana Ruiz 2nd', [['2nd']], []],
+    ['Ana Ruiz 4th', [['4th']], []],
+    ['Ana Ruiz, M.D., MD', [['M.D.', 'MD']], []],
     ['Ana Ruiz, MS, DrPH', [['MS'], ['DrPH', 'Dr.P.H.']], []],
     ['Ana Ruiz Esq.', [['Esq.']], []],
     ['Ana Ruiz 3rd', [['3rd', 'III']], []],
     ['Ana Ruiz II', [['II', '2nd']], []],
+    ['Ana Ruiz IV', [['IV', '4th']], []],
+    ['Ana Ruiz IV.', [['IV.', '4th']], []],
+    ['Karim Rahman MD', [['MD', 'M.D.']], []],
+    ['Chika Grace MBA', [['MBA', 'M.B.A.']], []],
+    ['Thomas Lee EdD', [['EdD', 'Ed.D.']], []],
     ['Professor Rajesh Kumar', [], [['Professor', 'Prof']]],
     ['Assistant Ana Ruiz', [], [['Assistant', 'Asst', 'Assist']]],
     ['Dra. Ana Ruiz', [], [['Dra', 'Dr']]],

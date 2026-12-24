@@ -14,12 +14,12 @@ describe('typedOnlyNotice', () => {
     [
       ['affiliation'],
       undefined,
-      'affiliation matched only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.',
+      'affiliation matched only as typed, without accent, apostrophe, or other spelling variants, because adding them would make the request longer than ORCID accepts.',
     ],
     [
       ['credit names', 'the affiliation'],
       undefined,
-      'credit names and the affiliation matched only as typed, without accent or apostrophe variants, because adding them would make the request longer than ORCID accepts.',
+      'credit names and the affiliation matched only as typed, without accent, apostrophe, or other spelling variants, because adding them would make the request longer than ORCID accepts.',
     ],
     [
       [],
@@ -29,18 +29,18 @@ describe('typedOnlyNotice', () => {
     [
       ['given_name', 'family_name', 'keyword'],
       'doi',
-      'given_name, family_name, and keyword matched only as typed, without accent or apostrophe variants, and doi only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.',
+      'given_name, family_name, and keyword matched only as typed, without accent, apostrophe, or other spelling variants, and doi only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.',
     ],
   ])('names %j and DOI %j', (texts, doi, notice) => {
     expect(typedOnlyNotice(texts, doi)).toBe(notice);
   });
 });
 
-describe('accentsLeftOutNotice (#130)', () => {
-  it('names each value, and is empty when there is none', () => {
+describe('accentsLeftOutNotice (#130, #137)', () => {
+  it('names each value with dual length/accent recovery guidance, and is empty when there is none', () => {
     expect(accentsLeftOutNotice([])).toBe('');
     expect(accentsLeftOutNotice(['family_name', 'affiliation'])).toBe(
-      'family_name and affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: type any accents your input leaves out.',
+      'family_name and affiliation matched as typed, without accents, and with either apostrophe, but in no other spelling, because adding the rest would make the request longer than ORCID accepts: shorten the longest value so every spelling fits, or type any missing accents.',
     );
   });
 });

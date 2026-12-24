@@ -5,7 +5,8 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError, timeout } from '@cyanheads/mcp-ts-core/errors';
+import { getServerConfig, loadedServerConfig, type ServerConfig } from '@/config/server-config.js';
 import { indexedPlaceholderNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
 import {
   accentsLeftOutNotice,
@@ -51,10 +52,26 @@ import {
 import type { CsvInstitutionSplit, ExpandedSearchResponse } from '@/services/orcid/types.js';
 
 /** The ORCID Public API rejects `start` beyond this offset for unauthenticated requests. */
-const MAX_START = 10_000;
+const MAX_START_ANONYMOUS = 10_000;
 
 /** The ORCID Public API rejects `rows` above this; a larger request is clamped with a notice. */
 const MAX_ROWS = 1000;
+
+/**
+ * Largest `start` offset ORCID Solr accepts without 32-bit signed int overflow on `start + rows`
+ * (`2^31 - 1 - MAX_ROWS`), used when Public API client credentials are configured (#147).
+ */
+const MAX_START_CREDENTIALED = 2_147_483_647 - MAX_ROWS;
+
+/** True when `config` carries ORCID Public API client credentials. */
+function hasClientCredentials(config: ServerConfig | undefined): boolean {
+  return config?.credentials !== undefined;
+}
+
+/** Maximum legal `start` offset for `config`; anonymous cap while no config is loaded. */
+function maxStartFor(config: ServerConfig | undefined): number {
+  return hasClientCredentials(config) ? MAX_START_CREDENTIALED : MAX_START_ANONYMOUS;
+}
 
 /**
  * The free-text fields, in input order, each with a valid value for the `unsearchable_value`
@@ -178,13 +195,23 @@ function initialsClause(name: string, field: string, value: string): string | un
     : undefined;
 }
 
+/** True when a structured text input names a personal-name field (given or family name). */
+const isPersonalNameField = (name: string) => name === 'given_name' || name === 'family_name';
+
+/** True when a structured text input may be stored with HTML character references (`&amp;`, etc.). */
+const hasReferenceField = (name: string) => name === 'affiliation' || name === 'keyword';
+
 /** One clause per supplied text field, matching the spellings the value itself gives. */
 function textClauses(input: SearchFields, spelling: Spelling): string[] {
   return TEXT_FIELDS.flatMap(([name, field]) => {
     const value = input[name]?.trim();
     if (!value) return [];
+    const options = isPersonalNameField(name)
+      ? { personalName: true, joinedWeights: { typed: '^4' } }
+      : undefined;
     return [
-      initialsClause(name, field, value) ?? `${field}:${phraseSpellings(value, '', spelling)}`,
+      initialsClause(name, field, value) ??
+        `${field}:${phraseSpellings(value, '', spelling, options)}`,
     ];
   });
 }
@@ -193,12 +220,13 @@ function textClauses(input: SearchFields, spelling: Spelling): string[] {
 function hasMoreSpellings(name: string, field: string, raw: string | undefined): boolean {
   const value = raw?.trim();
   if (!value || initialsClause(name, field, value)) return false;
-  return takesAccents(value) || (name === 'affiliation' && referencePhrases(value) !== undefined);
+  return takesAccents(value) || (hasReferenceField(name) && referencePhrases(value) !== undefined);
 }
 
 /**
- * {@link textClauses} matching every spelling a record may hold: the accented ones (#130), and for
- * an affiliation the ones with character references (#127).
+ * {@link textClauses} matching every spelling a record may hold: the accented ones (#130), plain
+ * personal-name variants (`&apos;`, hyphen-joined) beside them (#144, #145), and for affiliations
+ * and keywords the ones with character references (#127, #145).
  */
 function everySpellingClauses(input: SearchFields): string[] {
   return TEXT_FIELDS.flatMap(([name, field]) => {
@@ -206,7 +234,10 @@ function everySpellingClauses(input: SearchFields): string[] {
     if (!value) return [];
     return [
       initialsClause(name, field, value) ??
-        everySpellingClause(field, value, { references: name === 'affiliation' }),
+        everySpellingClause(field, value, {
+          references: hasReferenceField(name),
+          personalName: isPersonalNameField(name),
+        }),
     ];
   });
 }
@@ -329,7 +360,7 @@ function widestQuery(
 export const orcidSearchResearchers = tool('orcid_search_researchers', {
   title: 'Search ORCID Researchers',
   description:
-    'Search the ORCID registry using structured field parameters or raw Solr syntax. Provide at least one non-blank search field; all provided structured params are ANDed together. The `query` field adds raw Solr syntax, ANDed with the structured params as one group. Returns ORCID iDs with inline name and institution data, including separate current and past institution names on non-empty pages — no follow-up profile fetches needed for basic disambiguation. For ranked disambiguation of an ambiguous author name, use orcid_resolve_researcher instead. Continue a page from nextStart; the ORCID Public API pages only the first 10,000 matches, so narrow the query to reach the rest.',
+    'Search the ORCID registry using structured field parameters or raw Solr syntax. Provide at least one non-blank search field; all provided structured params are ANDed together. The `query` field adds raw Solr syntax, ANDed with the structured params as one group. Returns ORCID iDs with inline name and institution data, including separate current and past institution names on non-empty pages — no follow-up profile fetches needed for basic disambiguation. For ranked disambiguation of an ambiguous author name, use orcid_resolve_researcher instead. Continue a page from nextStart; anonymous ORCID Public API deployments cap paging at offset 10,000 (partition with profile-submission-date ranges or configure client credentials to page past it).',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z
@@ -338,13 +369,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          "Researcher's given name, as a phrase in the given names. An unaccented name finds every accented spelling (Joao finds João), an accented one finds itself and its unaccented spelling, and a straight or curly apostrophe finds either. For initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's given name, as a phrase in the given names. An unaccented name finds every accented spelling (Joao finds João), an accented one finds itself and its unaccented spelling, a straight or curly apostrophe finds either and records stored with &apos;, and a hyphenated non-initial name also finds the joined spelling (Xiao-Ming finds Xiaoming) with the typed spelling ranked first. For initials such as J. A. and J.-L., matches one given-name prefix per letter. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       family_name: z
         .string()
         .optional()
         .describe(
-          "Researcher's family (last) name, as a phrase in the family name. An unaccented name finds every accented spelling (Muller finds Müller), an accented one finds itself and its unaccented spelling, and a straight or curly apostrophe finds either (D'Souza finds D’Souza). Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Researcher's family (last) name, as a phrase in the family name. An unaccented name finds every accented spelling (Muller finds Müller), an accented one finds itself and its unaccented spelling, a straight or curly apostrophe finds either and records stored with &apos; (D'Souza finds D’Souza and O'Neill finds O&apos;Neill), and a hyphenated non-initial name also finds the joined spelling (Al-Mansoor finds Almansoor) with the typed spelling ranked first. Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       affiliation: z
         .string()
@@ -356,7 +387,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          "Keyword to search in the researcher's keyword fields, as a phrase. An unaccented keyword finds every accented spelling, an accented one finds itself and its unaccented spelling, and a straight or curly apostrophe finds either. Blank means unset; a value with no letter, digit, or emoji is rejected.",
+          "Keyword to search in the researcher's keyword fields, as a phrase. An unaccented keyword finds every accented spelling, an accented one finds itself and its unaccented spelling, a straight or curly apostrophe finds either, and punctuation such as & also matches records stored with HTML character references (R&D finds R&amp;D). Blank means unset; a value with no letter, digit, or emoji is rejected.",
         ),
       // A blank or whitespace-only value from a form client means "unset": it trims to '',
       // which the pattern admits and buildSolrQuery skips. The pattern also admits padding, so
@@ -427,7 +458,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .string()
         .optional()
         .describe(
-          'Raw Solr query string. Sent as written when it is the only field; beside structured params it is ANDed as one parenthesized group, so a top-level OR keeps its alternatives (an exclusion-only query such as -keyword:x is ANDed ungrouped). Supports all ORCID Solr fields and boolean operators.',
+          'Raw Solr query string. Sent as written when it is the only field; beside structured params it is ANDed as one parenthesized group, so a top-level OR keeps its alternatives (an exclusion-only query such as -keyword:x is ANDed ungrouped). Supports all ORCID Solr fields and boolean operators — including profile-submission-date / profile-last-modified-date ranges and orcid:(0000-0001-8781-9753 OR 0000-0002-5263-6487) to batch contributor iDs from orcid_get_work_detail (up to ~300 bare iDs per call).',
         ),
       rows: z
         .number()
@@ -442,11 +473,34 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         .number()
         .int()
         .min(0)
-        .max(10000)
+        .check(({ issues, value }) => {
+          const config = getServerConfig();
+          const maximum = maxStartFor(config);
+          if (value <= maximum) return;
+          issues.push({
+            code: 'too_big',
+            origin: 'number',
+            maximum,
+            inclusive: true,
+            input: value,
+            message: hasClientCredentials(config)
+              ? `Offset start must be at most ${maximum.toLocaleString('en-US')}.`
+              : `Offset start must be at most ${MAX_START_ANONYMOUS.toLocaleString('en-US')} without ORCID client credentials. Configure ORCID_CLIENT_ID and ORCID_CLIENT_SECRET to page past 10,000, or partition the query (for example with profile-submission-date ranges).`,
+          });
+        })
         .default(0)
-        .describe(
-          'Pagination offset (0-based), 0–10,000. The ORCID Public API rejects start > 10,000 for unauthenticated requests.',
-        ),
+        // Getters, so the schema `tools/list` builds after startup states the configured bound.
+        // They also run while this module is imported, before any config is loaded.
+        .meta({
+          get description() {
+            return hasClientCredentials(loadedServerConfig())
+              ? `Pagination offset (0-based), 0–${MAX_START_CREDENTIALED.toLocaleString('en-US')}. Client credentials are configured, so paging continues past 10,000; very deep offsets can still be slow or time out, in which case partition the query with profile-submission-date ranges.`
+              : 'Pagination offset (0-based), 0–10,000. Without ORCID client credentials, the ORCID Public API rejects start > 10,000; configure ORCID_CLIENT_ID and ORCID_CLIENT_SECRET to page deeper or partition the query with profile-submission-date ranges.';
+          },
+          get maximum() {
+            return maxStartFor(loadedServerConfig());
+          },
+        }),
     })
     // A search with nothing to search on would run as a match-all over the whole registry.
     .superRefine((input, ctx) => {
@@ -459,6 +513,19 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         });
       }
     }),
+
+  inputAliases: {
+    given_names: 'given_name',
+    'given-names': 'given_name',
+    givenNames: 'given_name',
+    first_name: 'given_name',
+    firstName: 'given_name',
+    family_names: 'family_name',
+    'family-names': 'family_name',
+    familyNames: 'family_name',
+    last_name: 'family_name',
+    lastName: 'family_name',
+  },
 
   output: z.object({
     results: z
@@ -473,9 +540,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     nextStart: z
       .number()
       .optional()
-      .describe(
-        'Offset to pass as start on the next call to continue paging. Present only when more matches remain below the ORCID Public API 10,000-offset ceiling; omitted at the final reachable page and when this response already includes the last match.',
-      ),
+      .meta({
+        get description() {
+          return hasClientCredentials(loadedServerConfig())
+            ? 'Offset to pass as start on the next call to continue paging. Present whenever more matches remain after this page; omitted when this response already includes the last match.'
+            : 'Offset to pass as start on the next call to continue paging. Present only when more matches remain below the anonymous ORCID Public API 10,000-offset ceiling; omitted at the final reachable page and when this response already includes the last match.';
+        },
+      }),
   }),
 
   errors: [
@@ -504,16 +575,18 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         'Solr query sent to the ORCID API. For given_name, family_name, affiliation, and keyword it leaves out the accented and character-reference spellings the search also matched, unless the notice says they were not searched, so numFound can exceed what this query matches alone: page with the same inputs and start.',
       ),
     numFound: z.number().describe('Total number of matching records in ORCID (before pagination).'),
-    truncated: z
-      .boolean()
-      .describe(
-        "True when numFound exceeds the ORCID Public API's 10,000-offset retrieval ceiling, so some matches cannot be paged to with the current query. Narrow or partition the query to reach them.",
-      ),
+    truncated: z.boolean().meta({
+      get description() {
+        return hasClientCredentials(loadedServerConfig())
+          ? `True only when numFound exceeds ORCID Solr's ${MAX_START_CREDENTIALED.toLocaleString('en-US')}-offset ceiling; false for normal credentialed searches since client credentials lift the anonymous 10,000-offset cap.`
+          : "True when numFound exceeds the anonymous ORCID Public API's 10,000-offset retrieval ceiling, so some matches cannot be paged to with the current query. Configure ORCID client credentials or narrow/partition the query (for example with profile-submission-date ranges) to reach them.";
+      },
+    }),
     notice: z
       .string()
       .optional()
       .describe(
-        "Requested/effective rows disclosure, the given_name, family_name, affiliation, or keyword matched without the accents its value leaves out, or it or the doi matched only as typed, because its other spellings (for doi, the percent-encoded and character-reference ones of its punctuation) would make the request longer than ORCID accepts, recovery guidance for empty results, past-end pagination, or the 10,000-offset retrieval ceiling, the iDs on this page that ORCID's search index lists under its deactivation placeholder instead of a name (their givenNames and familyNames are omitted; orcid_get_profile shows each record's current state), and current/past institution breakdown unavailability notices.",
+        "Requested/effective rows disclosure, the given_name, family_name, affiliation, or keyword matched without the spellings its value leaves out (accents or character references), or it or the doi matched only as typed, because its other spellings (for doi, the percent-encoded and character-reference ones of its punctuation) would make the request longer than ORCID accepts, recovery guidance for empty results, past-end pagination, or the anonymous 10,000-offset retrieval ceiling, the iDs on this page that ORCID's search index lists under its deactivation placeholder instead of a name (their givenNames and familyNames are omitted; orcid_get_profile shows each record's current state), and current/past institution breakdown unavailability notices.",
       ),
   },
 
@@ -559,6 +632,23 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     try {
       response = await service.expandedSearch({ q: sent, rows, start: input.start }, ctx);
     } catch (err) {
+      if (
+        !isAbortError(err, ctx.signal) &&
+        input.start > MAX_START_ANONYMOUS &&
+        err instanceof McpError &&
+        err.code === JsonRpcErrorCode.Timeout
+      ) {
+        throw timeout(
+          err.message,
+          {
+            ...err.data,
+            recovery: {
+              hint: 'Deep pagination offsets can time out in ORCID Solr. Partition the query with non-overlapping profile-submission-date ranges (for example profile-submission-date:[2019-01-01T00:00:00Z TO 2020-01-01T00:00:00Z}) or add constraints so each slice stays shallow.',
+            },
+          },
+          { cause: err },
+        );
+      }
       // The raw `query` passthrough is the usual cause of a search ORCID rejects, so the
       // contract's recovery hint leads with it.
       if (passesThrough(err, ctx.signal)) throw err;
@@ -606,11 +696,13 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
       csvNotice = `Current and past institution breakdown was unavailable for ${missingCsvRows} of ${pageRows.length} returned ${pageRows.length === 1 ? 'result' : 'results'}; ${missingCsvRows === 1 ? 'that row includes' : 'those rows include'} combined institutionNames only.`;
     }
 
+    const config = getServerConfig();
+    const credentialed = hasClientCredentials(config);
+    const maxStart = maxStartFor(config);
     const numFound = response.numFound;
-    // numFound above the public API's 10,000-offset ceiling means some matches can never
-    // be paged to with the current query — a corpus-level truncation, distinct from a
-    // per-page row cap.
-    const truncated = numFound > MAX_START;
+    // numFound above the active offset ceiling means some matches can never be paged to with
+    // the current query — a corpus-level truncation, distinct from a per-page row cap.
+    const truncated = numFound > maxStart;
     const resultNotice =
       numFound === 0
         ? joinNotices(
@@ -621,7 +713,9 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         : response.results.length === 0 && input.start > 0 && input.start >= numFound
           ? `Offset ${input.start} exceeds numFound (${numFound}). Reduce start to page through results.`
           : truncated
-            ? `ORCID reports ${numFound.toLocaleString('en-US')} matches, but the public API cannot page beyond offset 10,000. Narrow or partition the query with additional structured fields or raw Solr constraints to retrieve the remaining records.`
+            ? credentialed
+              ? `ORCID reports ${numFound.toLocaleString('en-US')} matches, beyond the maximum offset ${MAX_START_CREDENTIALED.toLocaleString('en-US')}. Partition the query with non-overlapping profile-submission-date ranges or additional constraints to retrieve the remaining records.`
+              : `ORCID reports ${numFound.toLocaleString('en-US')} matches, but unauthenticated Public API requests cannot page beyond offset 10,000. Configure ORCID_CLIENT_ID and ORCID_CLIENT_SECRET to page past 10,000, or partition the query with non-overlapping profile-submission-date ranges (for example profile-submission-date:[2019-01-01T00:00:00Z TO 2020-01-01T00:00:00Z}) or additional constraints.`
             : undefined;
 
     const notice = joinNotices(
@@ -633,9 +727,9 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
     );
     const returned = results.length;
     // Next legal offset: just past the last returned result. Offered only while another
-    // page both holds more matches and stays within the 10,000-offset ceiling.
+    // page both holds more matches and stays within the active offset ceiling.
     const endStart = input.start + returned;
-    const hasNextPage = endStart < numFound && endStart <= MAX_START;
+    const hasNextPage = endStart < numFound && endStart <= maxStart;
 
     ctx.log.info('orcid_search_researchers completed', { numFound, returned });
 

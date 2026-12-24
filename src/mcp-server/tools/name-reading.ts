@@ -209,9 +209,10 @@ export type NameReading = {
    */
   typed: string;
   /**
-   * The phrases the exact stage searches: `typed`, and with a title typed before the family name
-   * ("Dr. med. Schwarz, Silke") the reordered input as well, since most records hold a title in the
-   * given name but some hold it in the family name, where only the reordered phrase finds them.
+   * The phrases the exact stage searches: `typed`, with a comma-reordered generational suffix also
+   * after the given name ("Alfredo Jr. Sanchez" for "Sanchez, Alfredo Jr." or "Sanchez, Alfredo,
+   * Jr.", #140), and with a title typed before the family name ("Dr. med. Schwarz, Silke") the
+   * reordered input as well, since some records hold the title in the family name.
    */
   phrases: readonly string[];
   /** The name words alone; the same as `typed` when nothing was left out. */
@@ -221,9 +222,10 @@ export type NameReading = {
   /** The titles left out, as typed, without a period at their end. */
   titles: readonly string[];
   /**
-   * The full names that match the input exactly: as typed, with its suffixes after the name, and
-   * without its credentials and titles. One without its generational suffix is not among them: that
-   * can be another person, the father of a `Jr.`
+   * The full names that match the input exactly: as typed, with its suffixes after the name,
+   * without its credentials and titles, and (for a comma-reordered generational suffix, #140) with
+   * the generational suffix after the given name. One without its generational suffix is not among
+   * them: that can be another person, the father of a `Jr.`
    */
   exact: readonly string[];
 };
@@ -291,26 +293,49 @@ export function readName(input: string): NameReading {
   const typedParts = commaParts(input);
   const parts = readParts(typedParts);
   if (parts.every(({ rest }, i) => rest === typedParts[i])) return unchanged;
-  const name = reorderCommaName(parts.flatMap(({ rest }) => rest || []).join(', '));
+  const restParts = parts.flatMap(({ rest }) => rest || []);
+  const name = reorderCommaName(restParts.join(', '));
   if (searchableNameWords(name).length < 2) return unchanged;
 
+  const leads = parts.flatMap(({ lead }) => lead || []);
   const suffixes = parts.flatMap((part) => part.suffixes);
   const titles = parts.flatMap((part) => part.titles);
   const generations = suffixes.filter(isGeneration);
+  const credentials = suffixes.filter((suffix) => !isGeneration(suffix));
+  const capitals = givenAsCapitals(parts);
   // With a comma, the reordered input can put a suffix first or keep a "Family, Given, Jr." order.
   // Name words still split by a comma have no given-family reading, so they stay as typed.
   const typed =
-    parts.length === 1 || name.includes(',') || givenAsCapitals(parts)
+    parts.length === 1 || name.includes(',') || capitals
       ? reordered
-      : [...parts.flatMap(({ lead }) => lead || []), name, ...suffixes].join(' ');
-  return {
-    typed,
-    phrases: typed !== reordered && parts[0]?.titles.length ? [typed, reordered] : [typed],
-    name,
-    suffixes,
-    titles,
-    exact: [typed, [name, ...suffixes].join(' '), [name, ...generations].join(' ')],
-  };
+      : [...leads, name, ...suffixes].join(' ');
+  const [family, given] =
+    parts.length > 1 && restParts.length === 2 && generations.length > 0 && !capitals
+      ? restParts
+      : [];
+  // Comma-reordered generational suffixes are also stored in given-names ("Alfredo Jr." / "Sanchez", #140).
+  const givenSuffix =
+    family && given
+      ? [...leads, given, ...generations, family, ...credentials].join(' ')
+      : undefined;
+  const givenSuffixCore = family && given ? [given, ...generations, family].join(' ') : undefined;
+  const phrases = [
+    ...new Set([
+      typed,
+      ...(givenSuffix ? [givenSuffix] : []),
+      ...(typed !== reordered && parts[0]?.titles.length ? [reordered] : []),
+    ]),
+  ];
+  const exact = [
+    ...new Set([
+      typed,
+      [name, ...suffixes].join(' '),
+      [name, ...generations].join(' '),
+      ...(givenSuffix ? [givenSuffix] : []),
+      ...(givenSuffixCore ? [givenSuffixCore] : []),
+    ]),
+  ];
+  return { typed, phrases, name, suffixes, titles, exact };
 }
 
 /**
@@ -353,11 +378,14 @@ const SPELLINGS: readonly (readonly string[])[] = [
 ];
 
 /**
- * Spellings searched only as typed. Alone, `PD` is a pair of initials to ORCID's index (`PD Sharma`);
- * {@link readName} reads it as the title only before `Dr.`, so a record holding it counts in the sort,
- * but searching it for a typed `Priv.-Doz.` would rank records by initials.
+ * Spellings searched only as typed, keyed by {@link indexedAs} so punctuated siblings (`M.D.`,
+ * `M.B.A.`, `Ed.D.`) still expand when the capitals form is typed (#139). ORCID's index is
+ * case-insensitive, so adding bare `MD`, `MBA`, `EdD`, `II`, or `IV` would rank records holding
+ * `Md`, `Mba`, `Edd`, `Ii`, or `Iv`, and `PD` alone ranks initials (`PD Sharma`); {@link readName}
+ * reads each only in capitals (or before `Dr.`), so records that truly hold it still count in the
+ * sort and grade identically via {@link affixKey}.
  */
-const TYPED_ONLY = new Set(['pd']);
+const TYPED_ONLY = new Set(['edd', 'ii', 'iv', 'mba', 'md', 'pd']);
 
 /** A suffix, credential, or title without its periods and spaces, in lowercase: `Ph. D.` is `phd`. */
 const foldAffix = (word: string) => word.replace(/[.\s]/g, '').toLowerCase();
@@ -423,7 +451,7 @@ function spellingGroups(typed: readonly (readonly [string, ...string[]])[]): str
     const group = groups.get(key) ?? new Map<string, string>();
     groups.set(key, group);
     const others = (SPELLING_SETS.get(foldAffix(affix)) ?? []).filter(
-      (spelling) => !TYPED_ONLY.has(foldAffix(spelling)),
+      (spelling) => !TYPED_ONLY.has(indexedAs(spelling)),
     );
     for (const spelling of [affix, ...others, ...given]) {
       const indexed = indexedAs(spelling);
