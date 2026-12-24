@@ -169,13 +169,8 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
             reviewerRole: z
               .string()
               .optional()
-              .describe(
-                'Reviewer role (e.g. reviewer, editor, chair, organizer, co-investigator, co-reviewer).',
-              ),
-            reviewType: z
-              .string()
-              .optional()
-              .describe('Review type (e.g. review, evaluation, grant-review, editor-report).'),
+              .describe('Reviewer role (reviewer, editor, member, chair, or organizer).'),
+            reviewType: z.string().optional().describe('Review type (review or evaluation).'),
             completionDate: z
               .string()
               .optional()

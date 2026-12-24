@@ -37,7 +37,7 @@
         },
         {
           "name": "ORCID_CLIENT_ID",
-          "description": "ORCID Public API client ID, from Developer Tools on your ORCID record. Set with ORCID_CLIENT_SECRET to read under your client's quota of 100,000 requests a day instead of the anonymous 25,000 per IP address; leave both unset for anonymous access.",
+          "description": "ORCID Public API client ID, from Developer Tools on your ORCID record. Set with ORCID_CLIENT_SECRET to read under your client's quota of 100,000 requests a day instead of the anonymous 25,000 per IP address and lift search start past 10,000; leave both unset for anonymous access.",
           "format": "string",
           "isRequired": false
         },
@@ -110,7 +110,7 @@
         },
         {
           "name": "ORCID_CLIENT_ID",
-          "description": "ORCID Public API client ID, from Developer Tools on your ORCID record. Set with ORCID_CLIENT_SECRET to read under your client's quota of 100,000 requests a day instead of the anonymous 25,000 per IP address; leave both unset for anonymous access.",
+          "description": "ORCID Public API client ID, from Developer Tools on your ORCID record. Set with ORCID_CLIENT_SECRET to read under your client's quota of 100,000 requests a day instead of the anonymous 25,000 per IP address and lift search start past 10,000; leave both unset for anonymous access.",
           "format": "string",
           "isRequired": false
         },

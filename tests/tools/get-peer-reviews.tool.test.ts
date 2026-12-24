@@ -430,6 +430,31 @@ describe('orcidGetPeerReviews', () => {
     expect(JSON.stringify(groupIssn)).toContain('the key to the journal');
   });
 
+  it('describes reviewType and reviewerRole using only ORCID v3.0 XSD values (#146)', () => {
+    const outputSchema = z.toJSONSchema(orcidGetPeerReviews.output) as unknown as {
+      properties: {
+        peerReviews: {
+          items: {
+            properties: {
+              reviewType: { description: string };
+              reviewerRole: { description: string };
+            };
+          };
+        };
+      };
+    };
+    const { reviewType, reviewerRole } = outputSchema.properties.peerReviews.items.properties;
+
+    expect(reviewType.description).toContain('review');
+    expect(reviewType.description).toContain('evaluation');
+    expect(reviewType.description).not.toMatch(/grant-review|editor-report/i);
+
+    for (const role of ['reviewer', 'editor', 'member', 'chair', 'organizer']) {
+      expect(reviewerRole.description).toContain(role);
+    }
+    expect(reviewerRole.description).not.toMatch(/co-investigator|co-reviewer/i);
+  });
+
   it('formats review with unknown organization as "Unknown organization"', () => {
     const output = orcidGetPeerReviews.output.parse({
       orcidId: '0000-0002-1825-0097',
