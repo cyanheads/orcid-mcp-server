@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.8](changelog/0.4.x/0.4.8.md) — 2026-12-23
+
+Pure-CJK, hyphenated, and entity-encoded name search; one-surname byline and comma-suffix resolver fixes; per-section affiliation fetches, translated titles, newest-first works, search inputAliases, and credentialed deep paging past offset 10,000.
+
 ## [0.4.7](changelog/0.4.x/0.4.7.md) — 2026-12-21
 
 A typed PhD, Prof., or Jr. is searched and ranked in every spelling records hold it in; "Smith, Jr" searches the exact phrase "Smith Jr" does; the resolver notice names every search that left spellings out. Optional ORCID_CLIENT_ID and ORCID_CLIENT_SECRET raise the daily quota.
