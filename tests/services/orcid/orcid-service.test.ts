@@ -1357,11 +1357,9 @@ describe('OrcidService — a deprecated iD resolves to its primary record (#80)'
     },
     {
       name: 'getAffiliations',
-      path: 'activities',
+      path: 'employments',
       body: {
-        employments: {
-          'affiliation-group': [{ summaries: [{ 'employment-summary': { source: byPrimary } }] }],
-        },
+        'affiliation-group': [{ summaries: [{ 'employment-summary': { source: byPrimary } }] }],
       },
       call: (s, id) => s.getAffiliations(id, ['employment'], ctx()),
       source: (data: { sources: { selfAsserted: boolean }[] }[]) => data[0]?.sources[0],
@@ -1675,4 +1673,402 @@ describe('OrcidService — csvSearch (#95)', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+});
+
+describe('OrcidService — getAffiliations per-section fetching (#149)', () => {
+  const realFetch = globalThis.fetch;
+  const BASE = getServerConfig().orcidApiBaseUrl.replace(/\/$/, '');
+  const ID = '0000-0002-8635-8390';
+  const DEPRECATED = '0000-0002-7759-8499';
+  const PRIMARY = '0000-0001-8143-9338';
+  const OTHER_PRIMARY = '0009-0000-0000-0009';
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const newService = () => new OrcidService(appConfig, storage);
+
+  function sectionBody(
+    summaryKey: string,
+    role?: string,
+    sourceOrcid?: string,
+    pathSuffix = 'employments',
+  ) {
+    return {
+      'last-modified-date': role ? { value: 1793002136535 } : null,
+      'affiliation-group': role
+        ? [
+            {
+              summaries: [
+                {
+                  [summaryKey]: {
+                    'role-title': role,
+                    organization: { name: `Org for ${role}` },
+                    ...(sourceOrcid && {
+                      source: {
+                        'source-orcid': { path: sourceOrcid },
+                        'source-name': { value: 'Researcher' },
+                      },
+                    }),
+                  },
+                },
+              ],
+            },
+          ]
+        : [],
+      path: `/${sourceOrcid ?? ID}/${pathSuffix}`,
+    };
+  }
+
+  function redirectedResponse(body: unknown, finalUrl: string): Response {
+    const response = Response.json(body);
+    Object.defineProperties(response, {
+      redirected: { value: true },
+      url: { value: finalUrl },
+    });
+    return response;
+  }
+
+  it('fetches only /employments and /educations (2 requests, never /activities) for default types', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === `${BASE}/${ID}/employments`) {
+        return Response.json(sectionBody('employment-summary', 'Professor', ID, 'employments'));
+      }
+      if (url === `${BASE}/${ID}/educations`) {
+        return Response.json(sectionBody('education-summary', undefined, ID, 'educations'));
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await newService().getAffiliations(
+      ID,
+      ['employment', 'education'],
+      createMockContext(),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${BASE}/${ID}/employments`,
+      `${BASE}/${ID}/educations`,
+    ]);
+    expect(result.orcidId).toBe(ID);
+    expect(result.data).toHaveLength(1);
+    expect(result.data[0]).toMatchObject({
+      type: 'employment',
+      role: 'Professor',
+      sources: [{ name: 'Researcher', selfAsserted: true }],
+    });
+  });
+
+  it('expands all to all 7 section endpoints in canonical order (7 requests) regardless of extra selectors', async () => {
+    const sections = [
+      ['employments', 'employment-summary', 'employment'],
+      ['educations', 'education-summary', 'education'],
+      ['invited-positions', 'invited-position-summary', 'invited-positions'],
+      ['distinctions', 'distinction-summary', 'distinctions'],
+      ['memberships', 'membership-summary', 'memberships'],
+      ['qualifications', 'qualification-summary', 'qualifications'],
+      ['services', 'service-summary', 'services'],
+    ] as const;
+    const byUrl = new Map(
+      sections.map(([path, key, type]) => [
+        `${BASE}/${ID}/${path}`,
+        sectionBody(key, `role-${type}`, ID, path),
+      ]),
+    );
+    const fetchMock = vi.fn(async (url: string) => {
+      const body = byUrl.get(url);
+      if (!body) throw new Error(`Unexpected URL: ${url}`);
+      return Response.json(body);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await newService().getAffiliations(
+      ID,
+      ['education', 'all', 'employment', 'all'],
+      createMockContext(),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(7);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(
+      sections.map(([path]) => `${BASE}/${ID}/${path}`),
+    );
+    expect(result.data.map((a) => [a.type, a.role])).toEqual(
+      sections.map(([, , type]) => [type, `role-${type}`]),
+    );
+  });
+
+  it('deduplicates explicit selectors in first-occurrence order (1 request per unique section)', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === `${BASE}/${ID}/educations`) {
+        return Response.json(sectionBody('education-summary', 'PhD', ID, 'educations'));
+      }
+      if (url === `${BASE}/${ID}/employments`) {
+        return Response.json(sectionBody('employment-summary', 'Professor', ID, 'employments'));
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await newService().getAffiliations(
+      ID,
+      ['education', 'employment', 'education', 'employment'],
+      createMockContext(),
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `${BASE}/${ID}/educations`,
+      `${BASE}/${ID}/employments`,
+    ]);
+    expect(result.data.map((a) => a.type)).toEqual(['education', 'employment']);
+  });
+
+  it.each([
+    [
+      '404 not found',
+      () => Response.json({ 'error-code': 9016 }, { status: 404 }),
+      JsonRpcErrorCode.NotFound,
+      undefined,
+    ],
+    [
+      '409 locked',
+      () => Response.json({ 'error-code': 9018 }, { status: 409 }),
+      JsonRpcErrorCode.Conflict,
+      'record_locked',
+    ],
+    [
+      'schema mismatch',
+      () => Response.json({ 'affiliation-group': 'not-an-array' }),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'invalid_upstream_response',
+    ],
+  ] as const)(
+    'aborts sibling in-flight requests on first %s failure and propagates the real error',
+    async (_label, failResponse, expectedCode, expectedReason) => {
+      let siblingSignal: AbortSignal | undefined;
+      let siblingAborted = false;
+      const fetchMock = vi.fn((url: string, init?: RequestInit): Promise<Response> => {
+        if (url === `${BASE}/${ID}/employments`) {
+          return Promise.resolve(failResponse());
+        }
+        siblingSignal = init?.signal ?? undefined;
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              siblingAborted = true;
+              reject(init.signal?.reason);
+            },
+            { once: true },
+          );
+        });
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      const err = await newService()
+        .getAffiliations(ID, ['employment', 'education'], createMockContext())
+        .catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(McpError);
+      expect(err).toMatchObject({
+        code: expectedCode,
+        ...(expectedReason !== undefined && { data: { reason: expectedReason } }),
+      });
+      expect(siblingSignal?.aborted).toBe(true);
+      expect(siblingAborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('aborts a sibling waiting in retry backoff when another section fails', async () => {
+    vi.useFakeTimers();
+    let educationAttempts = 0;
+    let educationSignal: AbortSignal | undefined;
+    const fetchMock = vi.fn((url: string, init?: RequestInit): Promise<Response> => {
+      if (url === `${BASE}/${ID}/educations`) {
+        educationAttempts++;
+        educationSignal = init?.signal ?? undefined;
+        return Promise.resolve(new Response('unavailable', { status: 503 }));
+      }
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(
+          () => resolve(Response.json({ 'error-code': 9016 }, { status: 404 })),
+          200,
+        );
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(timer);
+            reject(init.signal?.reason);
+          },
+          { once: true },
+        );
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const call = newService()
+      .getAffiliations(ID, ['employment', 'education'], createMockContext())
+      .catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(200);
+    const err = await call;
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(err).toBeInstanceOf(McpError);
+    expect((err as McpError).code).toBe(JsonRpcErrorCode.NotFound);
+    expect(educationAttempts).toBe(1);
+    expect(educationSignal?.aborted).toBe(true);
+  });
+
+  it('propagates caller ctx.signal abort untouched and cancels every in-flight section', async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit): Promise<Response> => {
+      if (init?.signal) signals.push(init.signal);
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const controller = new AbortController();
+    const call = newService()
+      .getAffiliations(
+        ID,
+        ['employment', 'education'],
+        createMockContext({ signal: controller.signal }),
+      )
+      .catch((e: unknown) => e);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signals).toHaveLength(2);
+    expect(signals.every((s) => !s.aborted)).toBe(true);
+
+    controller.abort();
+    const err = await call;
+    expect(err).not.toBeInstanceOf(McpError);
+    expect((err as DOMException).name).toBe('AbortError');
+    expect(signals.every((s) => s.aborted)).toBe(true);
+  });
+
+  it('rejects immediately without fetching when ctx.signal is already aborted', async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const controller = new AbortController();
+    controller.abort();
+
+    const err = await newService()
+      .getAffiliations(
+        ID,
+        ['employment', 'education'],
+        createMockContext({ signal: controller.signal }),
+      )
+      .catch((e: unknown) => e);
+
+    expect(err).not.toBeInstanceOf(McpError);
+    expect((err as DOMException).name).toBe('AbortError');
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('shares the single 25 s call deadline keyed on ctx across parallel sections', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn((url: string, init?: RequestInit): Promise<Response> => {
+      if (url.endsWith('/person')) {
+        return new Promise<Response>((resolve) => {
+          setTimeout(() => resolve(Response.json({ name: null })), 20_000);
+        });
+      }
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const service = newService();
+    const ctx = createMockContext();
+    const personCall = service.getPerson(ID, ctx);
+    await vi.advanceTimersByTimeAsync(20_000);
+    await personCall;
+
+    let settled = false;
+    let err: unknown;
+    service.getAffiliations(ID, ['employment', 'education'], ctx).catch((e: unknown) => {
+      settled = true;
+      err = e;
+    });
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(settled).toBe(true);
+    expect(err).toMatchObject({
+      code: JsonRpcErrorCode.Timeout,
+      data: { reason: 'retry_deadline_exceeded', deadlineMs: 5_000 },
+    });
+  });
+
+  it('agrees on redirected primary iD across parallel sections and computes selfAsserted against it', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === `${BASE}/${DEPRECATED}/employments`) {
+        return redirectedResponse(
+          sectionBody('employment-summary', 'Professor', PRIMARY, 'employments'),
+          `${BASE}/${PRIMARY}/employments`,
+        );
+      }
+      if (url === `${BASE}/${DEPRECATED}/educations`) {
+        return redirectedResponse(
+          sectionBody('education-summary', 'PhD', PRIMARY, 'educations'),
+          `${BASE}/${PRIMARY}/educations`,
+        );
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const result = await newService().getAffiliations(
+      DEPRECATED,
+      ['employment', 'education'],
+      createMockContext(),
+    );
+
+    expect(result.orcidId).toBe(PRIMARY);
+    expect(result.data).toHaveLength(2);
+    expect(result.data.every((a) => a.sources[0]?.selfAsserted === true)).toBe(true);
+  });
+
+  it.each([
+    ['one section redirects and the sibling does not', undefined],
+    ['two sections redirect to different primary iDs', `${BASE}/${OTHER_PRIMARY}/educations`],
+  ] as const)(
+    'fails invalid_upstream_response when parallel sections disagree on primary iD (%s)',
+    async (_label, secondFinalUrl) => {
+      const fetchMock = vi.fn(async (url: string) => {
+        if (url === `${BASE}/${DEPRECATED}/employments`) {
+          return redirectedResponse(
+            sectionBody('employment-summary', 'Professor', PRIMARY, 'employments'),
+            `${BASE}/${PRIMARY}/employments`,
+          );
+        }
+        const body = sectionBody('education-summary', 'PhD', PRIMARY, 'educations');
+        return secondFinalUrl ? redirectedResponse(body, secondFinalUrl) : Response.json(body);
+      });
+      globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+      await expect(
+        newService().getAffiliations(DEPRECATED, ['employment', 'education'], createMockContext()),
+      ).rejects.toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'invalid_upstream_response', retryable: false },
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        `${BASE}/${DEPRECATED}/employments`,
+        `${BASE}/${DEPRECATED}/educations`,
+      ]);
+    },
+  );
 });

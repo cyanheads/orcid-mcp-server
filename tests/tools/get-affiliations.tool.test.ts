@@ -7,7 +7,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidGetAffiliations } from '@/mcp-server/tools/definitions/get-affiliations.tool.js';
-import { normalizeActivities } from '@/services/orcid/normalizers.js';
+import { normalizeAffiliationSection } from '@/services/orcid/normalizers.js';
 
 const mockGetAffiliations = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', async () => {
@@ -113,34 +113,33 @@ describe('orcidGetAffiliations', () => {
     expect(mockGetAffiliations.mock.calls[0]?.[1]).toEqual(['education', 'all', 'employment']);
   });
   it('normalizes repeated selectors and echoes unique selectors on both surfaces', async () => {
-    mockGetAffiliations.mockImplementationOnce(async (_id, types) =>
-      normalizeActivities(
+    mockGetAffiliations.mockImplementationOnce(async (_id, types) => {
+      expect(types).toEqual(['employment']);
+      return normalizeAffiliationSection(
         {
-          employments: {
-            'affiliation-group': [
-              {
-                summaries: [
-                  {
-                    'employment-summary': {
-                      organization: { name: 'Same University' },
-                      'role-title': 'First',
-                    },
+          'affiliation-group': [
+            {
+              summaries: [
+                {
+                  'employment-summary': {
+                    organization: { name: 'Same University' },
+                    'role-title': 'First',
                   },
-                  {
-                    'employment-summary': {
-                      organization: { name: 'Same University' },
-                      'role-title': 'Second',
-                    },
+                },
+                {
+                  'employment-summary': {
+                    organization: { name: 'Same University' },
+                    'role-title': 'Second',
                   },
-                ],
-              },
-            ],
-          },
+                },
+              ],
+            },
+          ],
         },
-        types,
+        'employment',
         '0000-0002-1825-0097',
-      ),
-    );
+      );
+    });
     const result = await runToolContract(orcidGetAffiliations, {
       orcid_id: '0000-0002-1825-0097',
       types: ['employment', 'employment'],
@@ -377,38 +376,36 @@ describe('orcidGetAffiliations', () => {
   it('carries when each entry last changed on ORCID on both surfaces, omitted when ORCID sends none (#123)', async () => {
     const id = '0000-0002-6739-0176';
     mockGetAffiliations.mockResolvedValueOnce(
-      normalizeActivities(
+      normalizeAffiliationSection(
         {
-          employments: {
-            'affiliation-group': [
-              {
-                summaries: [
-                  {
-                    'employment-summary': {
-                      'role-title': 'Dottorandi',
-                      'start-date': {
-                        year: { value: '2018' },
-                        month: { value: '11' },
-                        day: { value: '01' },
-                      },
-                      'end-date': null,
-                      organization: { name: 'Politecnico di MILANO' },
-                      'last-modified-date': { value: 1629745273902 },
+          'affiliation-group': [
+            {
+              summaries: [
+                {
+                  'employment-summary': {
+                    'role-title': 'Dottorandi',
+                    'start-date': {
+                      year: { value: '2018' },
+                      month: { value: '11' },
+                      day: { value: '01' },
                     },
+                    'end-date': null,
+                    organization: { name: 'Politecnico di MILANO' },
+                    'last-modified-date': { value: 1629745273902 },
                   },
-                  {
-                    'employment-summary': {
-                      'role-title': 'Undated change',
-                      organization: { name: 'Politecnico di Milano' },
-                      'last-modified-date': null,
-                    },
+                },
+                {
+                  'employment-summary': {
+                    'role-title': 'Undated change',
+                    organization: { name: 'Politecnico di Milano' },
+                    'last-modified-date': null,
                   },
-                ],
-              },
-            ],
-          },
+                },
+              ],
+            },
+          ],
         },
-        ['employment'],
+        'employment',
         id,
       ),
     );
@@ -461,23 +458,21 @@ describe('orcidGetAffiliations', () => {
   it('labels an end date when no start date was deposited', async () => {
     const id = '0000-0002-1825-0097';
     mockGetAffiliations.mockResolvedValueOnce(
-      normalizeActivities(
+      normalizeAffiliationSection(
         {
-          employments: {
-            'affiliation-group': [
-              {
-                summaries: [
-                  {
-                    'employment-summary': {
-                      'end-date': { year: { value: '2020' }, month: { value: '05' } },
-                    },
+          'affiliation-group': [
+            {
+              summaries: [
+                {
+                  'employment-summary': {
+                    'end-date': { year: { value: '2020' }, month: { value: '05' } },
                   },
-                ],
-              },
-            ],
-          },
+                },
+              ],
+            },
+          ],
         },
-        ['employment'],
+        'employment',
         id,
       ),
     );

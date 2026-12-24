@@ -23,7 +23,8 @@ import { getServerConfig } from '@/config/server-config.js';
 import { CsvSearchParseError, parseCsvSearch } from './csv-search.js';
 import type { NormalizedPerson, NormalizedRecord } from './normalizers.js';
 import {
-  normalizeActivities,
+  AFFILIATION_SECTION_PATHS,
+  normalizeAffiliationSection,
   normalizeBulkWorks,
   normalizeExpandedSearch,
   normalizeFundingDetail,
@@ -35,6 +36,7 @@ import {
   normalizeResearchResourceDetail,
   normalizeResearchResources,
   normalizeWorks,
+  resolveAffiliationTypes,
 } from './normalizers.js';
 import { isValidOrcidId, normalizeOrcidId } from './orcid-id.js';
 import { credentialsRefused, ReadPublicToken, tokenUrlFor } from './orcid-token.js';
@@ -49,6 +51,8 @@ import {
 } from './search-url.js';
 import type {
   Affiliation,
+  AffiliationSectionType,
+  AffiliationType,
   BulkWorkResult,
   CsvInstitutionSplit,
   ExpandedSearchResponse,
@@ -95,19 +99,10 @@ const CALL_DEADLINE_MS = 25_000;
 /** Default per-request ceiling for the secondary `/csv-search/` enrichment call (#95). */
 const CSV_SEARCH_MAX_WAIT_MS = 10_000;
 
+/** Re-exported affiliation type unions from `./types.js`. */
+export type { AffiliationSectionType, AffiliationType };
 /** Re-exported from the shared ORCID iD parser/validator (`./orcid-id.js`). */
 export { normalizeOrcidId };
-
-/** The accepted affiliation types as a union for type-safety. */
-export type AffiliationType =
-  | 'employment'
-  | 'education'
-  | 'invited-positions'
-  | 'distinctions'
-  | 'memberships'
-  | 'qualifications'
-  | 'services'
-  | 'all';
 
 /**
  * A record-section result and the iD ORCID served it under: the requested iD, or the primary
@@ -331,6 +326,7 @@ export class OrcidService {
       accept?: string;
       expectedFormat?: string;
       maxWaitMs?: number;
+      signal?: AbortSignal;
       operation: string;
       parseAttempt: (text: string, response: Response) => T;
     },
@@ -393,7 +389,7 @@ export class OrcidService {
         context: reqCtx,
         baseDelayMs: 1000,
         deadlineMs,
-        signal: ctx.signal,
+        signal: options.signal ?? ctx.signal,
       },
     );
   }
@@ -420,10 +416,11 @@ export class OrcidService {
     endpoint: string,
     ctx: Context,
     schema: z.ZodType<T>,
-    options?: { maxWaitMs?: number },
+    options?: { maxWaitMs?: number; signal?: AbortSignal },
   ): Promise<{ data: T; finalUrl?: string }> {
     const { json, finalUrl } = await this.fetchWithRetry(url, endpoint, ctx, {
       ...(options?.maxWaitMs !== undefined && { maxWaitMs: options.maxWaitMs }),
+      ...(options?.signal !== undefined && { signal: options.signal }),
       operation: 'OrcidService.fetchJson',
       parseAttempt: (text, response) => {
         try {
@@ -465,7 +462,7 @@ export class OrcidService {
     ctx: Context,
     schema: z.ZodType<T>,
     normalize: (raw: T, orcidId: string) => R,
-    options?: { maxWaitMs?: number },
+    options?: { maxWaitMs?: number; signal?: AbortSignal },
   ): Promise<RecordResult<R>> {
     const { data, finalUrl } = await this.fetchJson(
       `${this.baseUrl}/${id}/${section}`,
@@ -604,8 +601,10 @@ export class OrcidService {
   }
 
   /**
-   * Fetch activities and return affiliation sections filtered by types.
-   * Uses a single /activities call instead of per-section fetches.
+   * Fetch the requested affiliation sections in parallel under the call's shared 25 s deadline.
+   * `'all'` expands to all seven sections in canonical order; explicit selectors deduplicate in
+   * first-occurrence order. A failed section cancels sibling in-flight requests and propagates
+   * the first failure, while a caller abort propagates untouched.
    */
   async getAffiliations(
     orcidId: string,
@@ -613,15 +612,53 @@ export class OrcidService {
     ctx: Context,
   ): Promise<RecordResult<Affiliation[]>> {
     const id = normalizeOrcidId(orcidId);
-    ctx.log.debug('ORCID getAffiliations', { orcidId: id, types });
-    return await this.fetchRecord(
-      id,
-      'activities',
-      'activities',
-      ctx,
-      upstreamSchemas.activities,
-      (raw, primaryId) => normalizeActivities(raw, types, primaryId),
-    );
+    const sections = resolveAffiliationTypes(types);
+    ctx.log.debug('ORCID getAffiliations', { orcidId: id, types, sections });
+    ctx.signal.throwIfAborted();
+    if (sections.length === 0) return { orcidId: id, data: [] };
+
+    const batch = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, batch.signal]);
+    let firstError: unknown;
+    let hasError = false;
+    let results: RecordResult<Affiliation[]>[];
+    try {
+      results = await Promise.all(
+        sections.map(async (type) => {
+          const sectionPath = AFFILIATION_SECTION_PATHS[type];
+          try {
+            return await this.fetchRecord(
+              id,
+              sectionPath,
+              sectionPath,
+              ctx,
+              upstreamSchemas.affiliations[type],
+              (raw, primaryId) => normalizeAffiliationSection(raw, type, primaryId),
+              { signal },
+            );
+          } catch (error) {
+            if (!hasError) {
+              hasError = true;
+              firstError = error;
+              batch.abort(error);
+            }
+            throw error;
+          }
+        }),
+      );
+    } catch (error) {
+      if (ctx.signal.aborted) throw ctx.signal.reason;
+      throw hasError ? firstError : error;
+    }
+
+    const primaryId = results[0]?.orcidId ?? id;
+    if (results.some((result) => result.orcidId !== primaryId)) {
+      ctx.log.warning('ORCID affiliation sections resolved to different primary iDs.', {
+        endpoint: 'affiliations',
+      });
+      throw incompatibleResponse();
+    }
+    return { orcidId: primaryId, data: results.flatMap((result) => result.data) };
   }
 
   /**

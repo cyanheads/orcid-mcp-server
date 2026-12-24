@@ -159,7 +159,7 @@ describe('a record ORCID has locked', () => {
       ['/record'],
     ],
     ['orcid_get_works', orcidGetWorks, {}, ['/works']],
-    ['orcid_get_affiliations', orcidGetAffiliations, {}, ['/activities']],
+    ['orcid_get_affiliations', orcidGetAffiliations, {}, ['/employments', '/educations']],
     ['orcid_get_funding', orcidGetFunding, {}, ['/fundings']],
     ['orcid_get_funding with put_code', orcidGetFunding, { put_code: 1 }, ['/funding/1']],
     ['orcid_get_peer_reviews', orcidGetPeerReviews, {}, ['/peer-reviews']],

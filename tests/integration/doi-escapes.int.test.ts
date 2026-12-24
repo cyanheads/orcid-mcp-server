@@ -95,22 +95,22 @@ const UPSTREAM: Record<string, unknown> = {
   },
   fundings: { group: [{ 'funding-summary': [funding] }] },
   'funding/2': funding,
-  activities: {
-    employments: {
-      'affiliation-group': [
-        {
-          summaries: [
-            {
-              'employment-summary': {
-                organization: { name: 'Employer' },
-                'external-ids': ids(ESCAPED),
-              },
+  employments: {
+    'last-modified-date': null,
+    'affiliation-group': [
+      {
+        summaries: [
+          {
+            'employment-summary': {
+              organization: { name: 'Employer' },
+              'external-ids': ids(ESCAPED),
             },
-          ],
-        },
-      ],
-    },
+          },
+        ],
+      },
+    ],
   },
+  educations: { 'last-modified-date': null, 'affiliation-group': [] },
   'peer-reviews': {
     group: [
       {

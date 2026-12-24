@@ -80,6 +80,19 @@ export type RawAffiliationSummary = {
   'last-modified-date'?: undefined | { value?: undefined | number } | null;
 };
 
+/** Individual affiliation section types supported by ORCID section endpoints. */
+export type AffiliationSectionType =
+  | 'employment'
+  | 'education'
+  | 'invited-positions'
+  | 'distinctions'
+  | 'memberships'
+  | 'qualifications'
+  | 'services';
+
+/** Accepted affiliation type selectors, including `'all'` to fetch every section. */
+export type AffiliationType = AffiliationSectionType | 'all';
+
 /**
  * Singular wrapper key ORCID nests each affiliation summary under, one per section.
  * The section names are plural-ish (`invited-positions`, `distinctions`, `services`)
@@ -104,51 +117,10 @@ export type RawAffiliationGroup = {
   summaries?: undefined | RawAffiliationSummaryEntry[];
 };
 
-/** Activities response sections. */
-export type RawActivities = {
+/** Top-level affiliation section response (`/employments`, `/educations`, etc.). */
+export type RawAffiliationSection = {
   'last-modified-date'?: undefined | { value?: undefined | number };
-  employments?:
-    | undefined
-    | {
-        'affiliation-group'?: undefined | RawAffiliationGroup[];
-        'last-modified-date'?: undefined | { value?: undefined | number };
-      };
-  educations?:
-    | undefined
-    | {
-        'affiliation-group'?: undefined | RawAffiliationGroup[];
-        'last-modified-date'?: undefined | { value?: undefined | number };
-      };
-  'invited-positions'?:
-    | undefined
-    | {
-        'affiliation-group'?: undefined | RawAffiliationGroup[];
-        'last-modified-date'?: undefined | { value?: undefined | number };
-      };
-  distinctions?:
-    | undefined
-    | {
-        'affiliation-group'?: undefined | RawAffiliationGroup[];
-        'last-modified-date'?: undefined | { value?: undefined | number };
-      };
-  memberships?:
-    | undefined
-    | {
-        'affiliation-group'?: undefined | RawAffiliationGroup[];
-        'last-modified-date'?: undefined | { value?: undefined | number };
-      };
-  qualifications?:
-    | undefined
-    | {
-        'affiliation-group'?: undefined | RawAffiliationGroup[];
-        'last-modified-date'?: undefined | { value?: undefined | number };
-      };
-  services?:
-    | undefined
-    | {
-        'affiliation-group'?: undefined | RawAffiliationGroup[];
-        'last-modified-date'?: undefined | { value?: undefined | number };
-      };
+  'affiliation-group': RawAffiliationGroup[];
 };
 
 /** External identifier (used in both person and work records). */
@@ -247,6 +219,12 @@ export type RawRecord = {
   person?: undefined | RawPerson;
 };
 
+/** A translated title value and optional language code as ORCID publishes it. */
+export type RawTranslatedTitle = {
+  value?: undefined | string;
+  'language-code'?: undefined | string;
+};
+
 /** Work summary as returned by /works. */
 export type RawWorkSummary = {
   'put-code'?: undefined | number;
@@ -255,7 +233,7 @@ export type RawWorkSummary = {
     | {
         title?: undefined | { value?: undefined | string } | null;
         subtitle?: undefined | { value?: undefined | string } | null;
-        'translated-title'?: undefined | { value?: undefined | string } | null;
+        'translated-title'?: undefined | RawTranslatedTitle | null;
       };
   type?: undefined | string;
   'publication-date'?: undefined | OrcidDate;
@@ -299,7 +277,7 @@ export type RawWorkDetail = {
     | {
         title?: undefined | { value?: undefined | string } | null;
         subtitle?: undefined | { value?: undefined | string } | null;
-        'translated-title'?: undefined | { value?: undefined | string } | null;
+        'translated-title'?: undefined | RawTranslatedTitle | null;
       };
   'journal-title'?: undefined | { value?: undefined | string } | null;
   /** Abstract or short description — stored in short-description by ORCID. */
@@ -361,7 +339,12 @@ export type RawFundingSummary = {
   'put-code'?: undefined | number;
   /** The researcher's ranking of a group's deposits, highest first; deposits often tie. */
   'display-index'?: undefined | string | null;
-  title?: undefined | { title?: undefined | { value?: undefined | string } };
+  title?:
+    | undefined
+    | {
+        title?: undefined | { value?: undefined | string } | null;
+        'translated-title'?: undefined | RawTranslatedTitle | null;
+      };
   type?: undefined | string;
   'start-date'?: undefined | OrcidDate | null;
   'end-date'?: undefined | OrcidDate | null;
@@ -645,10 +628,17 @@ export type Deposit = {
 /** A funding deposit with the dates it records. */
 export type DatedDeposit = Deposit & FundingPeriod;
 
+/** Normalized translated title with the language code ORCID recorded, if any. */
+export type TranslatedTitle = {
+  value: string;
+  language?: string;
+};
+
 /** Normalized work record — one per ORCID work group. */
 export type Work = {
   putCode?: number;
   title?: string;
+  translatedTitle?: TranslatedTitle;
   workType?: string;
   publicationDate?: NormalizedDate;
   journalTitle?: string;
@@ -680,6 +670,7 @@ export type WorkContributor = Contributor & { sequence?: string };
 export type WorkDetail = {
   putCode: number;
   title?: string;
+  translatedTitle?: TranslatedTitle;
   subtitle?: string;
   workType?: string;
   publicationDate?: NormalizedDate;
@@ -709,6 +700,7 @@ export type FundingRecord = {
   /** Detail only: the deposit's free-text funding subtype. */
   organizationDefinedType?: string;
   title?: string;
+  translatedTitle?: TranslatedTitle;
   type?: string;
   funder?: Organization;
   startDate?: NormalizedDate;

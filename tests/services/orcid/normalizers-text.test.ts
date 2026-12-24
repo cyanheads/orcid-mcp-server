@@ -12,7 +12,7 @@
 
 import { assert, describe, expect, it } from 'vitest';
 import {
-  normalizeActivities,
+  normalizeAffiliationSection,
   normalizeBulkWorks,
   normalizeExpandedSearch,
   normalizeFundingDetail,
@@ -24,7 +24,11 @@ import {
   normalizeWorkDetail,
   normalizeWorks,
 } from '@/services/orcid/normalizers.js';
-import type { RawActivities, RawWorkDetail, RawWorkSummary } from '@/services/orcid/types.js';
+import type {
+  RawAffiliationSection,
+  RawWorkDetail,
+  RawWorkSummary,
+} from '@/services/orcid/types.js';
 
 /** Live title of put-code 215949395 — doubled spaces around the `<i>` pair. */
 const IN_VIVO_TITLE = 'Amplified genome editing by  <i>in vivo</i>  editor production';
@@ -119,13 +123,11 @@ describe('work text boundary — unchanged behavior', () => {
 describe('organization, institution, and biography text (#120)', () => {
   /** One employment entry carrying `organization`, `department`, and `role` as given. */
   function employmentWith(summary: Record<string, unknown>) {
-    const [affiliation] = normalizeActivities(
+    const [affiliation] = normalizeAffiliationSection(
       {
-        employments: {
-          'affiliation-group': [{ summaries: [{ 'employment-summary': summary }] }],
-        },
-      } as RawActivities,
-      ['employment'],
+        'affiliation-group': [{ summaries: [{ 'employment-summary': summary }] }],
+      } as RawAffiliationSection,
+      'employment',
       ORCID_ID,
     );
     assert(affiliation);
@@ -429,5 +431,361 @@ describe('work text boundary — markup is stripped to plain text', () => {
     );
     assert(resource);
     expect(resource.title).toBe('Cryo-EM of E. coli ribosomes');
+  });
+});
+
+describe('translatedTitle normalization (#150)', () => {
+  it('attaches translatedTitle with language on work summary, work detail, funding summary, and funding detail', () => {
+    const rawTitle = {
+      title: { value: 'Dispositivos de posicionamento de precisão' },
+      'translated-title': {
+        value: '  Precision positioning system and devices  ',
+        'language-code': ' pt ',
+      },
+    };
+    const expected = { value: 'Precision positioning system and devices', language: 'pt' };
+
+    expect(summaryWith({ title: rawTitle })?.translatedTitle).toStrictEqual(expected);
+    expect(detailWith({ title: rawTitle }).translatedTitle).toStrictEqual(expected);
+
+    const [fundingSummary] = normalizeFundings(
+      { group: [{ 'funding-summary': [{ 'put-code': 1, title: rawTitle }] }] },
+      ORCID_ID,
+    );
+    expect(fundingSummary?.translatedTitle).toStrictEqual(expected);
+
+    const fundingDetail = normalizeFundingDetail({ 'put-code': 1, title: rawTitle }, ORCID_ID);
+    expect(fundingDetail.translatedTitle).toStrictEqual(expected);
+  });
+
+  it.each([undefined, null, '', '   ', '\t\n'])(
+    'omits language when language-code is %j while keeping value',
+    (languageCode) => {
+      const title = {
+        title: { value: 'Originaltitel' },
+        'translated-title': {
+          value: 'Translated Title',
+          ...(languageCode !== undefined && {
+            'language-code': languageCode as string | undefined,
+          }),
+        },
+      };
+      const summary = summaryWith({ title });
+      expect(summary?.translatedTitle).toStrictEqual({ value: 'Translated Title' });
+      expect(summary?.translatedTitle).not.toHaveProperty('language');
+    },
+  );
+
+  it('cleans HTML/JATS markup and HTML entities in translated-title value', () => {
+    const summary = summaryWith({
+      title: {
+        title: { value: 'Titre original' },
+        'translated-title': {
+          value:
+            '  Amplified editing in  <i>Arabidopsis</i> &amp;ndash; CO&lt;sub&gt;2&lt;/sub&gt;  ',
+          'language-code': 'en',
+        },
+      },
+    });
+    expect(summary?.translatedTitle).toStrictEqual({
+      value: 'Amplified editing in Arabidopsis – CO2',
+      language: 'en',
+    });
+  });
+
+  it.each([
+    ['absent translated-title', { title: { value: 'Title' } }],
+    ['null translated-title', { title: { value: 'Title' }, 'translated-title': null }],
+    [
+      'empty value',
+      { title: { value: 'Title' }, 'translated-title': { value: '', 'language-code': 'en' } },
+    ],
+    [
+      'tag-free whitespace-only value',
+      {
+        title: { value: 'Title' },
+        'translated-title': { value: '   \t\n ', 'language-code': 'en' },
+      },
+    ],
+    [
+      'markup-only value',
+      {
+        title: { value: 'Title' },
+        'translated-title': { value: '<i>  </i>', 'language-code': 'en' },
+      },
+    ],
+    [
+      'entity-whitespace-only value',
+      {
+        title: { value: 'Title' },
+        'translated-title': { value: ' &nbsp; ', 'language-code': 'en' },
+      },
+    ],
+    [
+      'exact match to title',
+      {
+        title: { value: 'Catalytic direct amidation' },
+        'translated-title': { value: 'Catalytic direct amidation', 'language-code': 'en' },
+      },
+    ],
+    [
+      'match to title after markup and edge-whitespace cleanup',
+      {
+        title: { value: '  Editing in  <i>Arabidopsis</i>  ' },
+        'translated-title': { value: '  Editing in Arabidopsis ', 'language-code': 'en' },
+      },
+    ],
+    [
+      'match when title has tag-free edge spaces and translation is trimmed',
+      {
+        title: { value: '  Plain Title  ' },
+        'translated-title': { value: 'Plain Title', 'language-code': 'en' },
+      },
+    ],
+  ])('omits translatedTitle for %s', (_label, title) => {
+    const summary = summaryWith({ title });
+    expect(summary).not.toHaveProperty('translatedTitle');
+    expect(detailWith({ title })).not.toHaveProperty('translatedTitle');
+  });
+
+  it('keeps translatedTitle when case differs from title (exact case-sensitive check)', () => {
+    const summary = summaryWith({
+      title: {
+        title: { value: 'Catalytic Direct Amidation' },
+        'translated-title': { value: 'catalytic direct amidation', 'language-code': 'en' },
+      },
+    });
+    expect(summary?.translatedTitle).toStrictEqual({
+      value: 'catalytic direct amidation',
+      language: 'en',
+    });
+  });
+
+  it('keeps translatedTitle when title is absent', () => {
+    const summary = summaryWith({
+      title: {
+        title: null,
+        'translated-title': { value: 'Only a translated title', 'language-code': 'en' },
+      },
+    });
+    expect(summary).not.toHaveProperty('title');
+    expect(summary?.translatedTitle).toStrictEqual({
+      value: 'Only a translated title',
+      language: 'en',
+    });
+  });
+
+  it('takes translatedTitle from the preferred deposit of a multi-deposit work or funding group', () => {
+    const [work] = normalizeWorks(
+      {
+        group: [
+          {
+            'work-summary': [
+              {
+                'put-code': 1,
+                title: { title: { value: 'Preferred work' }, 'translated-title': null },
+              },
+              {
+                'put-code': 2,
+                title: {
+                  title: { value: 'Secondary work' },
+                  'translated-title': { value: 'Secondary translation', 'language-code': 'en' },
+                },
+              },
+            ],
+          },
+        ],
+      },
+      ORCID_ID,
+    );
+    expect(work).not.toHaveProperty('translatedTitle');
+
+    const [funding] = normalizeFundings(
+      {
+        group: [
+          {
+            'funding-summary': [
+              {
+                'put-code': 10,
+                'display-index': '0',
+                title: { title: { value: 'Lower priority' }, 'translated-title': null },
+              },
+              {
+                'put-code': 20,
+                'display-index': '1',
+                title: {
+                  title: { value: 'Förderung' },
+                  'translated-title': { value: 'Funding', 'language-code': 'en' },
+                },
+              },
+            ],
+          },
+        ],
+      },
+      ORCID_ID,
+    );
+    expect(funding?.putCode).toBe(20);
+    expect(funding?.translatedTitle).toStrictEqual({ value: 'Funding', language: 'en' });
+  });
+
+  it('leaves research resources unchanged when proposal title carries translated-title', () => {
+    const [resource] = normalizeResearchResources(
+      {
+        group: [
+          {
+            'research-resource-summary': [
+              {
+                'put-code': 7001,
+                proposal: {
+                  title: {
+                    title: { value: 'Original proposal' },
+                    'translated-title': { value: 'Translated proposal', 'language-code': 'en' },
+                  } as unknown as { title: { value: string } },
+                },
+              },
+            ],
+          },
+        ],
+      },
+      ORCID_ID,
+    );
+    expect(resource?.title).toBe('Original proposal');
+    expect(resource).not.toHaveProperty('translatedTitle');
+  });
+});
+
+describe('personal names, keywords, URL labels, contributors, and sources (#145)', () => {
+  it('characterizes literal Apos names and raw URLs staying untouched', () => {
+    // 0009-0003-9690-9189 (CJ Apos) — literal surname Apos must never be altered.
+    const person = normalizePerson({
+      name: {
+        'given-names': { value: 'CJ' },
+        'family-name': { value: 'Apos' },
+        'credit-name': { value: 'CJ Apos' },
+      },
+      'researcher-urls': {
+        'researcher-url': [
+          { 'url-name': 'Homepage', url: { value: 'https://example.org/?a=1&amp;b=2' } },
+        ],
+      },
+    });
+    expect(person.givenNames).toBe('CJ');
+    expect(person.familyName).toBe('Apos');
+    expect(person.creditName).toBe('CJ Apos');
+    expect(person.researcherUrls).toEqual([
+      { name: 'Homepage', url: 'https://example.org/?a=1&amp;b=2' },
+    ]);
+  });
+
+  it('decodes person names, otherNames, keywords, and researcherUrls[].name (decode only, before blank filter)', () => {
+    // Live records 0000-0002-0003-5495 (O&apos;Donnell), 0000-0003-1736-0849 (Chang&apos;an),
+    // and 0000-0002-2706-2186 (R&amp;D Management).
+    const person = normalizePerson({
+      name: {
+        'given-names': { value: 'Chang&apos;an' },
+        'family-name': { value: 'O&apos;Donnell &lt;Jr&gt;' },
+        'credit-name': { value: 'Emmylu O&apos;Donnell &amp; Co.' },
+      },
+      'other-names': {
+        'other-name': [
+          { content: 'E. O&apos;Donnell' },
+          { content: ' &nbsp; ' },
+          { content: '<b>Tag</b> &amp; Name' },
+        ],
+      },
+      keywords: {
+        keyword: [
+          { content: 'Technology Management;R&amp;D Management;Innovation Management' },
+          { content: '&nbsp;&nbsp;' },
+          { content: 'CO&lt;sub&gt;2&lt;/sub&gt; &amp;amp; Energy' },
+        ],
+      },
+      'researcher-urls': {
+        'researcher-url': [
+          {
+            'url-name': 'Lab &amp; Publications &lt;2026&gt;',
+            url: { value: 'https://example.org/r?x=1&amp;y=2' },
+          },
+        ],
+      },
+    });
+
+    expect(person.givenNames).toBe("Chang'an");
+    expect(person.familyName).toBe("O'Donnell <Jr>");
+    expect(person.creditName).toBe("Emmylu O'Donnell & Co.");
+    expect(person.otherNames).toEqual(["E. O'Donnell", '<b>Tag</b> & Name']);
+    expect(person.keywords).toEqual([
+      'Technology Management;R&D Management;Innovation Management',
+      'CO<sub>2</sub> & Energy',
+    ]);
+    expect(person.researcherUrls).toEqual([
+      { name: 'Lab & Publications <2026>', url: 'https://example.org/r?x=1&amp;y=2' },
+    ]);
+  });
+
+  it('decodes expanded-search personal names and otherNames, keeping tag-shaped text', () => {
+    const [result] = normalizeExpandedSearch({
+      'expanded-result': [
+        {
+          'orcid-id': '0000-0002-0003-5495',
+          'given-names': 'Emmylu',
+          'family-names': 'O&apos;Donnell',
+          'credit-name': 'Emmylu O&apos;Donnell &lt;PhD&gt;',
+          'other-name': ['E. O&apos;Donnell', 'O&amp;apos;Donnell'],
+          'institution-name': [],
+        },
+      ],
+      'num-found': 1,
+    }).results;
+
+    expect(result).toMatchObject({
+      givenNames: 'Emmylu',
+      familyNames: "O'Donnell",
+      creditName: "Emmylu O'Donnell <PhD>",
+      otherNames: ["E. O'Donnell", "O'Donnell"],
+    });
+  });
+
+  it('decodes contributor names in both work detail and funding detail', () => {
+    const work = detailWith({
+      contributors: {
+        contributor: [
+          {
+            'credit-name': { value: 'Audrey O&apos;Neill &lt;PI&gt;' },
+            'contributor-attributes': { 'contributor-role': 'author' },
+          },
+        ],
+      },
+    });
+    expect(work.contributors[0]?.name).toBe("Audrey O'Neill <PI>");
+
+    const funding = normalizeFundingDetail(
+      {
+        'put-code': 42,
+        contributors: {
+          contributor: [{ 'credit-name': { value: 'Chang&apos;an Zhu &amp; Team' } }],
+        },
+      },
+      ORCID_ID,
+    );
+    expect(funding.contributors?.[0]?.name).toBe("Chang'an Zhu & Team");
+  });
+
+  it('decodes source.name and source.assertionOriginName across activity records', () => {
+    const source = {
+      'source-name': { value: 'Emmylu O&apos;Donnell &amp; Lab' },
+      'assertion-origin-name': { value: 'Texas A&amp;M &lt;System&gt;' },
+    };
+    const summary = summaryWith({ source });
+    expect(summary?.sources[0]).toMatchObject({
+      name: "Emmylu O'Donnell & Lab",
+      assertionOriginName: 'Texas A&M <System>',
+    });
+
+    const [funding] = normalizeFundings({ group: [{ 'funding-summary': [{ source }] }] }, ORCID_ID);
+    expect(funding?.sources[0]).toMatchObject({
+      name: "Emmylu O'Donnell & Lab",
+      assertionOriginName: 'Texas A&M <System>',
+    });
   });
 });

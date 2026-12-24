@@ -143,6 +143,18 @@ const FundingOutputSchema = z.object({
               'Funding subtype as the depositor wrote it (orcid.org labels it "Funding subtype"): free text up to 255 characters, not a program vocabulary; one deposit system writes the literal placeholder "Funding sub-type". Detail view only; omitted when none was deposited.',
             ),
           title: z.string().optional().describe('Funding title or project name.'),
+          translatedTitle: z
+            .object({
+              value: z.string().describe('Translated title in plain text.'),
+              language: z
+                .string()
+                .optional()
+                .describe('Language code as deposited in ORCID, when provided.'),
+            })
+            .optional()
+            .describe(
+              'Translated title from the preferred deposit in summary or the selected deposit in detail, when present and distinct from title.',
+            ),
           type: z
             .string()
             .optional()
@@ -224,7 +236,7 @@ const FundingOutputSchema = z.object({
 export const orcidGetFunding = tool('orcid_get_funding', {
   title: 'Get ORCID Researcher Funding',
   description:
-    'List funding for an ORCID researcher, or supply a put-code from that list as put_code to fetch one deposited award. Summary returns one preferred record per grant group with funder details (including region), grant numbers, deposited external identifiers (grant DOIs, resolver URLs, and self/part-of relationships), all sources, distinct periods, and, when the award was deposited more than once, every deposit with its own put-code, source, and dates. Set grant_number to list only the groups whose grant numbers match, such as to confirm an orcid_search_researchers grant_number hit; the filter runs over the whole record before paging, so matchedCount counts every match and totalCount every group on the record. The first 25 matching groups are returned by default; page with offset and the returned nextOffset, or raise limit. Detail returns that deposit alone with its own source, external identifiers, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
+    'List funding for an ORCID researcher, or supply a put-code from that list as put_code to fetch one deposited award. Summary returns one preferred record per grant group with titles (and translated titles when present), funder details (including region), grant numbers, deposited external identifiers (grant DOIs, resolver URLs, and self/part-of relationships), all sources, distinct periods, and, when the award was deposited more than once, every deposit with its own put-code, source, and dates. Set grant_number to list only the groups whose grant numbers match, such as to confirm an orcid_search_researchers grant_number hit; the filter runs over the whole record before paging, so matchedCount counts every match and totalCount every group on the record. The first 25 matching groups are returned by default; page with offset and the returned nextOffset, or raise limit. Detail returns that deposit alone with its own title, translated title, source, external identifiers, optional exact decimal amount and currency, URL, funding subtype, contributors with their roles (lead, co-lead, supported-by), and its whole deposited description (ORCID caps it at 5,000 characters). Funding records are sparse; absence does not imply no funding.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -457,6 +469,10 @@ function renderFunding(result: FundingResult): { type: 'text'; text: string }[] 
   lines.push('');
   for (const f of result.funding) {
     lines.push(`### ${singleLine(f.title ?? '(untitled funding)')}`);
+    if (f.translatedTitle) {
+      const lang = f.translatedTitle.language ? ` (${singleLine(f.translatedTitle.language)})` : '';
+      lines.push(`**Translated Title:** ${singleLine(f.translatedTitle.value)}${lang}`);
+    }
     if (f.putCode !== undefined) lines.push(`**Put-code:** ${f.putCode}`);
     if (f.amount?.value !== undefined) lines.push(`**Amount:** ${f.amount.value}`);
     if (f.amount?.currency !== undefined) lines.push(`**Currency:** ${f.amount.currency}`);

@@ -1,13 +1,13 @@
 /**
  * @fileoverview Extended normalizer tests: normalizeDate with full date, normalizeOrg
- * edge cases, normalizeActivities multi-type and all-types, normalizePerson keyword and
+ * edge cases, normalizeAffiliationSection edge cases, normalizePerson keyword and
  * other-name filtering, normalizeFundings URL, normalizePeerReviews with ROR org.
  * @module tests/services/orcid/normalizers-extended.test
  */
 
 import { assert, describe, expect, it } from 'vitest';
 import {
-  normalizeActivities,
+  normalizeAffiliationSection,
   normalizeExpandedSearch,
   normalizeFundings,
   normalizePeerReviews,
@@ -15,7 +15,7 @@ import {
   normalizeWorks,
 } from '@/services/orcid/normalizers.js';
 import type {
-  RawActivities,
+  RawAffiliationSection,
   RawFundingsResponse,
   RawPeerReviewsResponse,
   RawPerson,
@@ -211,43 +211,12 @@ describe('normalizeWorks — date normalization', () => {
 });
 
 // ---------------------------------------------------------------------------
-// normalizeActivities — multiple types and edge cases
+// normalizeAffiliationSection — edge cases
 // ---------------------------------------------------------------------------
 
-describe('normalizeActivities — multiple types', () => {
-  const fullRaw: RawActivities = {
-    employments: {
-      'affiliation-group': [
-        {
-          summaries: [
-            {
-              'employment-summary': {
-                'role-title': 'Professor',
-                organization: { name: 'UC Berkeley' },
-                'start-date': { year: { value: '2002' } },
-              },
-            },
-          ],
-        },
-      ],
-    },
-    educations: {
-      'affiliation-group': [
-        {
-          summaries: [
-            {
-              'education-summary': {
-                'role-title': 'PhD',
-                organization: { name: 'Harvard University' },
-                'start-date': { year: { value: '1985' } },
-                'end-date': { year: { value: '1989' } },
-              },
-            },
-          ],
-        },
-      ],
-    },
-    memberships: {
+describe('normalizeAffiliationSection — edge cases', () => {
+  it('normalizes memberships section fields', () => {
+    const raw: RawAffiliationSection = {
       'affiliation-group': [
         {
           summaries: [
@@ -260,19 +229,8 @@ describe('normalizeActivities — multiple types', () => {
           ],
         },
       ],
-    },
-  };
-
-  it('returns employment + education when both types requested', () => {
-    const result = normalizeActivities(fullRaw, ['employment', 'education'], ORCID_ID);
-    expect(result).toHaveLength(2);
-    const types = result.map((a) => a.type);
-    expect(types).toContain('employment');
-    expect(types).toContain('education');
-  });
-
-  it('returns memberships when memberships type requested', () => {
-    const result = normalizeActivities(fullRaw, ['memberships'], ORCID_ID);
+    };
+    const result = normalizeAffiliationSection(raw, 'memberships', ORCID_ID);
     expect(result).toHaveLength(1);
     const [membership] = result;
     assert(membership);
@@ -281,67 +239,59 @@ describe('normalizeActivities — multiple types', () => {
     expect(membership.organization?.name).toBe('Ronin Institute');
   });
 
-  it('returns all types when "all" is in types array', () => {
-    const result = normalizeActivities(fullRaw, ['all'], ORCID_ID);
-    const types = new Set(result.map((a) => a.type));
-    expect(types.has('employment')).toBe(true);
-    expect(types.has('education')).toBe(true);
-    expect(types.has('memberships')).toBe(true);
-  });
-
-  it('returns empty array when requested type section is absent', () => {
-    const result = normalizeActivities(fullRaw, ['distinctions'], ORCID_ID);
+  it('returns empty array when affiliation-group is empty', () => {
+    const result = normalizeAffiliationSection(
+      { 'affiliation-group': [] },
+      'distinctions',
+      ORCID_ID,
+    );
     expect(result).toEqual([]);
   });
 
   it('normalizes affiliation with URL field', () => {
-    const raw: RawActivities = {
-      employments: {
-        'affiliation-group': [
-          {
-            summaries: [
-              {
-                'employment-summary': {
-                  'role-title': 'Researcher',
-                  organization: { name: 'Example Org' },
-                  url: { value: 'https://example.org/researcher' },
-                },
+    const raw: RawAffiliationSection = {
+      'affiliation-group': [
+        {
+          summaries: [
+            {
+              'employment-summary': {
+                'role-title': 'Researcher',
+                organization: { name: 'Example Org' },
+                url: { value: 'https://example.org/researcher' },
               },
-            ],
-          },
-        ],
-      },
+            },
+          ],
+        },
+      ],
     };
-    const [employment] = normalizeActivities(raw, ['employment'], ORCID_ID);
+    const [employment] = normalizeAffiliationSection(raw, 'employment', ORCID_ID);
     assert(employment);
     expect(employment.url).toBe('https://example.org/researcher');
   });
 
   it('normalizes affiliation with ROR disambiguated organization', () => {
-    const raw: RawActivities = {
-      services: {
-        'affiliation-group': [
-          {
-            summaries: [
-              {
-                'service-summary': {
-                  'role-title': 'Director',
-                  organization: {
-                    name: 'Phoenix Bioinformatics',
-                    address: { city: 'Fremont', region: 'California', country: 'US' },
-                    'disambiguated-organization': {
-                      'disambiguated-organization-identifier': 'https://ror.org/0018yg518',
-                      'disambiguation-source': 'ROR',
-                    },
+    const raw: RawAffiliationSection = {
+      'affiliation-group': [
+        {
+          summaries: [
+            {
+              'service-summary': {
+                'role-title': 'Director',
+                organization: {
+                  name: 'Phoenix Bioinformatics',
+                  address: { city: 'Fremont', region: 'California', country: 'US' },
+                  'disambiguated-organization': {
+                    'disambiguated-organization-identifier': 'https://ror.org/0018yg518',
+                    'disambiguation-source': 'ROR',
                   },
                 },
               },
-            ],
-          },
-        ],
-      },
+            },
+          ],
+        },
+      ],
     };
-    const [service] = normalizeActivities(raw, ['services'], ORCID_ID);
+    const [service] = normalizeAffiliationSection(raw, 'services', ORCID_ID);
     assert(service);
     expect(service.organization?.disambiguatedId).toBe('https://ror.org/0018yg518');
     expect(service.organization?.disambiguationSource).toBe('ROR');
@@ -351,28 +301,26 @@ describe('normalizeActivities — multiple types', () => {
   });
 
   it('collects every summary across multiple groups in one section', () => {
-    const raw: RawActivities = {
-      distinctions: {
-        'affiliation-group': [
-          {
-            summaries: [
-              {
-                'distinction-summary': {
-                  'role-title': 'Medal of Honour',
-                  organization: { name: 'Vietsch Foundation' },
-                },
+    const raw: RawAffiliationSection = {
+      'affiliation-group': [
+        {
+          summaries: [
+            {
+              'distinction-summary': {
+                'role-title': 'Medal of Honour',
+                organization: { name: 'Vietsch Foundation' },
               },
-            ],
-          },
-          {
-            summaries: [
-              { 'distinction-summary': { 'role-title': 'Fellow', organization: { name: 'AAAS' } } },
-            ],
-          },
-        ],
-      },
+            },
+          ],
+        },
+        {
+          summaries: [
+            { 'distinction-summary': { 'role-title': 'Fellow', organization: { name: 'AAAS' } } },
+          ],
+        },
+      ],
     };
-    const result = normalizeActivities(raw, ['distinctions'], ORCID_ID);
+    const result = normalizeAffiliationSection(raw, 'distinctions', ORCID_ID);
     expect(result).toHaveLength(2);
     expect(result.map((a) => a.role)).toEqual(['Medal of Honour', 'Fellow']);
   });

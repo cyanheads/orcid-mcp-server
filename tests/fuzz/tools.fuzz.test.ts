@@ -48,6 +48,29 @@ const generatedWorkType = (i: number) => GENERATED_WORK_TYPES[i % GENERATED_WORK
 /** Publication year of the generated work at position `i`; every fifth work is undated. */
 const generatedWorkYear = (i: number) => (i % 5 === 4 ? undefined : 2015 + (i % 11));
 
+/** Month of the generated work at position `i` (when dated); 6 every 3rd, else 0 (year-only). */
+const generatedWorkMonth = (i: number) => (i % 3 === 0 ? 6 : 0);
+
+/**
+ * Independent newest-first ordering of generated work indices `0..GENERATED_WORK_COUNT-1`:
+ * `(year, month, 0)` descending, undated last, ties preserving ascending index order (#151).
+ */
+function compareGeneratedWorkIndices(a: number, b: number): number {
+  const ya = generatedWorkYear(a);
+  const yb = generatedWorkYear(b);
+  if (ya === undefined && yb === undefined) return a - b;
+  if (ya === undefined) return 1;
+  if (yb === undefined) return -1;
+  return yb - ya || generatedWorkMonth(b) - generatedWorkMonth(a) || a - b;
+}
+
+const GENERATED_WORKS_NEWEST_FIRST_PUT_CODES = Array.from(
+  { length: GENERATED_WORK_COUNT },
+  (_, i) => i,
+)
+  .toSorted(compareGeneratedWorkIndices)
+  .map((i) => i + 1);
+
 /**
  * A work summary list sized like a prolific live record: titles and journals vary in
  * length with the put-code, some carry the inline markup ORCID relays, and types and
@@ -225,8 +248,17 @@ beforeAll(() => {
       respond: () => Response.json({ name: null }),
     },
     {
-      match: (request) => request.url.endsWith('/activities'),
-      respond: () => Response.json({ employments: null }),
+      match: (request) =>
+        [
+          '/employments',
+          '/educations',
+          '/invited-positions',
+          '/distinctions',
+          '/memberships',
+          '/qualifications',
+          '/services',
+        ].some((suffix) => request.url.endsWith(suffix)),
+      respond: () => Response.json({ 'last-modified-date': null, 'affiliation-group': [] }),
     },
     { match: () => true, respond: () => Response.json({ group: [] }) },
   ]);
@@ -593,7 +625,7 @@ describe('works and work-detail paging', () => {
           const end = Math.min(offset + Math.min(limit, 1000), GENERATED_WORK_COUNT);
           expect(page.returnedCount).toBe(Math.max(end - offset, 0));
           expect(page.works.map((w) => w.putCode)).toEqual(
-            Array.from({ length: page.returnedCount }, (_, i) => offset + i + 1),
+            GENERATED_WORKS_NEWEST_FIRST_PUT_CODES.slice(offset, end),
           );
           expect(page.truncated).toBe(end < GENERATED_WORK_COUNT);
           expect(page.nextOffset).toBe(end < GENERATED_WORK_COUNT ? end : undefined);
@@ -604,7 +636,7 @@ describe('works and work-detail paging', () => {
     );
   });
 
-  it('orcid_get_works: any filter pages its matches from offset 0 exactly once, in ORCID order (#81)', async () => {
+  it('orcid_get_works: any filter pages its matches from offset 0 exactly once, newest first (#81, #151)', async () => {
     const typesArb = fc.subarray([...GENERATED_WORK_TYPES, 'patent' as const]);
     const yearArb = fc.option(fc.integer({ min: 2013, max: 2027 }), { nil: undefined });
     let emptyMatches = 0;
@@ -620,7 +652,7 @@ describe('works and work-detail paging', () => {
           const [yearFrom, yearTo] =
             from !== undefined && to !== undefined && from > to ? [to, from] : [from, to];
           const yearFiltered = yearFrom !== undefined || yearTo !== undefined;
-          const expected: number[] = [];
+          const matchedIndices: number[] = [];
           let undated = 0;
           for (let i = 0; i < GENERATED_WORK_COUNT; i++) {
             if (types.length > 0 && !types.includes(generatedWorkType(i))) continue;
@@ -631,8 +663,9 @@ describe('works and work-detail paging', () => {
             }
             if (yearFrom !== undefined && year! < yearFrom) continue;
             if (yearTo !== undefined && year! > yearTo) continue;
-            expected.push(i + 1);
+            matchedIndices.push(i);
           }
+          const expected = matchedIndices.toSorted(compareGeneratedWorkIndices).map((i) => i + 1);
 
           const seen: number[] = [];
           let offset: number | undefined = 0;
@@ -726,7 +759,7 @@ describe('works and work-detail paging', () => {
           const doiFiltered = canonicalRequested.length > 0;
           const yearFiltered = yearFrom !== undefined || yearTo !== undefined;
 
-          const expected: number[] = [];
+          const matchedIndices: number[] = [];
           let presentOnRecord = 0;
           for (let i = 0; i < GENERATED_WORK_COUNT; i++) {
             const matchesDoi = !doiFiltered || seenReq.has(`10.1/${i}`);
@@ -737,8 +770,9 @@ describe('works and work-detail paging', () => {
             if (yearFiltered && year === undefined) continue;
             if (yearFrom !== undefined && year! < yearFrom) continue;
             if (yearTo !== undefined && year! > yearTo) continue;
-            expected.push(i + 1);
+            matchedIndices.push(i);
           }
+          const expected = matchedIndices.toSorted(compareGeneratedWorkIndices).map((i) => i + 1);
 
           if (expectedUnmatched.length > 0) sawUnmatched++;
           if (doiFiltered && presentOnRecord > expected.length) sawFilteredOutButPresent++;

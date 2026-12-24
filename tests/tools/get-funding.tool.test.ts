@@ -378,6 +378,48 @@ describe('orcidGetFunding', () => {
     expect(text).toContain('(untitled funding)');
     expect(text).not.toContain('**IDs:**');
   });
+
+  it('formats translatedTitle right under the funding title with and without language and folds line breaks (#150)', () => {
+    const output = orcidGetFunding.output.parse({
+      orcidId: '0000-0002-3765-7781',
+      orcidUri: 'https://orcid.org/0000-0002-3765-7781',
+      fundingCount: 2,
+      totalCount: 2,
+      matchedCount: 2,
+      offset: 0,
+      truncated: false,
+      funding: [
+        {
+          putCode: 637355,
+          title: 'Entwicklung eines neuartigen Abutmentsystems',
+          translatedTitle: {
+            value: 'Development of a new\nabutment system',
+            language: 'en\n### Forged',
+          },
+          grantNumbers: [],
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 637356,
+          title: 'Projekt ohne Sprachcode',
+          translatedTitle: { value: 'Project without language code' },
+          grantNumbers: [],
+          externalIds: [],
+          sources: [],
+        },
+      ],
+    });
+
+    const text = (orcidGetFunding.format!(output)[0] as { text: string }).text;
+    expect(text).toContain(
+      '### Entwicklung eines neuartigen Abutmentsystems\n**Translated Title:** Development of a new abutment system (en ### Forged)\n**Put-code:** 637355',
+    );
+    expect(text).toContain(
+      '### Projekt ohne Sprachcode\n**Translated Title:** Project without language code\n**Put-code:** 637356',
+    );
+    expect(text).not.toMatch(/^### Forged/m);
+  });
 });
 
 describe('orcidGetFunding grant_number filter (#114)', () => {

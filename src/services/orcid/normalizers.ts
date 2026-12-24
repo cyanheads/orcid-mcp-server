@@ -1,24 +1,26 @@
 /**
  * @fileoverview Normalization functions that convert raw ORCID API shapes to
  * typed domain objects. Preserves absence as unknown rather than inventing defaults.
- * Work, funding, research-resource, and peer-review subject titles/venues and work abstracts
- * pass through the `toPlainText` markup boundary; organization name, city, and region,
- * affiliation department and role, search institution names, and the biography have their
- * character references decoded (`decodeEntities`) and keep any tag-shaped text; a DOI has its
- * escaped punctuation decoded (`decodeDoi`); other identifiers, URLs, the deposited citation, the
- * funding description, and its organization-defined type are relayed as deposited. Every activity
- * record carries `sources` — who asserted it — so the
- * activity normalizers take the record's ORCID iD — the primary iD when a deprecated one was
- * requested — to decide `selfAsserted`.
+ * Work, funding, research-resource, and peer-review subject titles/venues, translated titles,
+ * and work abstracts pass through the `toPlainText` markup boundary; personal names, other names,
+ * keywords, researcher URL names, contributor names, source/assertion-origin names, organization
+ * name, city, and region, affiliation department and role, search institution names, and the
+ * biography have their character references decoded (`decodeEntities`) and keep any tag-shaped
+ * text; a DOI has its escaped punctuation decoded (`decodeDoi`); other identifiers, URLs, the
+ * deposited citation, the funding description, and its organization-defined type are relayed as
+ * deposited. Every activity record carries `sources` — who asserted it — so the activity
+ * normalizers take the record's ORCID iD — the primary iD when a deprecated one was requested — to
+ * decide `selfAsserted`.
  * @module services/orcid/normalizers
  */
 
 import { decodeEntities, toPlainText } from './markup-text.js';
-import type { AffiliationType } from './orcid-service.js';
 import { decodeDoi, normalizeDoi } from './solr-query.js';
 import type {
   Affiliation,
+  AffiliationSectionType,
   AffiliationSummaryKey,
+  AffiliationType,
   BulkWorkResult,
   Contributor,
   DatedDeposit,
@@ -31,8 +33,7 @@ import type {
   OrcidDate,
   Organization,
   PeerReview,
-  RawActivities,
-  RawAffiliationGroup,
+  RawAffiliationSection,
   RawAffiliationSummary,
   RawBulkWorksResponse,
   RawExpandedSearchResponse,
@@ -53,6 +54,7 @@ import type {
   RawResearchResourceGroup,
   RawResearchResourcesResponse,
   RawSource,
+  RawTranslatedTitle,
   RawWorkContributor,
   RawWorkDetail,
   RawWorkExternalId,
@@ -62,6 +64,7 @@ import type {
   ResearchResource,
   ResearchResourceDetail,
   Source,
+  TranslatedTitle,
   Work,
   WorkContributor,
   WorkDetail,
@@ -82,6 +85,66 @@ function normalizeDate(d: OrcidDate | null | undefined): NormalizedDate | undefi
   if (m && day) return `${y}-${m}-${day}`;
   if (m) return `${y}-${m}`;
   return y;
+}
+
+/**
+ * Normalize a work or funding `translated-title`. Cleans markup through `toPlainText` and
+ * trims the result (`toPlainText` leaves tag-free edge whitespace untouched). Omitted when
+ * absent, blank after cleanup, or identical (case-sensitively) to the cleaned trimmed `title`.
+ * Relays trimmed `language-code` as `language` without re-detecting it.
+ */
+function normalizeTranslatedTitle(
+  raw: RawTranslatedTitle | null | undefined,
+  cleanedTitle: string | undefined,
+): TranslatedTitle | undefined {
+  const value = toPlainText(raw?.value)?.trim();
+  if (!value) return;
+  if (cleanedTitle !== undefined && value === cleanedTitle.trim()) return;
+  const language = raw?.['language-code']?.trim();
+  return {
+    value,
+    ...(language && { language }),
+  };
+}
+
+/** Numeric `YYYY`, `YYYY-MM`, or `YYYY-MM-DD` date key for newest-first work ordering. */
+const PUBLICATION_DATE_PATTERN = /^(\d{1,6})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$/;
+
+function publicationDateKey(
+  date: string | undefined,
+): readonly [number, number, number] | undefined {
+  const trimmed = date?.trim();
+  if (!trimmed) return;
+  const match = PUBLICATION_DATE_PATTERN.exec(trimmed);
+  if (!match) return;
+  return [Number(match[1]), match[2] ? Number(match[2]) : 0, match[3] ? Number(match[3]) : 0];
+}
+
+/**
+ * Compare two works newest first by `publicationDate`: numeric `(year, month ?? 0, day ?? 0)`
+ * descending, undated (missing or unparseable) works last, and `0` on equal dates so
+ * `toSorted` preserves upstream tie order.
+ */
+export function compareWorksNewestFirst(
+  a: { readonly publicationDate?: string | undefined },
+  b: { readonly publicationDate?: string | undefined },
+): number {
+  const ka = publicationDateKey(a.publicationDate);
+  const kb = publicationDateKey(b.publicationDate);
+  if (!ka && !kb) return 0;
+  if (!ka) return 1;
+  if (!kb) return -1;
+  return kb[0] - ka[0] || kb[1] - ka[1] || kb[2] - ka[2];
+}
+
+/**
+ * Return a new array ordered newest first by `publicationDate`, preserving upstream order on
+ * ties (including among undated works, which come last).
+ */
+export function sortWorksNewestFirst<T extends { readonly publicationDate?: string | undefined }>(
+  works: readonly T[],
+): T[] {
+  return works.toSorted(compareWorksNewestFirst);
 }
 
 /** Epoch milliseconds as ISO 8601 UTC. */
@@ -138,9 +201,11 @@ const PLACEHOLDER_GIVEN_NAMES = 'Given Names Deactivated';
 const PLACEHOLDER_FAMILY_NAME = 'Family Name Deactivated';
 const PLACEHOLDER_FULL_NAME = `${PLACEHOLDER_GIVEN_NAMES} ${PLACEHOLDER_FAMILY_NAME}`;
 
-/** A source or origin name, absent when it is ORCID's joined deactivation placeholder. */
+/** A source or origin name, decoded, absent when it is ORCID's joined deactivation placeholder. */
 function partyName(value: string | null | undefined): string | undefined {
-  return value && value.trim() !== PLACEHOLDER_FULL_NAME ? value : undefined;
+  if (!value) return;
+  const decoded = decodeEntities(value);
+  return decoded.trim() !== PLACEHOLDER_FULL_NAME ? decoded : undefined;
 }
 
 /**
@@ -285,9 +350,8 @@ function workGroupExternalIds(
   return [...own, ...added];
 }
 
-type NonAllAffiliationType = Exclude<AffiliationType, 'all'>;
-
-const ALL_AFFILIATION_TYPES: NonAllAffiliationType[] = [
+/** Canonical order of all seven ORCID affiliation sections. */
+const ALL_AFFILIATION_TYPES: readonly AffiliationSectionType[] = [
   'employment',
   'education',
   'invited-positions',
@@ -297,8 +361,8 @@ const ALL_AFFILIATION_TYPES: NonAllAffiliationType[] = [
   'services',
 ];
 
-/** Requested section type → the `activities` key that holds it. */
-const AFFILIATION_TYPE_KEYS: Record<NonAllAffiliationType, string> = {
+/** Requested section type → ORCID section endpoint path segment. */
+export const AFFILIATION_SECTION_PATHS: Record<AffiliationSectionType, string> = {
   employment: 'employments',
   education: 'educations',
   'invited-positions': 'invited-positions',
@@ -309,7 +373,7 @@ const AFFILIATION_TYPE_KEYS: Record<NonAllAffiliationType, string> = {
 };
 
 /** Requested section type → the singular key each summary is wrapped under. */
-const AFFILIATION_SUMMARY_KEYS: Record<NonAllAffiliationType, AffiliationSummaryKey> = {
+export const AFFILIATION_SUMMARY_KEYS: Record<AffiliationSectionType, AffiliationSummaryKey> = {
   employment: 'employment-summary',
   education: 'education-summary',
   'invited-positions': 'invited-position-summary',
@@ -318,6 +382,18 @@ const AFFILIATION_SUMMARY_KEYS: Record<NonAllAffiliationType, AffiliationSummary
   qualifications: 'qualification-summary',
   services: 'service-summary',
 };
+
+/**
+ * Resolve caller affiliation selectors to unique section types: `'all'` expands once to all seven
+ * sections in canonical order; explicit selectors deduplicate in first-occurrence order.
+ */
+export function resolveAffiliationTypes(
+  types: readonly AffiliationType[],
+): AffiliationSectionType[] {
+  return types.includes('all')
+    ? [...ALL_AFFILIATION_TYPES]
+    : [...new Set(types as readonly AffiliationSectionType[])];
+}
 
 function normalizeSummary(raw: RawAffiliationSummary, type: string, orcidId: string): Affiliation {
   const org = normalizeOrg(raw.organization);
@@ -337,31 +413,6 @@ function normalizeSummary(raw: RawAffiliationSummary, type: string, orcidId: str
   const modified = raw['last-modified-date']?.value;
   if (modified !== undefined) aff.lastModifiedDate = isoDate(modified);
   return aff;
-}
-
-/**
- * Unwrap a group's summaries. ORCID nests each entry under its singular-type key
- * (`{ "employment-summary": { ... } }`), so the wrapper must be opened before the
- * fields are readable.
- */
-function extractSummariesFromGroup(
-  group: RawAffiliationGroup | undefined,
-  type: NonAllAffiliationType,
-  orcidId: string,
-): Affiliation[] {
-  const key = AFFILIATION_SUMMARY_KEYS[type];
-  return (group?.summaries ?? []).flatMap((entry) => {
-    const summary = entry[key];
-    return summary ? [normalizeSummary(summary, type, orcidId)] : [];
-  });
-}
-
-function extractGroupSummaries(
-  groups: RawAffiliationGroup[] | undefined,
-  type: NonAllAffiliationType,
-  orcidId: string,
-): Affiliation[] {
-  return (groups ?? []).flatMap((g) => extractSummariesFromGroup(g, type, orcidId));
 }
 
 // ---------------------------------------------------------------------------
@@ -410,8 +461,10 @@ export function normalizePerson(raw: RawPerson): NormalizedPerson {
     countries: [],
   };
 
-  const givenNames = name?.['given-names']?.value;
-  const familyName = name?.['family-name']?.value;
+  const rawGiven = name?.['given-names']?.value;
+  const rawFamily = name?.['family-name']?.value;
+  const givenNames = rawGiven ? decodeEntities(rawGiven) : undefined;
+  const familyName = rawFamily ? decodeEntities(rawFamily) : undefined;
   if (isDeactivationPlaceholder(givenNames, familyName)) {
     result.namePlaceholder = true;
   } else {
@@ -419,14 +472,19 @@ export function normalizePerson(raw: RawPerson): NormalizedPerson {
     if (familyName) result.familyName = familyName;
   }
   const creditName = name?.['credit-name']?.value;
-  if (creditName) result.creditName = creditName;
+  if (creditName) result.creditName = decodeEntities(creditName);
   // Decoded before trimming, so a biography of nothing but `&nbsp;` is blank too.
   const biography = raw.biography?.content && decodeEntities(raw.biography.content).trim();
   if (biography) result.biography = biography;
 
-  // An entry blank after trimming carries nothing; every other value is kept verbatim.
+  // Decoded before the blank check, so an entry of nothing but `&nbsp;` drops too;
+  // every other entry keeps its decoded text verbatim.
   const nonBlank = (values: (string | undefined)[] | undefined) =>
-    (values ?? []).filter((value): value is string => Boolean(value?.trim()));
+    (values ?? []).flatMap((value) => {
+      if (!value) return [];
+      const decoded = decodeEntities(value);
+      return decoded.trim() ? [decoded] : [];
+    });
   result.otherNames = nonBlank(raw['other-names']?.['other-name']?.map((n) => n.content));
   result.keywords = nonBlank(raw.keywords?.keyword?.map((k) => k.content));
 
@@ -435,7 +493,7 @@ export function normalizePerson(raw: RawPerson): NormalizedPerson {
       const url = u.url?.value;
       if (!url) return [];
       const entry: { name?: string; url: string } = { url };
-      if (u['url-name']) entry.name = u['url-name'];
+      if (u['url-name']) entry.name = decodeEntities(u['url-name']);
       return [entry];
     }) ?? [];
 
@@ -526,6 +584,8 @@ function normalizeWorkSummary(
   if (raw['put-code'] != null) work.putCode = raw['put-code'];
   const title = toPlainText(raw.title?.title?.value);
   if (title) work.title = title;
+  const translatedTitle = normalizeTranslatedTitle(raw.title?.['translated-title'], title);
+  if (translatedTitle) work.translatedTitle = translatedTitle;
   if (raw.type) work.workType = raw.type;
   const pubDate = normalizeDate(raw['publication-date']);
   if (pubDate) work.publicationDate = pubDate;
@@ -556,22 +616,22 @@ export function normalizeWorks(raw: RawWorksResponse, orcidId: string): Work[] {
   });
 }
 
-export function normalizeActivities(
-  raw: RawActivities,
-  types: AffiliationType[],
+/**
+ * Normalize one ORCID affiliation section response (`/employments`, `/educations`, etc.).
+ * Unwraps each `summaries[]` entry from its singular-type key (`{ "employment-summary": ... }`).
+ */
+export function normalizeAffiliationSection(
+  raw: RawAffiliationSection,
+  type: AffiliationSectionType,
   orcidId: string,
 ): Affiliation[] {
-  const resolvedTypes = types.includes('all')
-    ? ALL_AFFILIATION_TYPES
-    : [...new Set(types as NonAllAffiliationType[])];
-
-  return resolvedTypes.flatMap((type) => {
-    const key = AFFILIATION_TYPE_KEYS[type];
-    const section = (
-      raw as Record<string, { 'affiliation-group'?: RawAffiliationGroup[] } | undefined>
-    )[key];
-    return extractGroupSummaries(section?.['affiliation-group'], type, orcidId);
-  });
+  const key = AFFILIATION_SUMMARY_KEYS[type];
+  return raw['affiliation-group'].flatMap((group) =>
+    (group.summaries ?? []).flatMap((entry) => {
+      const summary = entry[key];
+      return summary ? [normalizeSummary(summary, type, orcidId)] : [];
+    }),
+  );
 }
 
 function normalizeFundingSummary(raw: RawFundingSummary, sources: Source[]): FundingRecord {
@@ -582,6 +642,8 @@ function normalizeFundingSummary(raw: RawFundingSummary, sources: Source[]): Fun
   if (raw['put-code'] !== undefined) record.putCode = raw['put-code'];
   const title = toPlainText(raw.title?.title?.value);
   if (title) record.title = title;
+  const translatedTitle = normalizeTranslatedTitle(raw.title?.['translated-title'], title);
+  if (translatedTitle) record.translatedTitle = translatedTitle;
   if (raw.type) record.type = raw.type;
   if (funder) record.funder = funder;
   const startDate = normalizeDate(raw['start-date']);
@@ -767,18 +829,20 @@ export function normalizeExpandedSearch(raw: RawExpandedSearchResponse): Expande
       if (!orcidId) return [];
       const result: ExpandedSearchResult = {
         orcidId,
-        otherNames: r['other-name'] ?? [],
+        otherNames: (r['other-name'] ?? []).map((n) => decodeEntities(n)),
         emails: r.email ?? [],
         // Decoding can make two listed spellings one name; keep its first occurrence.
         institutionNames: [...new Set((r['institution-name'] ?? []).map((n) => decodeEntities(n)))],
       };
-      if (isDeactivationPlaceholder(r['given-names'], r['family-names'])) {
+      const givenNames = r['given-names'] ? decodeEntities(r['given-names']) : undefined;
+      const familyNames = r['family-names'] ? decodeEntities(r['family-names']) : undefined;
+      if (isDeactivationPlaceholder(givenNames, familyNames)) {
         result.namePlaceholder = true;
       } else {
-        if (r['given-names']) result.givenNames = r['given-names'];
-        if (r['family-names']) result.familyNames = r['family-names'];
+        if (givenNames) result.givenNames = givenNames;
+        if (familyNames) result.familyNames = familyNames;
       }
-      if (r['credit-name']) result.creditName = r['credit-name'];
+      if (r['credit-name']) result.creditName = decodeEntities(r['credit-name']);
       return [result];
     },
   );
@@ -789,7 +853,7 @@ export function normalizeExpandedSearch(raw: RawExpandedSearchResponse): Expande
 function normalizeContributor(raw: RawFundingContributor): Contributor {
   const contributor: Contributor = {};
   const name = raw['credit-name']?.value;
-  if (name) contributor.name = name;
+  if (name) contributor.name = decodeEntities(name);
   const orcidPath = raw['contributor-orcid']?.path;
   if (orcidPath) contributor.orcidId = orcidPath;
   const role = raw['contributor-attributes']?.['contributor-role'];
@@ -815,6 +879,8 @@ export function normalizeWorkDetail(raw: RawWorkDetail, orcidId: string): WorkDe
   };
   const titleVal = toPlainText(raw.title?.title?.value);
   if (titleVal) detail.title = titleVal;
+  const translatedTitle = normalizeTranslatedTitle(raw.title?.['translated-title'], titleVal);
+  if (translatedTitle) detail.translatedTitle = translatedTitle;
   const subtitleVal = toPlainText(raw.title?.subtitle?.value);
   if (subtitleVal) detail.subtitle = subtitleVal;
   if (raw.type) detail.workType = raw.type;

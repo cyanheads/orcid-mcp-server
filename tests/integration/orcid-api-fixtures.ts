@@ -247,8 +247,19 @@ const WORKS = {
   ],
 };
 
-const ACTIVITIES = {
+const AFFILIATION_SECTION_ENDPOINTS = [
+  'employments',
+  'educations',
+  'invited-positions',
+  'distinctions',
+  'memberships',
+  'qualifications',
+  'services',
+] as const;
+
+const AFFILIATION_SECTIONS: Record<(typeof AFFILIATION_SECTION_ENDPOINTS)[number], unknown> = {
   employments: {
+    'last-modified-date': null,
     'affiliation-group': [
       {
         summaries: [
@@ -272,8 +283,10 @@ const ACTIVITIES = {
         ],
       },
     ],
+    path: `/${RESEARCHER_ID}/employments`,
   },
   educations: {
+    'last-modified-date': null,
     'affiliation-group': [
       {
         summaries: [
@@ -284,6 +297,32 @@ const ACTIVITIES = {
         ],
       },
     ],
+    path: `/${RESEARCHER_ID}/educations`,
+  },
+  'invited-positions': {
+    'last-modified-date': null,
+    'affiliation-group': [],
+    path: `/${RESEARCHER_ID}/invited-positions`,
+  },
+  distinctions: {
+    'last-modified-date': null,
+    'affiliation-group': [],
+    path: `/${RESEARCHER_ID}/distinctions`,
+  },
+  memberships: {
+    'last-modified-date': null,
+    'affiliation-group': [],
+    path: `/${RESEARCHER_ID}/memberships`,
+  },
+  qualifications: {
+    'last-modified-date': null,
+    'affiliation-group': [],
+    path: `/${RESEARCHER_ID}/qualifications`,
+  },
+  services: {
+    'last-modified-date': null,
+    'affiliation-group': [],
+    path: `/${RESEARCHER_ID}/services`,
   },
 };
 
@@ -634,11 +673,11 @@ function orcidApiRoutes(): FetchMockRoute[] {
       respond: () => Response.json(PERSON),
     },
     { method: 'GET', match: `${BASE}/${RESEARCHER_ID}/works`, respond: () => Response.json(WORKS) },
-    {
-      method: 'GET',
-      match: `${BASE}/${RESEARCHER_ID}/activities`,
-      respond: () => Response.json(ACTIVITIES),
-    },
+    ...AFFILIATION_SECTION_ENDPOINTS.map((section) => ({
+      method: 'GET' as const,
+      match: `${BASE}/${RESEARCHER_ID}/${section}`,
+      respond: () => Response.json(AFFILIATION_SECTIONS[section]),
+    })),
     {
       method: 'GET',
       match: `${BASE}/${RESEARCHER_ID}/fundings`,
@@ -663,7 +702,11 @@ function orcidApiRoutes(): FetchMockRoute[] {
     },
     { method: 'GET', match: `${BASE}/${MISSING_ID}/person`, respond: notFound },
     { method: 'GET', match: `${BASE}/${MISSING_ID}/works`, respond: notFound },
-    { method: 'GET', match: `${BASE}/${MISSING_ID}/activities`, respond: notFound },
+    ...AFFILIATION_SECTION_ENDPOINTS.map((section) => ({
+      method: 'GET' as const,
+      match: `${BASE}/${MISSING_ID}/${section}`,
+      respond: notFound,
+    })),
     { method: 'GET', match: `${BASE}/${MISSING_ID}/fundings`, respond: notFound },
     { method: 'GET', match: `${BASE}/${MISSING_ID}/peer-reviews`, respond: notFound },
   ];

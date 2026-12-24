@@ -1258,4 +1258,56 @@ describe('orcidGetWorkDetail', () => {
       expect(structured).not.toHaveProperty('deferredPutCodes');
     });
   });
+
+  describe('translatedTitle (#150)', () => {
+    it('copies translatedTitle through toWorkRecord and renders it right under the title with optional language', async () => {
+      mockGetWorkDetails.mockResolvedValueOnce([
+        {
+          type: 'work',
+          detail: {
+            ...workDetailB,
+            putCode: 25058551,
+            title: 'Dispositivos de posicionamento de precisão',
+            translatedTitle: {
+              value: 'Precision positioning\nsystem and devices',
+              language: 'pt\n## Forged',
+            },
+          },
+        },
+        {
+          type: 'work',
+          detail: {
+            ...workDetailB,
+            putCode: 25058552,
+            title: 'Titre original',
+            translatedTitle: { value: 'Translated without language' },
+          },
+        },
+      ]);
+
+      const result = await runToolContract(orcidGetWorkDetail, {
+        orcid_id: '0000-0003-2859-2151',
+        put_codes: [25058551, 25058552],
+      });
+      expect(result.isError).toBeFalsy();
+
+      const { works } = result.structuredContent as {
+        works: Array<{ putCode: number; translatedTitle?: { value: string; language?: string } }>;
+      };
+      expect(works[0]?.translatedTitle).toStrictEqual({
+        value: 'Precision positioning\nsystem and devices',
+        language: 'pt\n## Forged',
+      });
+      expect(works[1]?.translatedTitle).toStrictEqual({ value: 'Translated without language' });
+
+      const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+      expect(text).toContain(
+        '## Dispositivos de posicionamento de precisão\n**Translated Title:** Precision positioning system and devices (pt ## Forged)\n**Put-code:** 25058551',
+      );
+      expect(text).toContain(
+        '## Titre original\n**Translated Title:** Translated without language\n**Put-code:** 25058552',
+      );
+      expect(text).not.toMatch(/^## Forged/m);
+    });
+  });
 });

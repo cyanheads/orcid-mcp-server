@@ -1,13 +1,15 @@
 /**
  * @fileoverview Resource for injecting a researcher's works list from ORCID as
- * stable inline context into prompts. Returns the first 25 works in ORCID order
- * plus the total count; the orcid_get_works tool paginates the full
- * list. DOIs and PMIDs are ready for Crossref/PubMed chaining.
+ * stable inline context into prompts. Returns the 25 newest works by `publicationDate`
+ * (partial dates after fuller dates in the same period, undated works last, multi-deposit
+ * works placed by the preferred deposit shown) plus the total count; the orcid_get_works
+ * tool paginates the full list. DOIs and PMIDs are ready for Crossref/PubMed chaining.
  * @module mcp-server/resources/definitions/researcher-works.resource
  */
 
 import { resource, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { sortWorksNewestFirst } from '@/services/orcid/normalizers.js';
 import { isValidOrcidId, orcidIdParamSchema } from '@/services/orcid/orcid-id.js';
 import {
   getOrcidService,
@@ -30,7 +32,7 @@ const MAX_WORKS = 25;
 export const researcherWorksResource = resource('orcid://researcher/{orcid_id}/works', {
   name: 'orcid-researcher-works',
   description:
-    "Works list for an ORCID researcher: titles, types, publication dates, journal names, and external identifiers (DOIs, PMIDs, arXiv IDs). Use when providing a researcher's publication list as background context for summarizing or reviewing a body of work. Returns the first 25 works plus workCount (the total available) — call the orcid_get_works tool to page through the full list or filter results. DOIs and PMIDs in the response are ready for Crossref or PubMed chaining. Prefer the orcid_get_works tool when filtering or processing results is needed.",
+    "Works list for an ORCID researcher: titles (and translated titles when present), types, publication dates, journal names, and external identifiers (DOIs, PMIDs, arXiv IDs). Use when providing a researcher's publication list as background context for summarizing or reviewing a body of work. Returns the 25 newest works by publicationDate — partial dates (YYYY, YYYY-MM) rank after fuller dates in the same period, undated works come last, multi-deposit works are placed by the preferred deposit shown, and ties keep ORCID order — plus workCount (the total available). Call the orcid_get_works tool to page through the full list or filter results (limit: 1 returns the first work in that order). DOIs and PMIDs in the response are ready for Crossref or PubMed chaining. Prefer the orcid_get_works tool when filtering or processing results is needed.",
   mimeType: 'application/json',
 
   params: z.object({
@@ -42,12 +44,24 @@ export const researcherWorksResource = resource('orcid://researcher/{orcid_id}/w
     orcidUri: z.string().describe('Full ORCID URI.'),
     workCount: z
       .number()
-      .describe('Total works available for this ORCID iD; works carries the first 25.'),
+      .describe('Total works available for this ORCID iD; works carries the 25 newest.'),
     works: z
       .array(
         z
           .object({
             title: z.string().optional().describe('Work title.'),
+            translatedTitle: z
+              .object({
+                value: z.string().describe('Translated title in plain text.'),
+                language: z
+                  .string()
+                  .optional()
+                  .describe('Language code as deposited in ORCID, when provided.'),
+              })
+              .optional()
+              .describe(
+                'Translated title from the preferred deposit, when present and distinct from title.',
+              ),
             workType: z
               .string()
               .optional()
@@ -67,7 +81,9 @@ export const researcherWorksResource = resource('orcid://researcher/{orcid_id}/w
           })
           .describe('Work summary.'),
       )
-      .describe('The first 25 works for this ORCID iD; use orcid_get_works to page the full list.'),
+      .describe(
+        'The 25 newest works for this ORCID iD by publicationDate — partial dates (YYYY, YYYY-MM) after fuller dates in the same period, undated works last, multi-deposit works placed by the preferred deposit shown, ties in ORCID order; use orcid_get_works to page the full list.',
+      ),
   }),
 
   errors: [
@@ -124,13 +140,16 @@ export const researcherWorksResource = resource('orcid://researcher/{orcid_id}/w
       orcidId,
       orcidUri: `https://orcid.org/${orcidId}`,
       workCount: works.length,
-      works: works.slice(0, MAX_WORKS).map((w) => ({
-        ...(w.title && { title: w.title }),
-        ...(w.workType && { workType: w.workType }),
-        ...(w.publicationDate && { publicationDate: w.publicationDate }),
-        ...(w.journalTitle && { journalTitle: w.journalTitle }),
-        externalIds: w.externalIds.map((id) => ({ type: id.type, value: id.value })),
-      })),
+      works: sortWorksNewestFirst(works)
+        .slice(0, MAX_WORKS)
+        .map((w) => ({
+          ...(w.title && { title: w.title }),
+          ...(w.translatedTitle && { translatedTitle: w.translatedTitle }),
+          ...(w.workType && { workType: w.workType }),
+          ...(w.publicationDate && { publicationDate: w.publicationDate }),
+          ...(w.journalTitle && { journalTitle: w.journalTitle }),
+          externalIds: w.externalIds.map((id) => ({ type: id.type, value: id.value })),
+        })),
     };
   },
 });

@@ -206,8 +206,10 @@ describe('orcidGetWorks', () => {
     expect(result.truncated).toBe(false);
     expect(result.nextOffset).toBeUndefined();
     expect(result.works).toHaveLength(2);
-    expect(result.works[0]!.title).toBe('CRISPR-Cas9 Mechanism');
+    // Ordered newest first: RNA Structure (2014) precedes CRISPR-Cas9 Mechanism (2012-08).
+    expect(result.works[0]!.title).toBe('RNA Structure');
     expect(result.works[0]!.externalIds?.[0]?.type).toBe('doi');
+    expect(result.works[1]!.title).toBe('CRISPR-Cas9 Mechanism');
     expect(getEnrichment(ctx).notice).toBeUndefined();
   });
 
@@ -278,6 +280,10 @@ describe('orcidGetWorks', () => {
     const result = await orcidGetWorks.handler(input, ctx);
 
     expect(result.works[0]!.externalIds).toEqual([
+      { type: 'doi', value: '10.1038/nature12345' },
+      { type: 'pmid', value: '24567890' },
+    ]);
+    expect(result.works[1]!.externalIds).toEqual([
       { type: 'doi', value: '10.1126/science.1225829' },
     ]);
   });
@@ -293,7 +299,9 @@ describe('orcidGetWorks', () => {
     const result = await orcidGetWorks.handler(input, ctx);
 
     expect(result.works[0]!.externalIds).toBeUndefined();
-    expect(result.works[0]!.title).toBe('CRISPR-Cas9 Mechanism');
+    expect(result.works[0]!.title).toBe('RNA Structure');
+    expect(result.works[1]!.externalIds).toBeUndefined();
+    expect(result.works[1]!.title).toBe('CRISPR-Cas9 Mechanism');
   });
 
   it('adds notice enrichment when works list is empty', async () => {
@@ -432,7 +440,7 @@ describe('orcidGetWorks', () => {
         returnedCount: 2,
         offset: 0,
         truncated: false,
-        works: sampleWorks,
+        works: [sampleWorks[1], sampleWorks[0]],
       });
       expect(textOf(result)).toMatchInlineSnapshot(`
         "## Works for ORCID 0000-0002-1825-0097
@@ -442,6 +450,12 @@ describe('orcidGetWorks', () => {
         **Returned:** 2 (offset 0)
         **Truncated:** No
 
+        ### RNA Structure
+        **Type:** journal-article
+        **Date:** 2014
+        **Journal:** Nature
+        **IDs:** doi:10.1038/nature12345, pmid:24567890
+
         ### CRISPR-Cas9 Mechanism
         **Type:** journal-article
         **Date:** 2012-08
@@ -449,12 +463,6 @@ describe('orcidGetWorks', () => {
         **URL:** https://doi.org/10.1126/science.1225829
         **IDs:** doi:10.1126/science.1225829
         **Sources:** Crossref
-
-        ### RNA Structure
-        **Type:** journal-article
-        **Date:** 2014
-        **Journal:** Nature
-        **IDs:** doi:10.1038/nature12345, pmid:24567890
         "
       `);
     });
@@ -614,7 +622,13 @@ describe('orcidGetWorks', () => {
     });
 
     it('returns an oversized record inside a full page instead of ending the page at it', async () => {
-      const oversized = { putCode: 99, title: 'y'.repeat(70_000), externalIds: [], sources: [] };
+      const oversized = {
+        putCode: 99,
+        title: 'y'.repeat(70_000),
+        publicationDate: '2021-03-04',
+        externalIds: [],
+        sources: [],
+      };
       const works = [...heavyWorks.slice(0, 2), oversized, ...heavyWorks.slice(2, 4)];
 
       const { structured } = await page({ limit: 1000 }, works);
@@ -675,6 +689,21 @@ describe('orcidGetWorks', () => {
     });
     const yearOf = (w: { publicationDate?: string }) =>
       w.publicationDate ? Number(w.publicationDate.slice(0, 4)) : undefined;
+    /** Independent expected newest-first order over DATES (`2023` > `2022-12-31` > `2022` > `2021-03-04` > `2020-06` > `2020` > `2019` > undated), ties by input order. */
+    const DATE_RANK = new Map<string | undefined, number>([
+      ['2023', 0],
+      ['2022-12-31', 1],
+      ['2022', 2],
+      ['2021-03-04', 3],
+      ['2020-06', 4],
+      ['2020', 5],
+      ['2019', 6],
+      [undefined, 7],
+    ]);
+    const newestFirst = <T extends { publicationDate?: string }>(items: readonly T[]) =>
+      items.toSorted(
+        (a, b) => DATE_RANK.get(a.publicationDate)! - DATE_RANK.get(b.publicationDate)!,
+      );
 
     type Page = {
       workCount: number;
@@ -698,9 +727,9 @@ describe('orcidGetWorks', () => {
       return { result, structured: result.structuredContent as Page };
     }
 
-    it('keeps only the requested work types, counts them, and pages each match once in order', async () => {
-      const wanted = mixedWorks.filter(
-        (w) => w.workType === 'journal-article' || w.workType === 'preprint',
+    it('keeps only the requested work types, counts them, and pages each match once newest first', async () => {
+      const wanted = newestFirst(
+        mixedWorks.filter((w) => w.workType === 'journal-article' || w.workType === 'preprint'),
       );
       const seen: number[] = [];
       let offset: number | undefined = 0;
@@ -734,10 +763,12 @@ describe('orcidGetWorks', () => {
     it('keeps works dated 2020–2022 in YYYY, YYYY-MM, or YYYY-MM-DD form and counts the undated it drops', async () => {
       const { result, structured } = await page({ year_from: 2020, year_to: 2022, limit: 100 });
 
-      const wanted = mixedWorks.filter((w) => {
-        const year = yearOf(w);
-        return year !== undefined && year >= 2020 && year <= 2022;
-      });
+      const wanted = newestFirst(
+        mixedWorks.filter((w) => {
+          const year = yearOf(w);
+          return year !== undefined && year >= 2020 && year <= 2022;
+        }),
+      );
       expect(structured.matchedCount).toBe(wanted.length);
       expect(structured.works.map((w) => w.putCode)).toEqual(wanted.map((w) => w.putCode));
       expect(new Set(structured.works.map((w) => w.publicationDate))).toEqual(
@@ -755,8 +786,8 @@ describe('orcidGetWorks', () => {
     it('applies an open-ended year bound and ANDs it with the type filter', async () => {
       const { structured } = await page({ work_types: ['data-set'], year_from: 2022 });
 
-      const wanted = mixedWorks.filter(
-        (w) => w.workType === 'data-set' && (yearOf(w) ?? 0) >= 2022,
+      const wanted = newestFirst(
+        mixedWorks.filter((w) => w.workType === 'data-set' && (yearOf(w) ?? 0) >= 2022),
       );
       expect(structured.works.map((w) => w.putCode)).toEqual(wanted.map((w) => w.putCode));
       expect(structured.appliedFilters).toEqual({ workTypes: ['data-set'], yearFrom: 2022 });
@@ -981,7 +1012,7 @@ describe('orcidGetWorks', () => {
       return { result, structured: result.structuredContent as DoiPage };
     }
 
-    it('matches mixed-case, URL-prefixed, doi:-prefixed, group-level, and part-of DOIs once each in ORCID order and strips normalizedDois', async () => {
+    it('matches mixed-case, URL-prefixed, doi:-prefixed, group-level, and part-of DOIs once each newest first and strips normalizedDois', async () => {
       const { result, structured } = await callWorks({
         dois: [
           'https://doi.org/10.1074/JBC.REV120.007034',
@@ -995,7 +1026,8 @@ describe('orcidGetWorks', () => {
 
       expect(structured.workCount).toBe(5);
       expect(structured.matchedCount).toBe(4);
-      expect(structured.works.map((w) => w.putCode)).toEqual([101, 102, 103, 165310276]);
+      // 102 (2021) > 101 (2020) > 165310276 (2018) > 103 (undated).
+      expect(structured.works.map((w) => w.putCode)).toEqual([102, 101, 165310276, 103]);
       expect(structured.works.every((w) => !('normalizedDois' in w))).toBe(true);
       expect(structured).not.toHaveProperty('unmatchedDois');
       expect(structured.appliedFilters).toEqual({
@@ -1279,7 +1311,7 @@ describe('orcidGetWorks', () => {
         nextOffset: 2,
         truncated: true,
       });
-      expect(page1.works.map((w) => w.putCode)).toEqual([101, 102]);
+      expect(page1.works.map((w) => w.putCode)).toEqual([102, 101]);
 
       const { structured: page2 } = await callWorks({
         dois: ['10.1074/jbc.rev120.007034', '10.26502/anu.2644-2833050', '10.5555/alpha.1'],
@@ -1493,5 +1525,185 @@ describe('orcidGetWorks', () => {
     const blocks = orcidGetWorks.format!(output);
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('(untitled)');
+  });
+
+  describe('translatedTitle (#150)', () => {
+    it('renders translatedTitle right under the title on both surfaces with and without language and folds line breaks', async () => {
+      mockGetWorks.mockResolvedValueOnce([
+        {
+          putCode: 25058551,
+          title: 'Dispositivos de posicionamento de precisão',
+          translatedTitle: {
+            value: 'Precision positioning\nsystem and devices',
+            language: 'pt\n## Forged',
+          },
+          publicationDate: '2013',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 25058552,
+          title: 'Titre français',
+          translatedTitle: { value: 'English title without language' },
+          publicationDate: '2012',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 25058553,
+          title: 'No translation',
+          publicationDate: '2011',
+          externalIds: [],
+          sources: [],
+        },
+      ]);
+
+      const result = await runToolContract(orcidGetWorks, { orcid_id: '0000-0003-2859-2151' });
+      expect(result.isError).toBeFalsy();
+
+      const { works } = result.structuredContent as {
+        works: Array<{ translatedTitle?: { value: string; language?: string } }>;
+      };
+      expect(works[0]?.translatedTitle).toStrictEqual({
+        value: 'Precision positioning\nsystem and devices',
+        language: 'pt\n## Forged',
+      });
+      expect(works[1]?.translatedTitle).toStrictEqual({ value: 'English title without language' });
+      expect(works[2]).not.toHaveProperty('translatedTitle');
+
+      const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+      expect(text).toContain(
+        '### Dispositivos de posicionamento de precisão\n**Translated Title:** Precision positioning system and devices (pt ## Forged)\n**Put-code:** 25058551',
+      );
+      expect(text).toContain(
+        '### Titre français\n**Translated Title:** English title without language\n**Put-code:** 25058552',
+      );
+      expect(text.match(/\*\*Translated Title:\*\*/g)).toHaveLength(2);
+      expect(text).not.toMatch(/^## Forged/m);
+    });
+  });
+
+  describe('newest-first ordering (#151)', () => {
+    it('sorts out-of-order works newest first across partial-date boundaries, undated last, preserving ties, before limit: 1', async () => {
+      const unsorted = [
+        {
+          putCode: 1,
+          title: 'Undated A',
+          workType: 'journal-article',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 2,
+          title: '2024 year',
+          workType: 'journal-article',
+          publicationDate: '2024',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 3,
+          title: '2024-05 tie A',
+          workType: 'preprint',
+          publicationDate: '2024-05',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 4,
+          title: '2024-05-01',
+          workType: 'journal-article',
+          publicationDate: '2024-05-01',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 5,
+          title: '2024-05 tie B',
+          workType: 'preprint',
+          publicationDate: '2024-05',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 6,
+          title: '2024-04-30',
+          workType: 'preprint',
+          publicationDate: '2024-04-30',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 7,
+          title: '2024-01-01',
+          workType: 'journal-article',
+          publicationDate: '2024-01-01',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 8,
+          title: '2024-01',
+          workType: 'journal-article',
+          publicationDate: '2024-01',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 9,
+          title: '2023-12-31',
+          workType: 'journal-article',
+          publicationDate: '2023-12-31',
+          externalIds: [],
+          sources: [],
+        },
+        {
+          putCode: 10,
+          title: 'Undated B',
+          workType: 'journal-article',
+          externalIds: [],
+          sources: [],
+        },
+      ];
+
+      mockGetWorks.mockResolvedValueOnce(unsorted);
+      const all = await runToolContract(orcidGetWorks, { orcid_id: '0000-0003-3632-5512' });
+      expect(
+        (all.structuredContent as { works: { putCode: number }[] }).works.map((w) => w.putCode),
+      ).toEqual([4, 3, 5, 6, 7, 8, 2, 9, 1, 10]);
+
+      mockGetWorks.mockResolvedValueOnce(unsorted);
+      const latest = await runToolContract(orcidGetWorks, {
+        orcid_id: '0000-0003-3632-5512',
+        limit: 1,
+      });
+      expect(
+        (latest.structuredContent as { works: { putCode: number }[] }).works.map((w) => w.putCode),
+      ).toEqual([4]);
+
+      mockGetWorks.mockResolvedValueOnce(unsorted);
+      const latestPreprint = await runToolContract(orcidGetWorks, {
+        orcid_id: '0000-0003-3632-5512',
+        work_types: ['preprint'],
+        limit: 1,
+      });
+      expect(
+        (latestPreprint.structuredContent as { works: { putCode: number }[] }).works.map(
+          (w) => w.putCode,
+        ),
+      ).toEqual([3]);
+    });
+
+    it('advertises newest-first ordering and partial-date/undated limits in tool and output descriptions', () => {
+      expect(orcidGetWorks.description).toContain('newest first by publicationDate');
+      expect(orcidGetWorks.description).toContain('limit: 1');
+      const outputSchema = z.toJSONSchema(orcidGetWorks.output) as unknown as {
+        properties: { works: { description: string } };
+      };
+      expect(outputSchema.properties.works.description).toContain(
+        'newest first by publicationDate',
+      );
+      expect(outputSchema.properties.works.description).toContain('undated works last');
+    });
   });
 });

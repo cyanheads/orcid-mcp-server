@@ -19,7 +19,7 @@ import { orcidGetWorks } from '@/mcp-server/tools/definitions/get-works.tool.js'
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 import {
-  normalizeActivities,
+  normalizeAffiliationSection,
   normalizeBulkWorks,
   normalizeExpandedSearch,
   normalizeFundings,
@@ -773,47 +773,45 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
 
   it('orcid_get_affiliations flattens organization, city, region, department, role, externalIds, and sources', async () => {
     mockGetAffiliations.mockResolvedValueOnce(
-      normalizeActivities(
+      normalizeAffiliationSection(
         {
-          employments: {
-            'affiliation-group': [
-              {
-                summaries: [
-                  {
-                    'employment-summary': {
-                      organization: {
-                        name: forged('Brown University'),
-                        address: {
-                          city: forged('Providence'),
-                          region: forged('RI'),
-                          country: 'US',
-                        },
-                        'disambiguated-organization': forgedOrgId(),
+          'affiliation-group': [
+            {
+              summaries: [
+                {
+                  'employment-summary': {
+                    organization: {
+                      name: forged('Brown University'),
+                      address: {
+                        city: forged('Providence'),
+                        region: forged('RI'),
+                        country: 'US',
                       },
-                      'department-name': forged('Psychoceramics'),
-                      'role-title': forged('Professor'),
-                      url: { value: forged('https://example.org/appointment') },
-                      'external-ids': {
-                        'external-id': [
-                          {
-                            'external-id-type': forged('issn'),
-                            'external-id-value': forged('1476-4687'),
-                            'external-id-url': {
-                              value: forged('https://portal.issn.org/1476-4687'),
-                            },
-                            'external-id-relationship': forged('part-of'),
-                          },
-                        ],
-                      },
-                      source: forgedSource(),
+                      'disambiguated-organization': forgedOrgId(),
                     },
+                    'department-name': forged('Psychoceramics'),
+                    'role-title': forged('Professor'),
+                    url: { value: forged('https://example.org/appointment') },
+                    'external-ids': {
+                      'external-id': [
+                        {
+                          'external-id-type': forged('issn'),
+                          'external-id-value': forged('1476-4687'),
+                          'external-id-url': {
+                            value: forged('https://portal.issn.org/1476-4687'),
+                          },
+                          'external-id-relationship': forged('part-of'),
+                        },
+                      ],
+                    },
+                    source: forgedSource(),
                   },
-                ],
-              },
-            ],
-          },
+                },
+              ],
+            },
+          ],
         },
-        ['employment'],
+        'employment',
         ID,
       ),
     );

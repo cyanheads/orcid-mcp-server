@@ -68,11 +68,24 @@ beforeAll(() => {
     {
       method: 'GET',
       match: (request) =>
-        ['activities', 'fundings', 'peer-reviews', 'research-resources'].some(
+        [
+          'employments',
+          'educations',
+          'invited-positions',
+          'distinctions',
+          'memberships',
+          'qualifications',
+          'services',
+        ].some((section) => request.url === `${BASE}/${CANONICAL_ID}/${section}`),
+      respond: () => Response.json({ 'last-modified-date': null, 'affiliation-group': [] }),
+    },
+    {
+      method: 'GET',
+      match: (request) =>
+        ['fundings', 'peer-reviews', 'research-resources'].some(
           (section) => request.url === `${BASE}/${CANONICAL_ID}/${section}`,
         ),
-      respond: (request) =>
-        Response.json(request.url.endsWith('/activities') ? { employments: null } : { group: [] }),
+      respond: () => Response.json({ group: [] }),
     },
   ]);
   http.install();

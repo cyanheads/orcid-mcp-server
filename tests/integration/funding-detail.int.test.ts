@@ -863,3 +863,136 @@ describe('selected funding detail: contributors and funding subtype (#86)', () =
     expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
   });
 });
+
+describe('funding translatedTitle through the real service (#150)', () => {
+  it('returns translatedTitle in summary and detail views, relays language verbatim, and omits duplicates', async () => {
+    // Mirrors live 0000-0002-3765-7781/funding/637355, 0000-0003-2859-2151/fundings, and 0000-0002-8635-8390.
+    const fundingsPayload = {
+      group: [
+        {
+          'funding-summary': [
+            {
+              'put-code': 637355,
+              title: {
+                title: { value: 'Entwicklung eines neuartigen Abutmentsystems' },
+                'translated-title': {
+                  value: '  Development of a <i>new</i> abutment system  ',
+                  'language-code': ' en ',
+                },
+              },
+            },
+          ],
+        },
+        {
+          'funding-summary': [
+            {
+              'put-code': 190453,
+              title: {
+                title: { value: 'Desenvolvimento de suportes opto-mecânicos de precisão' },
+                'translated-title': {
+                  value: 'Development of precision opto-mechanical supports',
+                  'language-code': 'pt',
+                },
+              },
+            },
+          ],
+        },
+        {
+          'funding-summary': [
+            {
+              'put-code': 9001,
+              title: {
+                title: {
+                  value:
+                    'Development of a generally applicable catalytic direct amidation reaction',
+                },
+                'translated-title': {
+                  value:
+                    'Development of a generally applicable catalytic direct amidation reaction',
+                  'language-code': 'en',
+                },
+              },
+            },
+          ],
+        },
+        {
+          'funding-summary': [
+            {
+              'put-code': 9002,
+              title: {
+                title: null,
+                'translated-title': {
+                  value: 'Translated-only award',
+                  'language-code': '   ',
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(fundingsPayload))
+        .mockResolvedValueOnce(
+          Response.json({
+            'put-code': 637355,
+            title: {
+              title: { value: 'Entwicklung eines neuartigen Abutmentsystems' },
+              'translated-title': {
+                value: 'Development of a new abutment system',
+                'language-code': 'en',
+              },
+            },
+          }),
+        ),
+    );
+
+    const summary = await runToolContract(orcidGetFunding, { orcid_id: '0000-0002-3765-7781' });
+    expect(summary.isError).toBeFalsy();
+    const summaryRecords = (summary.structuredContent as { funding: Record<string, unknown>[] })
+      .funding;
+    expect(summaryRecords[0]?.translatedTitle).toStrictEqual({
+      value: 'Development of a new abutment system',
+      language: 'en',
+    });
+    expect(summaryRecords[1]?.translatedTitle).toStrictEqual({
+      value: 'Development of precision opto-mechanical supports',
+      language: 'pt',
+    });
+    expect(summaryRecords[2]).not.toHaveProperty('translatedTitle');
+    expect(summaryRecords[3]?.translatedTitle).toStrictEqual({
+      value: 'Translated-only award',
+    });
+
+    const summaryText = text(summary);
+    expect(summaryText).toContain(
+      '### Entwicklung eines neuartigen Abutmentsystems\n**Translated Title:** Development of a new abutment system (en)\n**Put-code:** 637355',
+    );
+    expect(summaryText).toContain(
+      '### Desenvolvimento de suportes opto-mecânicos de precisão\n**Translated Title:** Development of precision opto-mechanical supports (pt)\n**Put-code:** 190453',
+    );
+    expect(summaryText).toContain(
+      '### (untitled funding)\n**Translated Title:** Translated-only award\n**Put-code:** 9002',
+    );
+    expect(summaryText.match(/\*\*Translated Title:\*\*/g)).toHaveLength(3);
+
+    const detail = await runToolContract(orcidGetFunding, {
+      orcid_id: '0000-0002-3765-7781',
+      put_code: 637355,
+    });
+    expect(detail.isError).toBeFalsy();
+    const detailRecord = (detail.structuredContent as { funding: Record<string, unknown>[] })
+      .funding[0];
+    expect(detailRecord?.translatedTitle).toStrictEqual({
+      value: 'Development of a new abutment system',
+      language: 'en',
+    });
+    expect(text(detail)).toContain(
+      '### Entwicklung eines neuartigen Abutmentsystems\n**Translated Title:** Development of a new abutment system (en)\n**Put-code:** 637355',
+    );
+  });
+});

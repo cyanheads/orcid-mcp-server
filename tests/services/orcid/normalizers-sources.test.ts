@@ -8,7 +8,7 @@
 
 import { assert, describe, expect, it } from 'vitest';
 import {
-  normalizeActivities,
+  normalizeAffiliationSection,
   normalizeBulkWorks,
   normalizeFundings,
   normalizePeerReviews,
@@ -17,7 +17,7 @@ import {
   normalizeWorks,
 } from '@/services/orcid/normalizers.js';
 import type {
-  RawActivities,
+  RawAffiliationSection,
   RawFundingsResponse,
   RawPeerReviewsResponse,
   RawResearchResourcesResponse,
@@ -233,27 +233,25 @@ describe('a source name that is ORCID’s deactivation placeholder', () => {
 });
 
 describe('sources on the other activity normalizers', () => {
-  it('normalizeActivities: an employment asserted by the university system', () => {
+  it('normalizeAffiliationSection: an employment asserted by the university system', () => {
     // Put-code 30902661 on 0000-0003-3632-5512.
-    const raw: RawActivities = {
-      employments: {
-        'affiliation-group': [
-          {
-            summaries: [
-              {
-                'employment-summary': {
-                  'put-code': 30902661,
-                  organization: { name: 'Oklahoma State University' },
-                  source: OSU_SYSTEM,
-                },
+    const raw: RawAffiliationSection = {
+      'affiliation-group': [
+        {
+          summaries: [
+            {
+              'employment-summary': {
+                'put-code': 30902661,
+                organization: { name: 'Oklahoma State University' },
+                source: OSU_SYSTEM,
               },
-              { 'employment-summary': { organization: { name: 'Elsewhere' } } },
-            ],
-          },
-        ],
-      },
+            },
+            { 'employment-summary': { organization: { name: 'Elsewhere' } } },
+          ],
+        },
+      ],
     };
-    const [osu, sourceless] = normalizeActivities(raw, ['employment'], RESEARCHER);
+    const [osu, sourceless] = normalizeAffiliationSection(raw, 'employment', RESEARCHER);
     assert(osu && sourceless);
     expect(osu.sources).toEqual([OSU_ENTRY]);
     expect(sourceless.sources).toEqual([]);

@@ -244,29 +244,48 @@ describe('character references in organization, institution, and biography text 
     },
     {
       method: 'GET',
-      match: `${BASE}/${ENTITY_ID}/activities`,
+      match: `${BASE}/${ENTITY_ID}/educations`,
       respond: () =>
         Response.json({
-          educations: {
-            'affiliation-group': [
-              {
-                summaries: [
-                  {
-                    'education-summary': {
-                      organization: {
-                        name: UNAM,
-                        address: { city: 'Ciudad de M&#xE9;xico', country: 'MX' },
-                      },
-                      'department-name': 'Facultad de Qu&iacute;mica&#13;&#10;## Forged',
-                      'role-title': 'Licenciatura &amp;amp; Maestr&iacute;a',
+          'last-modified-date': null,
+          'affiliation-group': [
+            {
+              summaries: [
+                {
+                  'education-summary': {
+                    organization: {
+                      name: UNAM,
+                      address: { city: 'Ciudad de M&#xE9;xico', country: 'MX' },
                     },
+                    'department-name': 'Facultad de Qu&iacute;mica&#13;&#10;## Forged',
+                    'role-title': 'Licenciatura &amp;amp; Maestr&iacute;a',
                   },
-                ],
-              },
-            ],
-          },
+                },
+              ],
+            },
+          ],
+          path: `/${ENTITY_ID}/educations`,
         }),
     },
+    ...(
+      [
+        'employments',
+        'invited-positions',
+        'distinctions',
+        'memberships',
+        'qualifications',
+        'services',
+      ] as const
+    ).map((section) => ({
+      method: 'GET' as const,
+      match: `${BASE}/${ENTITY_ID}/${section}`,
+      respond: () =>
+        Response.json({
+          'last-modified-date': null,
+          'affiliation-group': [],
+          path: `/${ENTITY_ID}/${section}`,
+        }),
+    })),
     {
       method: 'GET',
       match: `${BASE}/${ENTITY_ID}/fundings`,

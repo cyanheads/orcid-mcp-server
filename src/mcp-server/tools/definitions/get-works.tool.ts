@@ -1,10 +1,12 @@
 /**
  * @fileoverview Retrieve works (publications, datasets, software, preprints, etc.)
- * associated with an ORCID iD. Returns titles, types, dates, journal names, the
- * sources that asserted each work, every deposit of a grouped work, and external
+ * associated with an ORCID iD. Returns titles, translated titles, types, dates, journal
+ * names, the sources that asserted each work, every deposit of a grouped work, and external
  * identifiers ready for chaining to Crossref, PubMed, or arXiv. ORCID returns the whole
  * works list in one response, so the DOI, work-type, and publication-year filters run
- * locally over all of it, and offset/limit then page the filtered list by count.
+ * locally over all of it, the matches are stably ordered newest first by `publicationDate`
+ * (partial dates after fuller dates in the same period, undated last), and offset/limit
+ * then page the ordered list by count.
  * @module mcp-server/tools/definitions/get-works.tool
  */
 
@@ -22,6 +24,7 @@ import {
   sourcesText,
 } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
+import { sortWorksNewestFirst } from '@/services/orcid/normalizers.js';
 import { orcidIdSchema } from '@/services/orcid/orcid-id.js';
 import {
   getOrcidService,
@@ -195,6 +198,18 @@ const WorkSummarySchema = z
         "Put-code of the work's preferred deposit — pass to orcid_get_work_detail to fetch the full record including abstract and contributors. When that record lacks either, pass the other put-codes in deposits.",
       ),
     title: z.string().optional().describe('Work title.'),
+    translatedTitle: z
+      .object({
+        value: z.string().describe('Translated title in plain text.'),
+        language: z
+          .string()
+          .optional()
+          .describe('Language code as deposited in ORCID, when provided.'),
+      })
+      .optional()
+      .describe(
+        'Translated title from the preferred deposit, when present and distinct from title.',
+      ),
     workType: z
       .string()
       .optional()
@@ -230,6 +245,10 @@ const WorkSummarySchema = z
 /** The Markdown `format()` renders for one work, trailing blank line included. */
 function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
   const lines = [`### ${singleLine(w.title ?? '(untitled)')}`];
+  if (w.translatedTitle) {
+    const lang = w.translatedTitle.language ? ` (${singleLine(w.translatedTitle.language)})` : '';
+    lines.push(`**Translated Title:** ${singleLine(w.translatedTitle.value)}${lang}`);
+  }
   if (w.putCode != null) lines.push(`**Put-code:** ${w.putCode}`);
   if (w.workType) lines.push(`**Type:** ${w.workType}`);
   if (w.publicationDate) lines.push(`**Date:** ${w.publicationDate}`);
@@ -248,7 +267,7 @@ function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
 export const orcidGetWorks = tool('orcid_get_works', {
   title: 'Get ORCID Researcher Works',
   description:
-    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles, types, publication dates, journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs). Narrow the list with dois, work_types, and year_from/year_to; the filters run over the whole record before paging, so matchedCount counts every match and workCount the whole record. Requested DOIs absent from every work on the record are reported in unmatchedDois regardless of work_types or year bounds. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors; when that record lacks either and the work lists deposits, pass the other put-codes there. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
+    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles (and translated titles when present), types, publication dates, journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs). Works are ordered newest first by publicationDate — partial dates (YYYY, YYYY-MM) rank after fuller dates in the same period, undated works come last, multi-deposit works are placed by the preferred deposit shown, and ties keep ORCID order — so limit: 1 returns the first work in that order, unfiltered or within dois, work_types, or year_from/year_to. Narrow the list with dois, work_types, and year_from/year_to; the filters run over the whole record before paging, so matchedCount counts every match and workCount the whole record. Requested DOIs absent from every work on the record are reported in unmatchedDois regardless of work_types or year bounds. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors; when that record lacks either and the work lists deposits, pass the other put-codes there. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z
@@ -370,7 +389,9 @@ export const orcidGetWorks = tool('orcid_get_works', {
       .describe('True when more matching works follow this page — fetch them with nextOffset.'),
     works: z
       .array(WorkSummarySchema)
-      .describe('Matching works in ORCID order, sliced to the requested offset and limit.'),
+      .describe(
+        'Matching works ordered newest first by publicationDate — partial dates (YYYY, YYYY-MM) after fuller dates in the same period, undated works last, multi-deposit works placed by the preferred deposit shown, ties in ORCID order — sliced to the requested offset and limit.',
+      ),
   }),
 
   // Agent-facing context: notices, unmatched DOIs, and the filter echo reach structuredContent
@@ -500,10 +521,12 @@ export const orcidGetWorks = tool('orcid_get_works', {
     const unmatchedDois = requestedDois?.filter((doi) => !recordMatchedDois.has(doi));
     const matchedCount = matched.length;
 
-    const works = matched.slice(input.offset, input.offset + limit).map((w) => {
-      const { externalIds, normalizedDois: _normalizedDois, ...rest } = w;
-      return input.include_external_ids ? { ...rest, externalIds } : rest;
-    });
+    const works = sortWorksNewestFirst(matched)
+      .slice(input.offset, input.offset + limit)
+      .map((w) => {
+        const { externalIds, normalizedDois: _normalizedDois, ...rest } = w;
+        return input.include_external_ids ? { ...rest, externalIds } : rest;
+      });
     const returnedCount = works.length;
     const endOffset = input.offset + returnedCount;
     const truncated = endOffset < matchedCount;

@@ -3,8 +3,12 @@
  * @module services/orcid/upstream-schemas
  */
 import { z } from '@cyanheads/mcp-ts-core';
+import { AFFILIATION_SUMMARY_KEYS } from './normalizers.js';
 import type {
-  RawActivities,
+  AffiliationSectionType,
+  AffiliationSummaryKey,
+  RawAffiliationSection,
+  RawAffiliationSummaryEntry,
   RawBulkWorksResponse,
   RawExpandedSearchResponse,
   RawFundingDetail,
@@ -58,7 +62,10 @@ const externalId = z.object({
   'external-id-relationship': text,
 });
 const externalIds = optional(z.object({ 'external-id': optional(z.array(externalId)) }));
-const title = optional(z.object({ title: value, subtitle: value, 'translated-title': value }));
+const translatedTitle = optional(z.object({ value: text, 'language-code': text }));
+const title = optional(
+  z.object({ title: value, subtitle: value, 'translated-title': translatedTitle }),
+);
 const common = {
   'put-code': number,
   title,
@@ -93,38 +100,54 @@ const work = z.object({
   citation: optional(z.object({ 'citation-type': text, 'citation-value': text })),
   contributors: contributors({ 'contributor-role': text, 'contributor-sequence': text }),
 });
-const affiliation = optional(
-  z.object({
-    ...common,
-    organization: optional(organization),
-    'department-name': text,
-    'role-title': text,
-    'last-modified-date': timestamp,
-  }),
-);
-const section = optional(
-  z.object({
-    'affiliation-group': optional(
-      z.array(
-        z.object({
+const affiliationSummary = z.object({
+  ...common,
+  organization: optional(organization),
+  'department-name': text,
+  'role-title': text,
+  'last-modified-date': timestamp,
+});
+const ALL_AFFILIATION_SUMMARY_KEYS = Object.values(AFFILIATION_SUMMARY_KEYS);
+
+/**
+ * Per-section schema for ORCID affiliation endpoints (`/employments`, `/educations`, etc.).
+ * Requires an `affiliation-group` array (empty when a section has no entries, never absent or
+ * null) and each summary wrapper to carry only this section's singular key.
+ */
+function affiliationSection<K extends AffiliationSummaryKey>(
+  summaryKey: K,
+): z.ZodType<RawAffiliationSection> {
+  const siblingKeys = ALL_AFFILIATION_SUMMARY_KEYS.filter((k) => k !== summaryKey);
+  return envelope({
+    'affiliation-group': z.array(
+      z
+        .object({
           summaries: optional(
             z.array(
-              z.object({
-                'employment-summary': affiliation,
-                'education-summary': affiliation,
-                'invited-position-summary': affiliation,
-                'distinction-summary': affiliation,
-                'membership-summary': affiliation,
-                'qualification-summary': affiliation,
-                'service-summary': affiliation,
-              }),
+              z
+                .object({ [summaryKey]: affiliationSummary })
+                .passthrough()
+                .refine(
+                  (entry) =>
+                    Object.hasOwn(entry, summaryKey) &&
+                    siblingKeys.every((k) => !Object.hasOwn(entry, k)),
+                  `Expected ${summaryKey} envelope.`,
+                )
+                .transform(
+                  (entry): RawAffiliationSummaryEntry => ({
+                    [summaryKey]: entry[summaryKey],
+                  }),
+                ),
             ),
           ),
-        }),
-      ),
+        })
+        .refine(
+          (group) => Object.hasOwn(group, 'summaries'),
+          'Missing affiliation summaries envelope.',
+        ),
     ),
-  }),
-);
+  });
+}
 const funding = z.object({
   ...common,
   'display-index': text,
@@ -217,7 +240,7 @@ export const upstreamSchemas: {
   person: z.ZodType<RawPerson>;
   record: z.ZodType<RawRecord>;
   works: z.ZodType<RawWorksResponse>;
-  activities: z.ZodType<RawActivities>;
+  affiliations: Record<AffiliationSectionType, z.ZodType<RawAffiliationSection>>;
   fundings: z.ZodType<RawFundingsResponse>;
   fundingDetail: z.ZodType<RawFundingDetail>;
   peerReviews: z.ZodType<RawPeerReviewsResponse>;
@@ -268,15 +291,15 @@ export const upstreamSchemas: {
       ),
     ),
   }),
-  activities: envelope({
-    employments: section,
-    educations: section,
-    'invited-positions': section,
-    distinctions: section,
-    memberships: section,
-    qualifications: section,
-    services: section,
-  }),
+  affiliations: {
+    employment: affiliationSection(AFFILIATION_SUMMARY_KEYS.employment),
+    education: affiliationSection(AFFILIATION_SUMMARY_KEYS.education),
+    'invited-positions': affiliationSection(AFFILIATION_SUMMARY_KEYS['invited-positions']),
+    distinctions: affiliationSection(AFFILIATION_SUMMARY_KEYS.distinctions),
+    memberships: affiliationSection(AFFILIATION_SUMMARY_KEYS.memberships),
+    qualifications: affiliationSection(AFFILIATION_SUMMARY_KEYS.qualifications),
+    services: affiliationSection(AFFILIATION_SUMMARY_KEYS.services),
+  },
   fundings: envelope({
     group: optional(
       z.array(

@@ -154,9 +154,26 @@ beforeAll(() => {
     { match: `${BASE}/${DEPRECATED}/person`, respond: () => redirected(captured.person, 'person') },
     { match: `${BASE}/${DEPRECATED}/works`, respond: () => redirected(captured.works, 'works') },
     {
-      match: `${BASE}/${DEPRECATED}/activities`,
-      respond: () => redirected(captured.activities, 'activities'),
+      match: `${BASE}/${DEPRECATED}/employments`,
+      respond: () => redirected(captured.activities.employments, 'employments'),
     },
+    ...(
+      [
+        'educations',
+        'invited-positions',
+        'distinctions',
+        'memberships',
+        'qualifications',
+        'services',
+      ] as const
+    ).map((section) => ({
+      match: `${BASE}/${DEPRECATED}/${section}`,
+      respond: () =>
+        redirected(
+          { 'last-modified-date': null, 'affiliation-group': [], path: `/${PRIMARY}/${section}` },
+          section,
+        ),
+    })),
     {
       match: `${BASE}/${DEPRECATED}/fundings`,
       respond: () => redirected({ group: [], path: `/${PRIMARY}/fundings` }, 'fundings'),
@@ -282,6 +299,15 @@ describe('a deprecated ORCID iD on the redirecting sections', () => {
     expect(affiliations.length).toBeGreaterThan(0);
     for (const affiliation of affiliations)
       expect(affiliation.sources).toEqual([expect.objectContaining({ selfAsserted: true })]);
+    expect(requested()).toEqual([
+      `/${DEPRECATED}/employments`,
+      `/${DEPRECATED}/educations`,
+      `/${DEPRECATED}/invited-positions`,
+      `/${DEPRECATED}/distinctions`,
+      `/${DEPRECATED}/memberships`,
+      `/${DEPRECATED}/qualifications`,
+      `/${DEPRECATED}/services`,
+    ]);
   });
 
   it('orcid_get_funding composes the notice with the empty-funding notice', async () => {
@@ -542,7 +568,7 @@ describe('an iD that is not deprecated', () => {
   it.each([
     ['orcid_get_profile', orcidGetProfile, {}, ['/person']],
     ['orcid_get_works', orcidGetWorks, {}, ['/works']],
-    ['orcid_get_affiliations', orcidGetAffiliations, {}, ['/activities']],
+    ['orcid_get_affiliations', orcidGetAffiliations, {}, ['/employments', '/educations']],
     ['orcid_get_funding', orcidGetFunding, {}, ['/fundings']],
     ['orcid_get_peer_reviews', orcidGetPeerReviews, {}, ['/peer-reviews']],
     ['orcid_get_research_resources', orcidGetResearchResources, {}, ['/research-resources']],
@@ -553,7 +579,7 @@ describe('an iD that is not deprecated', () => {
       [`/works/${RESOLVED_PUT_CODE}`],
     ],
   ] as const)(
-    '%s on a populated record makes exactly one request and adds no deprecation notice',
+    '%s on a populated record makes only its expected request(s) and adds no deprecation notice',
     async (_name, definition, extra, paths) => {
       const result = await runToolContract(definition as typeof orcidGetProfile, {
         orcid_id: RESEARCHER_ID,

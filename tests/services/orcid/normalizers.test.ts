@@ -5,7 +5,8 @@
 
 import { assert, describe, expect, it } from 'vitest';
 import {
-  normalizeActivities,
+  compareWorksNewestFirst,
+  normalizeAffiliationSection,
   normalizeBulkWorks,
   normalizeExpandedSearch,
   normalizeFundings,
@@ -14,9 +15,12 @@ import {
   normalizePerson,
   normalizeRecord,
   normalizeWorks,
+  sortWorksNewestFirst,
 } from '@/services/orcid/normalizers.js';
 import type {
-  RawActivities,
+  AffiliationSectionType,
+  AffiliationSummaryKey,
+  RawAffiliationSection,
   RawBulkWorksResponse,
   RawExpandedSearchResponse,
   RawFundingsResponse,
@@ -918,82 +922,81 @@ describe('normalizeWorks group identifiers', () => {
 });
 
 // ---------------------------------------------------------------------------
-// normalizeActivities
+// normalizeAffiliationSection
 // ---------------------------------------------------------------------------
 
-describe('normalizeActivities', () => {
-  // Shape mirrors a captured GET /v3.0/0000-0002-7635-3473/activities: every
+describe('normalizeAffiliationSection', () => {
+  // Shape mirrors a captured GET /v3.0/0000-0002-7635-3473/{employments,educations}: every
   // `summaries[]` entry is a single-key object wrapping the summary under its
   // singular-type key, and unset fields arrive as explicit null.
-  const raw: RawActivities = {
-    employments: {
-      'affiliation-group': [
-        {
-          summaries: [
-            {
-              'employment-summary': {
-                'put-code': 1310507,
-                'department-name': 'Faculty of Biology',
-                'role-title': 'Professor, Chair of Genetics & Genomics of Plants',
-                'start-date': {
-                  year: { value: '2003' },
-                  month: { value: '02' },
-                  day: { value: '01' },
-                },
-                'end-date': null,
-                organization: {
-                  name: 'Universität Bielefeld',
-                  address: { city: 'Bielefeld', region: 'Nordrhein-Westfalen', country: 'DE' },
-                  'disambiguated-organization': {
-                    'disambiguated-organization-identifier': '235712',
-                    'disambiguation-source': 'RINGGOLD',
-                  },
-                },
-                url: { value: 'https://www.uni-bielefeld.de/biologie/ggp/' },
+  const employmentsRaw: RawAffiliationSection = {
+    'affiliation-group': [
+      {
+        summaries: [
+          {
+            'employment-summary': {
+              'put-code': 1310507,
+              'department-name': 'Faculty of Biology',
+              'role-title': 'Professor, Chair of Genetics & Genomics of Plants',
+              'start-date': {
+                year: { value: '2003' },
+                month: { value: '02' },
+                day: { value: '01' },
               },
-            },
-          ],
-        },
-      ],
-    },
-    educations: {
-      'affiliation-group': [
-        {
-          summaries: [
-            {
-              'education-summary': {
-                'put-code': 1309856,
-                'department-name': 'Botany Department',
-                'role-title': 'Visiting scientist / postdoc',
-                'start-date': {
-                  year: { value: '1994' },
-                  month: { value: '01' },
-                  day: { value: '01' },
+              'end-date': null,
+              organization: {
+                name: 'Universität Bielefeld',
+                address: { city: 'Bielefeld', region: 'Nordrhein-Westfalen', country: 'DE' },
+                'disambiguated-organization': {
+                  'disambiguated-organization-identifier': '235712',
+                  'disambiguation-source': 'RINGGOLD',
                 },
-                'end-date': {
-                  year: { value: '1994' },
-                  month: { value: '12' },
-                  day: { value: '31' },
-                },
-                organization: {
-                  name: 'University of Glasgow',
-                  address: { city: 'Glasgow', region: 'Glasgow', country: 'GB' },
-                  'disambiguated-organization': {
-                    'disambiguated-organization-identifier': '3526',
-                    'disambiguation-source': 'RINGGOLD',
-                  },
-                },
-                url: null,
               },
+              url: { value: 'https://www.uni-bielefeld.de/biologie/ggp/' },
             },
-          ],
-        },
-      ],
-    },
+          },
+        ],
+      },
+    ],
+  };
+
+  const educationsRaw: RawAffiliationSection = {
+    'affiliation-group': [
+      {
+        summaries: [
+          {
+            'education-summary': {
+              'put-code': 1309856,
+              'department-name': 'Botany Department',
+              'role-title': 'Visiting scientist / postdoc',
+              'start-date': {
+                year: { value: '1994' },
+                month: { value: '01' },
+                day: { value: '01' },
+              },
+              'end-date': {
+                year: { value: '1994' },
+                month: { value: '12' },
+                day: { value: '31' },
+              },
+              organization: {
+                name: 'University of Glasgow',
+                address: { city: 'Glasgow', region: 'Glasgow', country: 'GB' },
+                'disambiguated-organization': {
+                  'disambiguated-organization-identifier': '3526',
+                  'disambiguation-source': 'RINGGOLD',
+                },
+              },
+              url: null,
+            },
+          },
+        ],
+      },
+    ],
   };
 
   it('unwraps the singular-type key and returns employment fields', () => {
-    const result = normalizeActivities(raw, ['employment'], ORCID_ID);
+    const result = normalizeAffiliationSection(employmentsRaw, 'employment', ORCID_ID);
     expect(result).toHaveLength(1);
     const [employment] = result;
     assert(employment);
@@ -1012,15 +1015,8 @@ describe('normalizeActivities', () => {
     expect(employment.externalIds).toEqual([]);
   });
 
-  it('returns all types when "all" is requested', () => {
-    const result = normalizeActivities(raw, ['all'], ORCID_ID);
-    const types = result.map((a) => a.type);
-    expect(types).toContain('employment');
-    expect(types).toContain('education');
-  });
-
-  it('returns only requested types', () => {
-    const result = normalizeActivities(raw, ['education'], ORCID_ID);
+  it('normalizes education section fields', () => {
+    const result = normalizeAffiliationSection(educationsRaw, 'education', ORCID_ID);
     expect(result).toHaveLength(1);
     const [education] = result;
     assert(education);
@@ -1029,34 +1025,32 @@ describe('normalizeActivities', () => {
     expect(education.endDate).toBe('1994-12-31');
   });
 
-  it('returns empty array when activities section is empty', () => {
-    const result = normalizeActivities({}, ['employment', 'education'], ORCID_ID);
+  it('returns empty array when affiliation-group is empty', () => {
+    const result = normalizeAffiliationSection({ 'affiliation-group': [] }, 'employment', ORCID_ID);
     expect(result).toEqual([]);
   });
 
   it('unwraps every section under its own singular key', () => {
     // The section names are plural-ish while the wrapper keys are singular, so this
     // mapping cannot be derived by trimming an `s` — each pairing is asserted.
-    const sections: Array<[keyof RawActivities, string, string]> = [
-      ['employments', 'employment-summary', 'employment'],
-      ['educations', 'education-summary', 'education'],
-      ['invited-positions', 'invited-position-summary', 'invited-positions'],
-      ['distinctions', 'distinction-summary', 'distinctions'],
-      ['memberships', 'membership-summary', 'memberships'],
-      ['qualifications', 'qualification-summary', 'qualifications'],
-      ['services', 'service-summary', 'services'],
+    const sections: Array<[AffiliationSummaryKey, AffiliationSectionType]> = [
+      ['employment-summary', 'employment'],
+      ['education-summary', 'education'],
+      ['invited-position-summary', 'invited-positions'],
+      ['distinction-summary', 'distinctions'],
+      ['membership-summary', 'memberships'],
+      ['qualification-summary', 'qualifications'],
+      ['service-summary', 'services'],
     ];
 
-    for (const [section, wrapperKey, requestedType] of sections) {
-      const payload = {
-        [section]: {
-          'affiliation-group': [
-            { summaries: [{ [wrapperKey]: { 'role-title': `role-${requestedType}` } }] },
-          ],
-        },
-      } as RawActivities;
+    for (const [wrapperKey, requestedType] of sections) {
+      const payload: RawAffiliationSection = {
+        'affiliation-group': [
+          { summaries: [{ [wrapperKey]: { 'role-title': `role-${requestedType}` } }] },
+        ],
+      };
 
-      const result = normalizeActivities(payload, [requestedType as 'employment'], ORCID_ID);
+      const result = normalizeAffiliationSection(payload, requestedType, ORCID_ID);
       expect(result).toHaveLength(1);
       const [affiliation] = result;
       assert(affiliation);
@@ -1066,45 +1060,41 @@ describe('normalizeActivities', () => {
   });
 
   it('skips a summaries entry wrapped under a different key', () => {
-    const payload = {
-      employments: {
-        'affiliation-group': [
-          { summaries: [{ 'education-summary': { 'role-title': 'Wrong section' } }] },
-        ],
-      },
-    } as RawActivities;
+    const payload: RawAffiliationSection = {
+      'affiliation-group': [
+        { summaries: [{ 'education-summary': { 'role-title': 'Wrong section' } }] },
+      ],
+    };
 
     // A mis-keyed entry yields nothing rather than a stub carrying only `type`.
-    expect(normalizeActivities(payload, ['employment'], ORCID_ID)).toEqual([]);
+    expect(normalizeAffiliationSection(payload, 'employment', ORCID_ID)).toEqual([]);
   });
 
   it('preserves absence for a summary with no dates or department', () => {
     // Captured from a live qualification record — ORCID sends explicit nulls.
-    const payload: RawActivities = {
-      qualifications: {
-        'affiliation-group': [
-          {
-            summaries: [
-              {
-                'qualification-summary': {
-                  'department-name': null,
-                  'role-title': null,
-                  'start-date': null,
-                  'end-date': null,
-                  organization: {
-                    name: 'University of Oxford ',
-                    address: { city: 'Oxford', region: null, country: 'GB' },
-                    'disambiguated-organization': null,
-                  },
+    const payload: RawAffiliationSection = {
+      'affiliation-group': [
+        {
+          summaries: [
+            {
+              'qualification-summary': {
+                'department-name': null,
+                'role-title': null,
+                'start-date': null,
+                'end-date': null,
+                organization: {
+                  name: 'University of Oxford ',
+                  address: { city: 'Oxford', region: null, country: 'GB' },
+                  'disambiguated-organization': null,
                 },
               },
-            ],
-          },
-        ],
-      },
+            },
+          ],
+        },
+      ],
     };
 
-    const result = normalizeActivities(payload, ['qualifications'], ORCID_ID);
+    const result = normalizeAffiliationSection(payload, 'qualifications', ORCID_ID);
     expect(result).toHaveLength(1);
     const [qualification] = result;
     assert(qualification);
@@ -1121,49 +1111,47 @@ describe('normalizeActivities', () => {
   });
 
   it('extracts deposited externalIds uniformly across all seven affiliation sections (#93)', () => {
-    const sections: Array<[keyof RawActivities, string, string]> = [
-      ['employments', 'employment-summary', 'employment'],
-      ['educations', 'education-summary', 'education'],
-      ['invited-positions', 'invited-position-summary', 'invited-positions'],
-      ['distinctions', 'distinction-summary', 'distinctions'],
-      ['memberships', 'membership-summary', 'memberships'],
-      ['qualifications', 'qualification-summary', 'qualifications'],
-      ['services', 'service-summary', 'services'],
+    const sections: Array<[AffiliationSummaryKey, AffiliationSectionType]> = [
+      ['employment-summary', 'employment'],
+      ['education-summary', 'education'],
+      ['invited-position-summary', 'invited-positions'],
+      ['distinction-summary', 'distinctions'],
+      ['membership-summary', 'memberships'],
+      ['qualification-summary', 'qualifications'],
+      ['service-summary', 'services'],
     ];
 
-    for (const [section, wrapperKey, requestedType] of sections) {
-      const payload = {
-        [section]: {
-          'affiliation-group': [
-            {
-              summaries: [
-                {
-                  [wrapperKey]: {
-                    organization: {
-                      name: 'Journal of Biological Chemistry',
-                      address: { city: 'Rockville', region: 'MD', country: 'US' },
-                    },
-                    'external-ids': {
-                      'external-id': [
-                        {
-                          'external-id-type': 'issn',
-                          'external-id-value': '0021-9258',
-                          'external-id-url': {
-                            value: 'https://portal.issn.org/resource/ISSN/0021-9258',
-                          },
-                          'external-id-relationship': 'self',
+    for (const [wrapperKey, requestedType] of sections) {
+      const payload: RawAffiliationSection = {
+        'affiliation-group': [
+          {
+            summaries: [
+              {
+                [wrapperKey]: {
+                  organization: {
+                    name: 'Journal of Biological Chemistry',
+                    address: { city: 'Rockville', region: 'MD', country: 'US' },
+                  },
+                  'external-ids': {
+                    'external-id': [
+                      {
+                        'external-id-type': 'issn',
+                        'external-id-value': '0021-9258',
+                        'external-id-url': {
+                          value: 'https://portal.issn.org/resource/ISSN/0021-9258',
                         },
-                      ],
-                    },
+                        'external-id-relationship': 'self',
+                      },
+                    ],
                   },
                 },
-              ],
-            },
-          ],
-        },
-      } as RawActivities;
+              },
+            ],
+          },
+        ],
+      };
 
-      const [affiliation] = normalizeActivities(payload, [requestedType as 'employment'], ORCID_ID);
+      const [affiliation] = normalizeAffiliationSection(payload, requestedType, ORCID_ID);
       assert(affiliation);
       expect(affiliation.organization?.region).toBe('MD');
       expect(affiliation.externalIds).toEqual([
@@ -1178,32 +1166,30 @@ describe('normalizeActivities', () => {
   });
 
   it('omits organization.region when address.region is empty, null, or absent (#93)', () => {
-    const payload: RawActivities = {
-      employments: {
-        'affiliation-group': [
-          {
-            summaries: [
-              {
-                'employment-summary': {
-                  organization: { name: 'Empty Region', address: { region: '', country: 'US' } },
-                },
+    const payload: RawAffiliationSection = {
+      'affiliation-group': [
+        {
+          summaries: [
+            {
+              'employment-summary': {
+                organization: { name: 'Empty Region', address: { region: '', country: 'US' } },
               },
-              {
-                'employment-summary': {
-                  organization: { name: 'Null Region', address: { region: null, country: 'US' } },
-                },
+            },
+            {
+              'employment-summary': {
+                organization: { name: 'Null Region', address: { region: null, country: 'US' } },
               },
-              {
-                'employment-summary': {
-                  organization: { name: 'No Region', address: { country: 'US' } },
-                },
+            },
+            {
+              'employment-summary': {
+                organization: { name: 'No Region', address: { country: 'US' } },
               },
-            ],
-          },
-        ],
-      },
+            },
+          ],
+        },
+      ],
     };
-    const results = normalizeActivities(payload, ['employment'], ORCID_ID);
+    const results = normalizeAffiliationSection(payload, 'employment', ORCID_ID);
     expect(results).toHaveLength(3);
     for (const item of results) {
       expect(item.organization).not.toHaveProperty('region');
@@ -2369,5 +2355,72 @@ describe('normalizeBulkWorks', () => {
         sources: [],
       },
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// sortWorksNewestFirst / compareWorksNewestFirst (#151)
+// ---------------------------------------------------------------------------
+
+describe('sortWorksNewestFirst (#151)', () => {
+  it('orders full, partial, year-only, and undated works newest first without mutating input', () => {
+    const input = [
+      { id: 'undated-1', publicationDate: undefined },
+      { id: '2023-12-31', publicationDate: '2023-12-31' },
+      { id: '2024', publicationDate: '2024' },
+      { id: '2024-01', publicationDate: '2024-01' },
+      { id: '2024-01-01', publicationDate: '2024-01-01' },
+      { id: '2024-04-30', publicationDate: '2024-04-30' },
+      { id: '2024-05', publicationDate: '2024-05' },
+      { id: '2024-05-01', publicationDate: '2024-05-01' },
+      { id: '999', publicationDate: '999' },
+      { id: 'unparseable', publicationDate: 'unknown' },
+      { id: 'undated-2', publicationDate: undefined },
+    ];
+    const snapshot = [...input];
+
+    const sorted = sortWorksNewestFirst(input);
+
+    expect(input).toStrictEqual(snapshot);
+    expect(sorted.map((w) => w.id)).toEqual([
+      '2024-05-01',
+      '2024-05',
+      '2024-04-30',
+      '2024-01-01',
+      '2024-01',
+      '2024',
+      '2023-12-31',
+      '999',
+      'undated-1',
+      'unparseable',
+      'undated-2',
+    ]);
+  });
+
+  it('returns 0 on equal dates and preserves upstream order across dated and undated ties', () => {
+    expect(
+      compareWorksNewestFirst({ publicationDate: '2024-05' }, { publicationDate: '2024-05' }),
+    ).toBe(0);
+    expect(compareWorksNewestFirst({}, {})).toBe(0);
+
+    const tied = [
+      { id: 'u1' },
+      { id: 'a1', publicationDate: '2024-05' },
+      { id: 'b1', publicationDate: '2024' },
+      { id: 'a2', publicationDate: '2024-05' },
+      { id: 'u2' },
+      { id: 'b2', publicationDate: '2024' },
+      { id: 'a3', publicationDate: '2024-05' },
+    ];
+
+    expect(sortWorksNewestFirst(tied).map((w) => w.id)).toEqual([
+      'a1',
+      'a2',
+      'a3',
+      'b1',
+      'b2',
+      'u1',
+      'u2',
+    ]);
   });
 });

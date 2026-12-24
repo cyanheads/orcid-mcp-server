@@ -70,6 +70,16 @@ const WorkDetailSchema = z
   .object({
     putCode: z.number().describe('Put-code of this work record.'),
     title: z.string().optional().describe('Work title.'),
+    translatedTitle: z
+      .object({
+        value: z.string().describe('Translated title in plain text.'),
+        language: z
+          .string()
+          .optional()
+          .describe('Language code as deposited in ORCID, when provided.'),
+      })
+      .optional()
+      .describe('Translated title on this deposit, when present and distinct from title.'),
     subtitle: z.string().optional().describe('Work subtitle, when provided.'),
     workType: z
       .string()
@@ -145,12 +155,14 @@ function contributorsHeading(work: WorkDetailRecord): string {
 
 /** The Markdown `format()` renders for one work, opening with its `---` separator. */
 function renderWorkDetail(work: WorkDetailRecord): string {
-  const lines = [
-    '',
-    '---',
-    `## ${singleLine(work.title ?? '(untitled)')}`,
-    `**Put-code:** ${work.putCode}`,
-  ];
+  const lines = ['', '---', `## ${singleLine(work.title ?? '(untitled)')}`];
+  if (work.translatedTitle) {
+    const lang = work.translatedTitle.language
+      ? ` (${singleLine(work.translatedTitle.language)})`
+      : '';
+    lines.push(`**Translated Title:** ${singleLine(work.translatedTitle.value)}${lang}`);
+  }
+  lines.push(`**Put-code:** ${work.putCode}`);
   if (work.subtitle) lines.push(`**Subtitle:** ${singleLine(work.subtitle)}`);
   if (work.workType) lines.push(`**Type:** ${work.workType}`);
   if (work.publicationDate) lines.push(`**Date:** ${work.publicationDate}`);
@@ -206,6 +218,7 @@ function toWorkRecord(d: WorkDetail, ownerId: string): WorkDetailRecord {
   return {
     putCode: d.putCode,
     ...(d.title !== undefined && { title: d.title }),
+    ...(d.translatedTitle !== undefined && { translatedTitle: d.translatedTitle }),
     ...(d.subtitle !== undefined && { subtitle: d.subtitle }),
     ...(d.workType !== undefined && { workType: d.workType }),
     ...(d.publicationDate !== undefined && { publicationDate: d.publicationDate }),
@@ -244,7 +257,7 @@ const WorkErrorSchema = z
 export const orcidGetWorkDetail = tool('orcid_get_work_detail', {
   title: 'Get ORCID Work Details (Bulk)',
   description:
-    "Fetch full work details by put-code from orcid_get_works. Each record is one deposit of a work, as its source entered it; for a work with several, orcid_get_works lists every put-code in deposits. Accepts 1–1,000 raw codes, deduplicates in first-occurrence order, and fetches the first 100 distinct codes in one request, returning every record ORCID sends. Returns abstracts, contributors with CRediT roles, the record's external IDs (DOI, PMID, arXiv, ISBN, etc.), citation metadata, journal title, URL, and source provenance. A record listing more than 100 contributors keeps the first 100 plus the requested researcher's own entries, with contributorCount and contributorsTruncated; a citation over 8,192 bytes is left out and flagged by citationOmitted. Per-record errors are returned alongside successful works. deferredPutCodes lists, in request order, the codes past the 100-code fetch cap and any ORCID returned no result for; pass them as put_codes in another call.",
+    "Fetch full work details by put-code from orcid_get_works. Each record is one deposit of a work, as its source entered it; for a work with several, orcid_get_works lists every put-code in deposits. Accepts 1–1,000 raw codes, deduplicates in first-occurrence order, and fetches the first 100 distinct codes in one request, returning every record ORCID sends. Returns titles (and translated titles when present), abstracts, contributors with CRediT roles, the record's external IDs (DOI, PMID, arXiv, ISBN, etc.), citation metadata, journal title, URL, and source provenance. A record listing more than 100 contributors keeps the first 100 plus the requested researcher's own entries, with contributorCount and contributorsTruncated; a citation over 8,192 bytes is left out and flagged by citationOmitted. Per-record errors are returned alongside successful works. deferredPutCodes lists, in request order, the codes past the 100-code fetch cap and any ORCID returned no result for; pass them as put_codes in another call.",
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({

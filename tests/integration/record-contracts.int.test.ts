@@ -655,3 +655,152 @@ describe('grouped works, through the real service (#111, #113)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('works translatedTitle and newest-first order through the real service (#150, #151)', () => {
+  const BASE = getServerConfig().orcidApiBaseUrl.replace(/\/$/, '');
+  const ID = '0000-0003-2859-2151';
+  const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns translatedTitle on orcid_get_works, orcid_get_work_detail, and researcher-works, and sorts out-of-order works newest first before slicing', async () => {
+    const worksPayload = {
+      group: [
+        {
+          'work-summary': [
+            {
+              'put-code': 10,
+              title: { title: { value: 'Undated A' } },
+              type: 'journal-article',
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 20,
+              title: { title: { value: 'Year only 2024' } },
+              'publication-date': { year: { value: '2024' }, month: null, day: null },
+              type: 'journal-article',
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 30,
+              title: {
+                title: { value: 'Dispositivos de posicionamento de precisão' },
+                'translated-title': {
+                  value: 'Precision positioning system and devices',
+                  'language-code': 'pt',
+                },
+              },
+              'publication-date': {
+                year: { value: '2024' },
+                month: { value: '05' },
+                day: { value: '01' },
+              },
+              type: 'patent',
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 40,
+              title: { title: { value: 'May 2024 partial' } },
+              'publication-date': { year: { value: '2024' }, month: { value: '05' }, day: null },
+              type: 'journal-article',
+            },
+          ],
+        },
+        {
+          'work-summary': [
+            {
+              'put-code': 50,
+              title: { title: { value: 'Undated B' } },
+              type: 'journal-article',
+            },
+          ],
+        },
+      ],
+    };
+
+    const bulkPayload = {
+      bulk: [
+        {
+          work: {
+            'put-code': 30,
+            title: {
+              title: { value: 'Dispositivos de posicionamento de precisão' },
+              'translated-title': {
+                value: 'Precision positioning system and devices',
+                'language-code': 'pt',
+              },
+            },
+            type: 'patent',
+            'publication-date': {
+              year: { value: '2024' },
+              month: { value: '05' },
+              day: { value: '01' },
+            },
+          },
+        },
+      ],
+    };
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) =>
+        Response.json(url === `${BASE}/${ID}/works` ? worksPayload : bulkPayload),
+      ),
+    );
+
+    const latest = await runToolContract(orcidGetWorks, { orcid_id: ID, limit: 1 });
+    expect(latest.isError).toBeFalsy();
+    const latestStructured = latest.structuredContent as {
+      works: Array<{ putCode: number; translatedTitle?: { value: string; language?: string } }>;
+    };
+    expect(latestStructured.works.map((w) => w.putCode)).toEqual([30]);
+    expect(latestStructured.works[0]?.translatedTitle).toStrictEqual({
+      value: 'Precision positioning system and devices',
+      language: 'pt',
+    });
+    expect(textOf(latest)).toContain(
+      '### Dispositivos de posicionamento de precisão\n**Translated Title:** Precision positioning system and devices (pt)\n**Put-code:** 30',
+    );
+
+    const all = await runToolContract(orcidGetWorks, { orcid_id: ID });
+    expect(
+      (all.structuredContent as { works: Array<{ putCode: number }> }).works.map((w) => w.putCode),
+    ).toEqual([30, 40, 20, 10, 50]);
+
+    const detail = await runToolContract(orcidGetWorkDetail, { orcid_id: ID, put_codes: [30] });
+    expect(detail.isError).toBeFalsy();
+    const detailWork = (detail.structuredContent as { works: Record<string, unknown>[] }).works[0];
+    expect(detailWork?.translatedTitle).toStrictEqual({
+      value: 'Precision positioning system and devices',
+      language: 'pt',
+    });
+    expect(textOf(detail)).toContain(
+      '## Dispositivos de posicionamento de precisão\n**Translated Title:** Precision positioning system and devices (pt)\n**Put-code:** 30',
+    );
+
+    const ctx = createMockContext({ errors: researcherWorksResource.errors });
+    const resourceResult = await researcherWorksResource.handler({ orcid_id: ID }, ctx);
+    expect(resourceResult.works.map((w) => w.title)).toEqual([
+      'Dispositivos de posicionamento de precisão',
+      'May 2024 partial',
+      'Year only 2024',
+      'Undated A',
+      'Undated B',
+    ]);
+    expect(resourceResult.works[0]).toMatchObject({
+      translatedTitle: { value: 'Precision positioning system and devices', language: 'pt' },
+    });
+  });
+});

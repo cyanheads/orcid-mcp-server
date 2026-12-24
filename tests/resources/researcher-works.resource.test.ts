@@ -224,4 +224,79 @@ describe('researcherWorksResource', () => {
     expect(ids.some((id) => id.type === 'arxiv')).toBe(true);
     expect(ids.some((id) => id.type === 'doi')).toBe(true);
   });
+
+  it('projects translatedTitle with and without language and omits it when absent (#150)', async () => {
+    mockGetWorks.mockResolvedValueOnce([
+      {
+        title: 'Dispositivos de posicionamento de precisão',
+        translatedTitle: { value: 'Precision positioning system and devices', language: 'pt' },
+        publicationDate: '2024',
+        externalIds: [],
+      },
+      {
+        title: 'Titre original',
+        translatedTitle: { value: 'Translated without language' },
+        publicationDate: '2023',
+        externalIds: [],
+      },
+      {
+        title: 'No translation',
+        publicationDate: '2022',
+        externalIds: [],
+      },
+    ]);
+
+    const ctx = resourceContext();
+    const params = researcherWorksResource.params!.parse({ orcid_id: '0000-0003-2859-2151' });
+    const result = await researcherWorksResource.handler(params, ctx);
+
+    expect(result).toEqual(expect.schemaMatching(researcherWorksResource.output!));
+    expect(result.works[0]?.translatedTitle).toStrictEqual({
+      value: 'Precision positioning system and devices',
+      language: 'pt',
+    });
+    expect(result.works[1]?.translatedTitle).toStrictEqual({
+      value: 'Translated without language',
+    });
+    expect(result.works[2]).not.toHaveProperty('translatedTitle');
+  });
+
+  it('sorts works newest first across partial/undated boundaries and ties before taking the 25-work cap (#151)', async () => {
+    // 30 works: 24 older (2010), 2 undated, and 4 newer (2024-05-01, 2024-05 tie A/B, 2024) at the tail.
+    const older = Array.from({ length: 24 }, (_, i) => ({
+      title: `Old ${i}`,
+      publicationDate: '2010',
+      externalIds: [],
+    }));
+    mockGetWorks.mockResolvedValueOnce([
+      { title: 'Undated A', externalIds: [] },
+      ...older,
+      { title: '2024 year', publicationDate: '2024', externalIds: [] },
+      { title: '2024-05 tie A', publicationDate: '2024-05', externalIds: [] },
+      { title: '2024-05-01', publicationDate: '2024-05-01', externalIds: [] },
+      { title: '2024-05 tie B', publicationDate: '2024-05', externalIds: [] },
+      { title: 'Undated B', externalIds: [] },
+    ]);
+
+    const ctx = resourceContext();
+    const params = researcherWorksResource.params!.parse({ orcid_id: '0000-0003-3632-5512' });
+    const result = await researcherWorksResource.handler(params, ctx);
+
+    expect(result.workCount).toBe(30);
+    expect(result.works).toHaveLength(25);
+    expect(result.works.slice(0, 5).map((w) => w.title)).toEqual([
+      '2024-05-01',
+      '2024-05 tie A',
+      '2024-05 tie B',
+      '2024 year',
+      'Old 0',
+    ]);
+    expect(result.works[24]?.title).toBe('Old 20');
+    expect(researcherWorksResource.description).toContain('25 newest works by publicationDate');
+    const schema = z.toJSONSchema(researcherWorksResource.output!) as unknown as {
+      properties: { works: { description: string } };
+    };
+    expect(schema.properties.works.description).toContain('25 newest works');
+    expect(schema.properties.works.description).toContain('undated works last');
+  });
 });
