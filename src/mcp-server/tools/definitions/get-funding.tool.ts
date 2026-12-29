@@ -275,6 +275,10 @@ export const orcidGetFunding = tool('orcid_get_funding', {
       ),
   }),
 
+  inputAliases: {
+    orcid: 'orcid_id',
+  },
+
   output: FundingOutputSchema,
 
   // Agent-facing context: empty-result notice surfaces in structuredContent and content[]

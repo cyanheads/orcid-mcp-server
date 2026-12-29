@@ -89,6 +89,10 @@ export const orcidGetResearchResources = tool('orcid_get_research_resources', {
       ),
   }),
 
+  inputAliases: {
+    orcid: 'orcid_id',
+  },
+
   output: z.object({
     orcidId: z.string().describe('Normalized ORCID iD (bare format).'),
     orcidUri: z.string().describe('Full ORCID URI.'),

@@ -27,6 +27,8 @@ import { orcidGetProfile } from '@/mcp-server/tools/definitions/get-profile.tool
 import { orcidGetResearchResources } from '@/mcp-server/tools/definitions/get-research-resources.tool.js';
 import { orcidGetWorkDetail } from '@/mcp-server/tools/definitions/get-work-detail.tool.js';
 import { orcidGetWorks } from '@/mcp-server/tools/definitions/get-works.tool.js';
+import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
+import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 import { initOrcidServiceForTests } from './orcid-api-fixtures.js';
 
 const CANONICAL_ID = '0000-0001-9161-999X';
@@ -235,6 +237,140 @@ describe('every orcid_id tool — canonical upstream path (#57, #94)', () => {
       },
     );
   }
+});
+
+describe('every orcid_id tool — orcid input alias (#164)', () => {
+  const tools = [
+    { definition: orcidGetProfile, extra: {} },
+    { definition: orcidGetWorks, extra: {} },
+    { definition: orcidGetWorkDetail, extra: { put_codes: [1] } },
+    { definition: orcidGetAffiliations, extra: {} },
+    { definition: orcidGetFunding, extra: {} },
+    { definition: orcidGetPeerReviews, extra: {} },
+    { definition: orcidGetResearchResources, extra: {} },
+  ];
+
+  for (const { definition, extra } of tools) {
+    const callTool = (args: Record<string, unknown>) =>
+      runToolContract(definition as Parameters<typeof runToolContract>[0], args);
+
+    it(`${definition.name} accepts orcid alias (bare, URI, unhyphenated) and uppercase ORCID`, async () => {
+      const canonical = await callTool({ orcid_id: CANONICAL_ID, ...extra });
+      expect(canonical.isError).toBeFalsy();
+
+      for (const [key, value] of [
+        ['orcid', CANONICAL_ID],
+        ['orcid', 'https://orcid.org/0000-0001-9161-999X'],
+        ['orcid', '000000019161999x'],
+        ['ORCID', CANONICAL_ID],
+      ] as const) {
+        const before = http.calls.length;
+        const aliased = await callTool({ [key]: value, ...extra });
+
+        expect(aliased.isError).toBeFalsy();
+        expect(aliased.structuredContent).toEqual(canonical.structuredContent);
+        expect(aliased.content).toEqual(canonical.content);
+        const urls = http.calls.slice(before).map((call) => call.request.url);
+        expect(urls.length).toBeGreaterThan(0);
+        for (const url of urls) expect(url.startsWith(`${BASE}/${CANONICAL_ID}/`)).toBe(true);
+      }
+    });
+
+    it(`${definition.name} rejects malformed and checksum-invalid orcid values before I/O`, async () => {
+      const before = http.calls.length;
+      const malformed = await callTool({ orcid: 'not-an-id', ...extra });
+      expect(malformed.isError).toBe(true);
+      const malformedText = malformed.content
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('');
+      expect(malformedText).toContain(
+        'Must be a valid ORCID iD (e.g. 0000-0001-2345-6789) or full ORCID URI.',
+      );
+
+      const badChecksum = await callTool({
+        orcid: '0000-0000-0000-0000',
+        ...extra,
+      });
+      expect(badChecksum.isError).toBe(true);
+      const checksumText = badChecksum.content
+        .map((block) => (block.type === 'text' ? block.text : ''))
+        .join('');
+      expect(checksumText).toContain(
+        'The ORCID iD is invalid — its ISO 7064 check digit does not match. Verify the iD and try again.',
+      );
+      expect(http.calls.length).toBe(before);
+    });
+
+    it(`${definition.name} rejects orcid alongside orcid_id, orcidId, or ORCID before I/O`, async () => {
+      const before = http.calls.length;
+      const withCanonical = await callTool({
+        orcid: CANONICAL_ID,
+        orcid_id: CANONICAL_ID,
+        ...extra,
+      });
+      expect(withCanonical.isError).toBe(true);
+      expect(
+        withCanonical.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+      ).toContain('orcid is an alias of orcid_id; send one of them, not both.');
+
+      const withCamel = await callTool({
+        orcid: CANONICAL_ID,
+        orcidId: CANONICAL_ID,
+        ...extra,
+      });
+      expect(withCamel.isError).toBe(true);
+      expect(
+        withCamel.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+      ).toContain('orcid_id');
+
+      const withUpper = await callTool({
+        orcid: CANONICAL_ID,
+        ORCID: CANONICAL_ID,
+        ...extra,
+      });
+      expect(withUpper.isError).toBe(true);
+      expect(
+        withUpper.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+      ).toContain('orcid_id');
+      expect(http.calls.length).toBe(before);
+    });
+
+    it(`${definition.name} leaves advertised inputSchema unchanged (no orcid property)`, () => {
+      const schema = z.toJSONSchema(definition.input) as unknown as {
+        properties: Record<string, unknown>;
+      };
+      expect(schema.properties).toHaveProperty('orcid_id');
+      expect(schema.properties).not.toHaveProperty('orcid');
+    });
+  }
+
+  it('keeps orcid rejected as an unrecognized key on search and resolver tools', async () => {
+    const before = http.calls.length;
+    const searchResult = await runToolContract(
+      orcidSearchResearchers as Parameters<typeof runToolContract>[0],
+      {
+        orcid: CANONICAL_ID,
+        family_name: 'Doudna',
+      },
+    );
+    expect(searchResult.isError).toBe(true);
+    expect(
+      searchResult.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+    ).toContain('orcid');
+
+    const resolveResult = await runToolContract(
+      orcidResolveResearcher as Parameters<typeof runToolContract>[0],
+      {
+        orcid: CANONICAL_ID,
+        name: 'Jennifer Doudna',
+      },
+    );
+    expect(resolveResult.isError).toBe(true);
+    expect(
+      resolveResult.content.map((block) => (block.type === 'text' ? block.text : '')).join(''),
+    ).toContain('orcid');
+    expect(http.calls.length).toBe(before);
+  });
 });
 
 describe('researcher resources — bare orcid_id forms (#57, #94)', () => {
