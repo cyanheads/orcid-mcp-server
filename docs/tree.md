@@ -1,6 +1,6 @@
 # orcid-mcp-server - Directory Structure
 
-Generated on: 2026-12-21 18:51:29
+Generated on: 2026-12-29 14:11:06
 
 ```text
 orcid-mcp-server/
@@ -136,7 +136,6 @@ orcid-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
