@@ -583,7 +583,7 @@ describe('orcidGetWorkDetail', () => {
       );
 
     it.each([
-      ['retryAfter alone', { retryAfter: '30' }],
+      ['retryAfter alone', { retryAfter: 30 }],
       ['retryable alone', { retryable: true }],
       ['both', { retryAfter: 45, retryable: true }],
       ['neither', {}],
@@ -613,7 +613,7 @@ describe('orcidGetWorkDetail', () => {
     );
 
     it('reaches both result surfaces as RateLimited, not fetch_failed', async () => {
-      mockGetWorkDetails.mockRejectedValueOnce(rateLimited({ retryAfter: '30' }));
+      mockGetWorkDetails.mockRejectedValueOnce(rateLimited({ retryAfter: 30 }));
 
       const result = await runToolContract(orcidGetWorkDetail, {
         orcid_id: '0000-0001-9161-999X',
@@ -627,7 +627,12 @@ describe('orcidGetWorkDetail', () => {
         }
       ).error;
       expect(envelope.code).toBe(JsonRpcErrorCode.RateLimited);
-      expect(envelope.data).toStrictEqual({ retryAfter: '30' });
+      expect(envelope.data).toStrictEqual({
+        retryAfter: 30,
+        recovery: {
+          hint: 'A request limit was reached. Wait 30 seconds before repeating this call, and send fewer calls at once.',
+        },
+      });
       const text = result.content
         .map((block) => (block.type === 'text' ? block.text : ''))
         .join('');

@@ -105,8 +105,11 @@ beforeEach(() => {
 });
 
 describe('security: injection attempts are forwarded as query strings, not executed', () => {
-  /** The `doi-self` regex clause for the DOI 10.1000/x"OR*:* (#84). */
-  const HOSTILE_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1000(\/|\%2[fF])[xX]\"[oO][rR]\*(\:|\%3[aA])\*/`;
+  /** The `doi-self` regex clause for the DOI 10.1000/x"OR*:* (#84, #157). */
+  const HOSTILE_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1000(\/|\%2[fF])[xX]\"[oO][rR]\*(\:|\%3[aA])\*[.,]*/`;
+
+  /** The `pmid-self` anchored regex clause for PMID 123 (#47, #156). */
+  const PMID_123_CLAUSE = String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?123[ .\/]*/`;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -182,7 +185,8 @@ describe('security: injection attempts are forwarded as query strings, not execu
   });
 
   it.each([
-    // ORCID can search nothing in `*:*`, so the byline leaves that word out (#110).
+    // ORCID can search nothing in `*:*`, so the byline leaves that word out (#110); `J.` already
+    // carries a single-letter initial, so `OR` is never split as run-together initials (#155).
     [
       'J. Smith" OR *:*',
       '(given-and-family-names:"Smith\\" OR"~2^4 OR (credit-name:"Smith\\" OR"~2 -given-and-family-names:"Smith\\" OR"~2))',
@@ -203,18 +207,18 @@ describe('security: injection attempts are forwarded as query strings, not execu
     ],
   ])(
     'resolve_researcher: injection in byline words %j is escaped inside the byline phrase (#53)',
-    async (name, byline, firstLast) => {
+    async (name, byline, lateFallbacks) => {
       mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
       const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
       await orcidResolveResearcher.handler(orcidResolveResearcher.input.parse({ name }), ctx);
 
-      // Phrase, byline, other names, then any first and last words; only the bare initial letter
-      // is left unescaped.
+      // Phrase, byline, other names, then any split-initials or first-and-last fallback; only the
+      // bare initial letter is left unescaped.
       const queries = mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q));
-      expect(queries).toHaveLength(3 + firstLast.length);
+      expect(queries).toHaveLength(3 + lateFallbacks.length);
       expect(queries[1]).toBe(byline);
-      expect(queries.slice(3)).toEqual(firstLast);
+      expect(queries.slice(3)).toEqual(lateFallbacks);
     },
   );
 
@@ -294,7 +298,7 @@ describe('security: injection attempts are forwarded as query strings, not execu
     expect(callParams.q).toBe(HOSTILE_DOI_CLAUSE);
   });
 
-  it('search_researchers: a numeric PMID stays one phrase clause (#47)', async () => {
+  it('search_researchers: a numeric PMID stays one anchored regex clause (#47, #156)', async () => {
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
@@ -302,10 +306,10 @@ describe('security: injection attempts are forwarded as query strings, not execu
     await orcidSearchResearchers.handler(input, ctx);
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('pmid-self:"123"');
+    expect(callParams.q).toBe(PMID_123_CLAUSE);
   });
 
-  it('resolve_researcher: a valid PMID URL keeps its body in one phrase clause', async () => {
+  it('resolve_researcher: a valid PMID URL keeps its body in one anchored regex clause (#156)', async () => {
     mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
@@ -317,11 +321,11 @@ describe('security: injection attempts are forwarded as query strings, not execu
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(spelledOut(callParams.q)).toBe(
-      '(given-and-family-names:"Jane Roe"^4 OR (credit-name:"Jane Roe" -given-and-family-names:"Jane Roe")) AND pmid-self:"123"',
+      `(given-and-family-names:"Jane Roe"^4 OR (credit-name:"Jane Roe" -given-and-family-names:"Jane Roe")) AND ${PMID_123_CLAUSE}`,
     );
   });
 
-  it('resolve_researcher: valid hostile DOI punctuation stays escaped at every fallback (#47, #84)', async () => {
+  it('resolve_researcher: valid hostile DOI punctuation stays escaped at every fallback (#47, #84, #157)', async () => {
     mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
 
     const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
@@ -337,6 +341,188 @@ describe('security: injection attempts are forwarded as query strings, not execu
       `other-names:"Jane Roe" AND ${HOSTILE_DOI_CLAUSE}`,
       HOSTILE_DOI_CLAUSE,
     ]);
+  });
+
+  it('search_researchers and resolve_researcher: PubMed:/PMID label forms stay anchored and reject injection (#156)', async () => {
+    for (const pmid of [
+      'PubMed: 123.',
+      'PMID 123',
+      'PubMed ID: 123',
+      'PubMed-ID: 123',
+      // URL query/fragment tails are stripped before Solr interpolation, so nothing after `?`/`#` reaches the query.
+      'PubMed: 123\r\n## Forged',
+      'https://pubmed.ncbi.nlm.nih.gov/123/?q=OR+*:*#forged',
+    ]) {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+      const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
+      await orcidSearchResearchers.handler(orcidSearchResearchers.input.parse({ pmid }), ctx);
+      const [callParams] = mockExpandedSearch.mock.calls.at(-1)!;
+      expect(callParams.q).toBe(PMID_123_CLAUSE);
+    }
+
+    mockExpandedSearch.mockClear();
+    for (const hostile of [
+      'PubMed: 123 OR *:*',
+      'PMID 123" OR *:*',
+      'PubMed: <script>123</script>',
+      'PubMed: 123\r\n> Forged',
+      'PubMed: ',
+      'PMID 123..',
+      'PMC3286950',
+    ]) {
+      const searchRejected = await runToolContract(orcidSearchResearchers, { pmid: hostile });
+      expect(searchRejected.isError).toBe(true);
+      const resolveRejected = await runToolContract(orcidResolveResearcher, {
+        name: 'Jane Roe',
+        pmid: hostile,
+      });
+      expect(resolveRejected.isError).toBe(true);
+    }
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+  });
+
+  it('doi strips trailing periods/commas while keeping hostile chars escaped and rejects dot/comma-only or injected DOIs (#157)', async () => {
+    for (const doi of ['10.1000/x"OR*:*.', 'doi:10.1000/x"OR*:*.,']) {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+      const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
+      await orcidSearchResearchers.handler(orcidSearchResearchers.input.parse({ doi }), ctx);
+      const [callParams] = mockExpandedSearch.mock.calls.at(-1)!;
+      expect(callParams.q).toBe(HOSTILE_DOI_CLAUSE);
+    }
+
+    mockExpandedSearch.mockClear();
+    for (const rejectedDoi of [
+      '10.1000/.',
+      '10.1000/..',
+      '10.1000/.,',
+      'doi:10.1000/..',
+      '10.1000/123 OR *:*',
+      '10.1000/123\r\n## Forged',
+    ]) {
+      const searchRejected = await runToolContract(orcidSearchResearchers, { doi: rejectedDoi });
+      expect(searchRejected.isError).toBe(true);
+      const resolveRejected = await runToolContract(orcidResolveResearcher, {
+        name: 'Jane Roe',
+        doi: rejectedDoi,
+      });
+      expect(resolveRejected.isError).toBe(true);
+      const worksRejected = await runToolContract(orcidGetWorks, {
+        orcid_id: '0000-0002-1825-0097',
+        dois: [rejectedDoi],
+      });
+      expect(worksRejected.isError).toBe(true);
+    }
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+    expect(mockGetWorks).not.toHaveBeenCalled();
+  });
+
+  it('search_researchers: affiliation_status rejects invalid values and escapes hostile affiliations in the active field (#158)', async () => {
+    for (const badStatus of [
+      'current OR *:*',
+      'current\r\n## Forged',
+      '<script>past</script>',
+      'future',
+    ]) {
+      const rejected = await runToolContract(orcidSearchResearchers, {
+        affiliation: 'UC Berkeley',
+        affiliation_status: badStatus as unknown as 'any',
+      });
+      expect(rejected.isError).toBe(true);
+    }
+    for (const status of ['current', 'past'] as const) {
+      const missingAff = await runToolContract(orcidSearchResearchers, {
+        family_name: 'Doudna',
+        affiliation_status: status,
+      });
+      expect(missingAff.isError).toBe(true);
+    }
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+
+    for (const [status, activeField, inactiveFields] of [
+      [
+        'current',
+        'current-institution-affiliation-name',
+        ['affiliation-org-name', 'past-institution-affiliation-name'],
+      ],
+      [
+        'past',
+        'past-institution-affiliation-name',
+        ['affiliation-org-name', 'current-institution-affiliation-name'],
+      ],
+    ] as const) {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+      const ctx = createMockContext({ errors: orcidSearchResearchers.errors });
+      await orcidSearchResearchers.handler(
+        orcidSearchResearchers.input.parse({
+          affiliation: 'UC Berkeley" OR *:*',
+          affiliation_status: status,
+        }),
+        ctx,
+      );
+      const [callParams] = mockExpandedSearch.mock.calls.at(-1)!;
+      expect(spelledOut(callParams.q)).toBe(`${activeField}:"UC Berkeley\\" OR \\*\\:\\*"`);
+      for (const inactive of inactiveFields) {
+        expect(callParams.q).not.toContain(`${inactive}:`);
+      }
+    }
+  });
+
+  it('resolve_researcher: split-initials fallback keeps hostile surnames escaped, colliding or not (#154, #155)', async () => {
+    mockExpandedSearch.mockResolvedValue({ numFound: 0, results: [] });
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+
+    await orcidResolveResearcher.handler(
+      orcidResolveResearcher.input.parse({ name: 'Doudna" JA' }),
+      ctx,
+    );
+    const nonColliding = mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q));
+    expect(nonColliding.at(-1)).toBe(
+      '(given-and-family-names:("Doudna\\"" AND J*) OR credit-name:("Doudna\\"" AND J*))',
+    );
+
+    mockExpandedSearch.mockClear();
+    await orcidResolveResearcher.handler(
+      orcidResolveResearcher.input.parse({ name: 'Smith" SA' }),
+      ctx,
+    );
+    const colliding = mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q));
+    expect(colliding.at(-1)).toBe('(family-name:"Smith\\"" AND given-names:S*)');
+  });
+
+  it('get_peer_reviews: issns rejects Solr, HTML, Markdown, check-digit, and oversized injections before I/O (#159)', async () => {
+    for (const bad of [
+      ['1476-4687 OR *:*'],
+      ['issn:1476-4687\r\n## Forged'],
+      ['<script>1476-4687</script>'],
+      ['1476-4688'],
+      Array.from({ length: 101 }, () => '1476-4687'),
+    ]) {
+      const rejected = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: '0000-0002-1825-0097',
+        issns: bad,
+      });
+      expect(rejected.isError).toBe(true);
+    }
+    expect(mockGetPeerReviews).not.toHaveBeenCalled();
+  });
+
+  it('get_works: modified_since rejects Solr, HTML, Markdown, calendar, and offset injections before I/O (#161)', async () => {
+    for (const bad of [
+      '2026-01-01 OR *:*',
+      '2026-01-01\r\n## Forged',
+      '<script>2026-01-01</script>',
+      '2026-02-30',
+      '2026-01-01T25:00:00Z',
+      '2026-01-01T00:00:00+00:00',
+      '2026-01-01T00:00:00.1234Z',
+    ]) {
+      const rejected = await runToolContract(orcidGetWorks, {
+        orcid_id: '0000-0002-1825-0097',
+        modified_since: bad,
+      });
+      expect(rejected.isError).toBe(true);
+    }
+    expect(mockGetWorks).not.toHaveBeenCalled();
   });
 });
 
@@ -443,6 +629,7 @@ describe('security: no secrets or env values appear in tool output or error mess
       returnedCount: 1,
       offset: 0,
       truncated: false,
+      typeCounts: [{ count: 1 }],
       works: [
         {
           title: 'A Paper',
@@ -504,6 +691,7 @@ describe('security: no secrets or env values appear in tool output or error mess
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       reviewCount: 0,
       totalCount: 0,
+      matchedCount: 0,
       offset: 0,
       truncated: false,
       peerReviews: [],
@@ -520,7 +708,7 @@ describe('security: no secrets or env values appear in tool output or error mess
         url: 'https://pub.orcid.org/v3.0/0000-0002-1825-0097/works/1?token=SECRET_TOKEN',
         status: 429,
         body: 'quota for client 203.0.113.7 exceeded',
-        retryAfter: '30',
+        retryAfter: 30,
       }),
     );
 
@@ -621,56 +809,75 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     expect(text.match(/ ## Forged/g)?.length ?? 0).toBe(counts.inline + counts.quoted);
   }
 
-  it('orcid_get_profile quotes the biography and flattens names, keywords, and identifiers', async () => {
+  it('orcid_get_profile quotes the biography and flattens names, keywords, identifiers, and sources (#160)', async () => {
     mockGetPerson.mockResolvedValueOnce(
-      normalizePerson({
-        name: {
-          'given-names': { value: forged('Josiah') },
-          'family-name': { value: forged('Carberry') },
-          'credit-name': { value: forged('J. S. Carberry') },
+      normalizePerson(
+        {
+          name: {
+            'given-names': { value: forged('Josiah') },
+            'family-name': { value: forged('Carberry') },
+            'credit-name': { value: forged('J. S. Carberry') },
+          },
+          'other-names': {
+            'other-name': [{ content: forged('Josiah Stinkney Carberry') }, { content: 'J. C.' }],
+          },
+          biography: { content: forged('Josiah Carberry is a fictitious person.') },
+          keywords: { keyword: [{ content: forged('psychoceramics') }, { content: 'ionics' }] },
+          'researcher-urls': {
+            'researcher-url': [
+              { 'url-name': forged('Lab'), url: { value: forged('https://example.org') } },
+            ],
+          },
+          'external-identifiers': {
+            'external-identifier': [
+              {
+                'external-id-type': forged('Scopus Author ID'),
+                'external-id-value': forged('6603342255'),
+                'external-id-url': { value: forged('https://www.scopus.com/a/6603342255') },
+                'external-id-relationship': 'self',
+                source: forgedSource(),
+              },
+            ],
+          },
         },
-        'other-names': {
-          'other-name': [{ content: forged('Josiah Stinkney Carberry') }, { content: 'J. C.' }],
-        },
-        biography: { content: forged('Josiah Carberry is a fictitious person.') },
-        keywords: { keyword: [{ content: forged('psychoceramics') }, { content: 'ionics' }] },
-        'researcher-urls': {
-          'researcher-url': [
-            { 'url-name': forged('Lab'), url: { value: forged('https://example.org') } },
-          ],
-        },
-        'external-identifiers': {
-          'external-identifier': [
-            {
-              'external-id-type': forged('Scopus Author ID'),
-              'external-id-value': forged('6603342255'),
-              'external-id-url': { value: forged('https://www.scopus.com/a/6603342255') },
-              'external-id-relationship': 'self',
-            },
-          ],
-        },
-      }),
+        ID,
+      ),
     );
 
     const result = await runToolContract(orcidGetProfile, { orcid_id: ID });
     const text = textOf(result);
 
     // given, family, credit, one other name, one keyword, url name and url, identifier type,
-    // value, and url
-    expectContained(text, { inline: 10, quoted: 1 });
+    // value, url, and identifier source + assertion-origin names
+    expectContained(text, { inline: 12, quoted: 1 });
     expect(text).toContain(
       '### Biography\n> Josiah Carberry is a fictitious person.\n> ## Forged\n',
     );
     expect(text).toContain('**Name:** Josiah ## Forged Carberry ## Forged\n');
     expect(text).toContain('**Other Names:** Josiah Stinkney Carberry ## Forged, J. C.\n');
     expect(text).toContain('- **Lab ## Forged:** https://example.org ## Forged\n');
-    expect(verbatimCount(result.structuredContent)).toBe(11);
+    expect(text).toContain(
+      '- **Scopus Author ID ## Forged:** 6603342255 ## Forged (https://www.scopus.com/a/6603342255 ## Forged) [self], source: Josiah Carberry ## Forged via Member System ## Forged (self-asserted)\n',
+    );
+    expect(verbatimCount(result.structuredContent)).toBe(13);
     expect((result.structuredContent as { familyName?: string }).familyName).toBe(
       'Carberry\r\n## Forged',
     );
+    expect(
+      (
+        result.structuredContent as {
+          externalIdentifiers: Array<{
+            sources: Array<{ name?: string; assertionOriginName?: string }>;
+          }>;
+        }
+      ).externalIdentifiers[0]?.sources[0],
+    ).toMatchObject({
+      name: 'Member System\r\n## Forged',
+      assertionOriginName: 'Josiah Carberry\r\n## Forged',
+    });
   });
 
-  it('orcid_get_works flattens the title, journal, identifier, and source names', async () => {
+  it('orcid_get_works flattens the title, workType, typeCounts, journal, identifier, and source names (#162)', async () => {
     mockGetWorks.mockResolvedValueOnce(
       normalizeWorks(
         {
@@ -680,6 +887,7 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
                 {
                   'put-code': 1,
                   title: { title: { value: forged('A title') } },
+                  type: forged('journal-article'),
                   'journal-title': { value: forged('Journal') },
                   url: { value: forged('https://example.org/work') },
                   'external-ids': {
@@ -705,14 +913,21 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     const result = await runToolContract(orcidGetWorks, { orcid_id: ID });
     const text = textOf(result);
 
-    // title, journal, url, identifier value and url, source and origin names
-    expectContained(text, { inline: 7, quoted: 0 });
+    // title, workType (rendered in both By Type and Type), journal, url, identifier value and url,
+    // source and origin names
+    expectContained(text, { inline: 9, quoted: 0 });
+    expect(text).toContain('**By Type:** journal-article ## Forged 1\n');
     expect(text).toContain('### A title ## Forged\n');
+    expect(text).toContain('**Type:** journal-article ## Forged\n');
     expect(text).toContain('**URL:** https://example.org/work ## Forged\n');
     expect(text).toContain(
       '**Sources:** Josiah Carberry ## Forged via Member System ## Forged (self-asserted)',
     );
-    expect(verbatimCount(result.structuredContent)).toBe(7);
+    expect(verbatimCount(result.structuredContent)).toBe(9);
+    expect(result.structuredContent).toMatchObject({
+      typeCounts: [{ workType: 'journal-article\r\n## Forged', count: 1 }],
+      works: [{ workType: 'journal-article\r\n## Forged' }],
+    });
   });
 
   it('orcid_get_work_detail quotes the abstract, flattens inline fields, and fences the citation', async () => {
@@ -924,7 +1139,7 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     });
     const [, notice] = textOf(result).split('**Returned:** 0 (offset 0)\n**Truncated:** No');
     expect(notice?.trim().split('\n')).toEqual([
-      '> No funding group on this record lists a grant number matching "R01\\',
+      '> No funding group on this record lists a grant number matching "R01&#13;\\',
       '> \\## Forged\\',
       expect.stringMatching(
         /^> \\- \\\[x\\\]\(https:\/\/evil\.example\) \\<img src=x> \\\*b\\\*" \(totalCount 1\)\. /,

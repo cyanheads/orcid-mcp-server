@@ -159,9 +159,9 @@ describe('organization, institution, and biography text (#120)', () => {
     }).results;
     expect(result?.institutionNames).toEqual(['Universidad Manuela Beltrán', 'MIT']);
 
-    expect(normalizePerson({ biography: { content: '  Line one.\n\nLine <two>.  ' } })).toEqual(
-      expect.objectContaining({ biography: 'Line one.\n\nLine <two>.' }),
-    );
+    expect(
+      normalizePerson({ biography: { content: '  Line one.\n\nLine <two>.  ' } }, ORCID_ID),
+    ).toEqual(expect.objectContaining({ biography: 'Line one.\n\nLine <two>.' }));
   });
 
   it('keeps the funding description, subtype, and work citation as deposited', () => {
@@ -273,11 +273,14 @@ describe('organization, institution, and biography text (#120)', () => {
     const line =
       '2020 - 2022 &nbsp;&nbsp;&nbsp;&nbsp; Project Team Lead, Government &amp; Enterprise';
     expect(
-      normalizePerson({ biography: { content: `${line}\n&lt;b&gt;x&lt;/b&gt;` } }).biography,
+      normalizePerson({ biography: { content: `${line}\n&lt;b&gt;x&lt;/b&gt;` } }, ORCID_ID)
+        .biography,
     ).toBe(
       '2020 - 2022 \u00A0\u00A0\u00A0\u00A0 Project Team Lead, Government & Enterprise\n<b>x</b>',
     );
-    expect(normalizePerson({ biography: { content: ' &nbsp; ' } }).biography).toBeUndefined();
+    expect(
+      normalizePerson({ biography: { content: ' &nbsp; ' } }, ORCID_ID).biography,
+    ).toBeUndefined();
   });
 });
 
@@ -657,18 +660,21 @@ describe('translatedTitle normalization (#150)', () => {
 describe('personal names, keywords, URL labels, contributors, and sources (#145)', () => {
   it('characterizes literal Apos names and raw URLs staying untouched', () => {
     // 0009-0003-9690-9189 (CJ Apos) — literal surname Apos must never be altered.
-    const person = normalizePerson({
-      name: {
-        'given-names': { value: 'CJ' },
-        'family-name': { value: 'Apos' },
-        'credit-name': { value: 'CJ Apos' },
+    const person = normalizePerson(
+      {
+        name: {
+          'given-names': { value: 'CJ' },
+          'family-name': { value: 'Apos' },
+          'credit-name': { value: 'CJ Apos' },
+        },
+        'researcher-urls': {
+          'researcher-url': [
+            { 'url-name': 'Homepage', url: { value: 'https://example.org/?a=1&amp;b=2' } },
+          ],
+        },
       },
-      'researcher-urls': {
-        'researcher-url': [
-          { 'url-name': 'Homepage', url: { value: 'https://example.org/?a=1&amp;b=2' } },
-        ],
-      },
-    });
+      ORCID_ID,
+    );
     expect(person.givenNames).toBe('CJ');
     expect(person.familyName).toBe('Apos');
     expect(person.creditName).toBe('CJ Apos');
@@ -680,35 +686,38 @@ describe('personal names, keywords, URL labels, contributors, and sources (#145)
   it('decodes person names, otherNames, keywords, and researcherUrls[].name (decode only, before blank filter)', () => {
     // Live records 0000-0002-0003-5495 (O&apos;Donnell), 0000-0003-1736-0849 (Chang&apos;an),
     // and 0000-0002-2706-2186 (R&amp;D Management).
-    const person = normalizePerson({
-      name: {
-        'given-names': { value: 'Chang&apos;an' },
-        'family-name': { value: 'O&apos;Donnell &lt;Jr&gt;' },
-        'credit-name': { value: 'Emmylu O&apos;Donnell &amp; Co.' },
+    const person = normalizePerson(
+      {
+        name: {
+          'given-names': { value: 'Chang&apos;an' },
+          'family-name': { value: 'O&apos;Donnell &lt;Jr&gt;' },
+          'credit-name': { value: 'Emmylu O&apos;Donnell &amp; Co.' },
+        },
+        'other-names': {
+          'other-name': [
+            { content: 'E. O&apos;Donnell' },
+            { content: ' &nbsp; ' },
+            { content: '<b>Tag</b> &amp; Name' },
+          ],
+        },
+        keywords: {
+          keyword: [
+            { content: 'Technology Management;R&amp;D Management;Innovation Management' },
+            { content: '&nbsp;&nbsp;' },
+            { content: 'CO&lt;sub&gt;2&lt;/sub&gt; &amp;amp; Energy' },
+          ],
+        },
+        'researcher-urls': {
+          'researcher-url': [
+            {
+              'url-name': 'Lab &amp; Publications &lt;2026&gt;',
+              url: { value: 'https://example.org/r?x=1&amp;y=2' },
+            },
+          ],
+        },
       },
-      'other-names': {
-        'other-name': [
-          { content: 'E. O&apos;Donnell' },
-          { content: ' &nbsp; ' },
-          { content: '<b>Tag</b> &amp; Name' },
-        ],
-      },
-      keywords: {
-        keyword: [
-          { content: 'Technology Management;R&amp;D Management;Innovation Management' },
-          { content: '&nbsp;&nbsp;' },
-          { content: 'CO&lt;sub&gt;2&lt;/sub&gt; &amp;amp; Energy' },
-        ],
-      },
-      'researcher-urls': {
-        'researcher-url': [
-          {
-            'url-name': 'Lab &amp; Publications &lt;2026&gt;',
-            url: { value: 'https://example.org/r?x=1&amp;y=2' },
-          },
-        ],
-      },
-    });
+      ORCID_ID,
+    );
 
     expect(person.givenNames).toBe("Chang'an");
     expect(person.familyName).toBe("O'Donnell <Jr>");
@@ -771,7 +780,7 @@ describe('personal names, keywords, URL labels, contributors, and sources (#145)
     expect(funding.contributors?.[0]?.name).toBe("Chang'an Zhu & Team");
   });
 
-  it('decodes source.name and source.assertionOriginName across activity records', () => {
+  it('decodes source.name and source.assertionOriginName across activity and profile external-id records', () => {
     const source = {
       'source-name': { value: 'Emmylu O&apos;Donnell &amp; Lab' },
       'assertion-origin-name': { value: 'Texas A&amp;M &lt;System&gt;' },
@@ -784,6 +793,21 @@ describe('personal names, keywords, URL labels, contributors, and sources (#145)
 
     const [funding] = normalizeFundings({ group: [{ 'funding-summary': [{ source }] }] }, ORCID_ID);
     expect(funding?.sources[0]).toMatchObject({
+      name: "Emmylu O'Donnell & Lab",
+      assertionOriginName: 'Texas A&M <System>',
+    });
+
+    const person = normalizePerson(
+      {
+        'external-identifiers': {
+          'external-identifier': [
+            { 'external-id-type': 'Scopus Author ID', 'external-id-value': '12345', source },
+          ],
+        },
+      },
+      ORCID_ID,
+    );
+    expect(person.externalIdentifiers[0]?.sources[0]).toMatchObject({
       name: "Emmylu O'Donnell & Lab",
       assertionOriginName: 'Texas A&M <System>',
     });

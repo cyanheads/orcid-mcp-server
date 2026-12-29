@@ -71,7 +71,7 @@ describe('normalizePerson', () => {
       },
     };
 
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
 
     expect(result.givenNames).toBe('Jennifer');
     expect(result.familyName).toBe('Doudna');
@@ -85,6 +85,7 @@ describe('normalizePerson', () => {
     expect(scopusId.type).toBe('Scopus Author ID');
     expect(scopusId.value).toBe('6603342255');
     expect(scopusId.relationship).toBe('self');
+    expect(scopusId.sources).toEqual([]);
     expect(result.emails).toStrictEqual([
       { email: 'jdoudna@berkeley.edu', primary: true, verified: true },
     ]);
@@ -102,7 +103,7 @@ describe('normalizePerson', () => {
       },
     };
 
-    expect(normalizePerson(raw).emails).toStrictEqual([
+    expect(normalizePerson(raw, ORCID_ID).emails).toStrictEqual([
       { email: 'person@example.org', primary: true, verified: true },
       { email: 'person.alt@example.org', primary: false, verified: false },
       { email: 'person.old@example.org' },
@@ -121,7 +122,7 @@ describe('normalizePerson', () => {
       },
     };
 
-    expect(normalizePerson(raw).otherNames).toEqual([
+    expect(normalizePerson(raw, ORCID_ID).otherNames).toEqual([
       'Josiah Stinkney Carberry',
       'J. Carberry',
       'J. S. Carberry',
@@ -130,7 +131,7 @@ describe('normalizePerson', () => {
 
   it('returns no other names for an empty other-name list', () => {
     const raw: RawPerson = { 'other-names': { 'other-name': [] } };
-    expect(normalizePerson(raw).otherNames).toEqual([]);
+    expect(normalizePerson(raw, ORCID_ID).otherNames).toEqual([]);
   });
 
   it('drops other names and keywords blank after trimming, keeping the rest verbatim and in order', () => {
@@ -148,14 +149,14 @@ describe('normalizePerson', () => {
       },
     };
 
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
 
     expect(result.otherNames).toEqual(['J. Carberry', ' J. S. Carberry ']);
     expect(result.keywords).toEqual(['psychoceramics', 'ionics ']);
   });
 
   it('returns safe defaults for a sparse record (all fields missing)', () => {
-    const result = normalizePerson({});
+    const result = normalizePerson({}, ORCID_ID);
 
     expect(result.givenNames).toBeUndefined();
     expect(result.familyName).toBeUndefined();
@@ -178,7 +179,7 @@ describe('normalizePerson', () => {
         ],
       },
     };
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
     expect(result.researcherUrls).toHaveLength(1);
     const [researcherUrl] = result.researcherUrls;
     assert(researcherUrl);
@@ -188,7 +189,7 @@ describe('normalizePerson', () => {
 
   it('trims whitespace-only biography to undefined', () => {
     const raw: RawPerson = { biography: { content: '   ' } };
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
     expect(result.biography).toBeUndefined();
   });
 });
@@ -207,7 +208,7 @@ describe('normalizePerson — the deactivation placeholder (#125)', () => {
   };
 
   it('omits both name fields, marks the name a placeholder, and keeps every other field', () => {
-    expect(normalizePerson(placeholder)).toStrictEqual({
+    expect(normalizePerson(placeholder, ORCID_ID)).toStrictEqual({
       namePlaceholder: true,
       creditName: 'R. Quiroz',
       otherNames: ['Rodrigo Quiroz'],
@@ -220,20 +221,23 @@ describe('normalizePerson — the deactivation placeholder (#125)', () => {
   });
 
   it('reads the pair through surrounding whitespace', () => {
-    const person = normalizePerson({
-      name: {
-        'given-names': { value: ' Given Names Deactivated' },
-        'family-name': { value: 'Family Name Deactivated ' },
+    const person = normalizePerson(
+      {
+        name: {
+          'given-names': { value: ' Given Names Deactivated' },
+          'family-name': { value: 'Family Name Deactivated ' },
+        },
       },
-    });
+      ORCID_ID,
+    );
     expect(person.namePlaceholder).toBe(true);
     expect(person).not.toHaveProperty('givenNames');
     expect(person).not.toHaveProperty('familyName');
   });
 
   it('marks the person section of /record the same way', () => {
-    expect(normalizeRecord({ person: placeholder }).person).toStrictEqual(
-      normalizePerson(placeholder),
+    expect(normalizeRecord({ person: placeholder }, ORCID_ID).person).toStrictEqual(
+      normalizePerson(placeholder, ORCID_ID),
     );
   });
 
@@ -247,9 +251,12 @@ describe('normalizePerson — the deactivation placeholder (#125)', () => {
     ],
     ['the pair differs in letter case', 'given names deactivated', 'family name deactivated'],
   ])('keeps the name as published when %s', (_label, given, family) => {
-    const person = normalizePerson({
-      name: { 'given-names': { value: given }, 'family-name': { value: family } },
-    });
+    const person = normalizePerson(
+      {
+        name: { 'given-names': { value: given }, 'family-name': { value: family } },
+      },
+      ORCID_ID,
+    );
     expect(person.givenNames).toBe(given);
     expect(person.familyName).toBe(family);
     expect(person).not.toHaveProperty('namePlaceholder');
@@ -272,7 +279,7 @@ describe('normalizeRecord', () => {
   };
 
   it('converts the history timestamps to ISO 8601 and keeps every other value as published', () => {
-    expect(normalizeRecord({ history, person: {} }).history).toStrictEqual({
+    expect(normalizeRecord({ history, person: {} }, ORCID_ID).history).toStrictEqual({
       createdDate: '2018-05-10T05:58:12.742Z',
       creationMethod: 'MEMBER_REFERRED',
       claimed: true,
@@ -284,30 +291,53 @@ describe('normalizeRecord', () => {
 
   it('keeps false flags and leaves out every field ORCID did not publish', () => {
     expect(
-      normalizeRecord({
-        history: {
-          'creation-method': 'API',
-          'submission-date': {},
-          claimed: false,
-          'verified-email': false,
+      normalizeRecord(
+        {
+          history: {
+            'creation-method': 'API',
+            'submission-date': {},
+            claimed: false,
+            'verified-email': false,
+          },
         },
-      }).history,
+        ORCID_ID,
+      ).history,
     ).toStrictEqual({ creationMethod: 'API', claimed: false, verifiedEmail: false });
-    expect(normalizeRecord({ history: {} }).history).toStrictEqual({});
+    expect(normalizeRecord({ history: {} }, ORCID_ID).history).toStrictEqual({});
   });
 
   it('returns no history when the record carries none', () => {
-    expect(normalizeRecord({ person: {} })).not.toHaveProperty('history');
+    expect(normalizeRecord({ person: {} }, ORCID_ID)).not.toHaveProperty('history');
   });
 
-  it('normalizes the person section exactly as normalizePerson does', () => {
+  it('normalizes the person section exactly as normalizePerson does, forwarding orcidId', () => {
     const person: RawPerson = {
       name: { 'family-name': { value: 'Menezes' } },
+      'external-identifiers': {
+        'external-identifier': [
+          {
+            'external-id-type': 'Scopus Author ID',
+            'external-id-value': '7007156898',
+            source: {
+              'source-client-id': { path: '0000-0002-5982-8983' },
+              'source-name': { value: 'Scopus - Elsevier' },
+              'assertion-origin-orcid': { path: ORCID_ID },
+              'assertion-origin-name': { value: 'Josiah Carberry' },
+            },
+          },
+        ],
+      },
       emails: { email: [{ email: 'person@example.org', primary: true, verified: true }] },
       addresses: { address: [{ country: { value: 'US' } }] },
     };
-    expect(normalizeRecord({ history, person }).person).toStrictEqual(normalizePerson(person));
-    expect(normalizeRecord({ history }).person).toStrictEqual(normalizePerson({}));
+    const recordPerson = normalizeRecord({ history, person }, ORCID_ID).person;
+    expect(recordPerson).toStrictEqual(normalizePerson(person, ORCID_ID));
+    expect(recordPerson.externalIdentifiers[0]?.sources).toStrictEqual([
+      { name: 'Scopus - Elsevier', assertionOriginName: 'Josiah Carberry', selfAsserted: true },
+    ]);
+    expect(normalizeRecord({ history }, ORCID_ID).person).toStrictEqual(
+      normalizePerson({}, ORCID_ID),
+    );
   });
 });
 
@@ -448,6 +478,94 @@ describe('normalizeWorks', () => {
     const [pmid] = work.externalIds;
     assert(pmid);
     expect(pmid.type).toBe('pmid');
+  });
+
+  it('computes lastModifiedDate as the max across group and all work-summary deposits (#161)', () => {
+    // Mirrors live 0000-0003-3632-5512 put-code 165310311: preferred deposit is from 2024,
+    // second deposit and group timestamp are 2026-12-23T00:03:55.298Z, third is 2022.
+    const raw: RawWorksResponse = {
+      group: [
+        {
+          'last-modified-date': { value: 1_797_984_235_298 },
+          'work-summary': [
+            {
+              'put-code': 165310311,
+              title: { title: { value: 'Multi-deposit with newer non-preferred deposit' } },
+              type: 'other',
+              'publication-date': { year: { value: '2019' } },
+              'last-modified-date': { value: 1_723_411_863_378 },
+            },
+            {
+              'put-code': 189696388,
+              type: 'preprint',
+              'last-modified-date': { value: 1_797_984_235_298 },
+            },
+            {
+              'put-code': 59673902,
+              type: 'other',
+              'last-modified-date': { value: 1_653_775_351_131 },
+            },
+          ],
+        },
+        {
+          // No group-level timestamp: still takes the max across non-preferred summaries.
+          'work-summary': [
+            {
+              'put-code': 201,
+              title: { title: { value: 'Summary-only multi-deposit' } },
+              'last-modified-date': { value: 1_700_000_000_000 },
+            },
+            {
+              'put-code': 202,
+              'last-modified-date': { value: 1_798_359_403_309 },
+            },
+          ],
+        },
+        {
+          // Group-only timestamp; summaries carry null / omitted timestamps.
+          'last-modified-date': { value: 1_798_485_693_062 },
+          'work-summary': [
+            {
+              'put-code': 203,
+              title: { title: { value: 'Group-only timestamp' } },
+              'last-modified-date': null,
+            },
+          ],
+        },
+        {
+          // Epoch 0 is a valid timestamp, not falsy/absent.
+          'work-summary': [
+            {
+              'put-code': 204,
+              'last-modified-date': { value: 0 },
+            },
+          ],
+        },
+        {
+          // Null and omitted timestamps everywhere: omit lastModifiedDate completely.
+          'last-modified-date': null,
+          'work-summary': [
+            {
+              'put-code': 205,
+              'last-modified-date': null,
+            },
+            {
+              'put-code': 206,
+              'last-modified-date': {},
+            },
+          ],
+        },
+      ],
+    };
+
+    const works = normalizeWorks(raw, ORCID_ID);
+
+    expect(works).toHaveLength(5);
+    expect(works[0]?.lastModifiedDate).toBe('2026-12-23T00:03:55.298Z');
+    expect(works[1]?.lastModifiedDate).toBe('2026-12-27T08:16:43.309Z');
+    expect(works[2]?.lastModifiedDate).toBe('2026-12-28T19:21:33.062Z');
+    expect(works[3]?.lastModifiedDate).toBe('1970-01-01T00:00:00.000Z');
+    expect(works[4]).not.toHaveProperty('lastModifiedDate');
   });
 });
 
@@ -917,6 +1035,43 @@ describe('normalizeWorks group identifiers', () => {
         { type: 'doi', value: '10.1207/S15327051HCI2001&2_7', relationship: 'self' },
         { type: 'doi', value: '10.1207/s15327051hci2001&3_1', relationship: 'self' },
       ]);
+    });
+
+    it('strips trailing period/comma from normalizedDois and deduplicates while preserving deposited externalIds (#157)', () => {
+      const raw: RawWorksResponse = {
+        group: [
+          {
+            'external-ids': {
+              'external-id': [
+                rawId('doi', '10.1371/journal.ppat.1004429.', {
+                  normalized: '10.1371/journal.ppat.1004429.',
+                }),
+                rawId('doi', '10.1371/journal.ppat.1004429', {
+                  normalized: '10.1371/journal.ppat.1004429',
+                }),
+              ],
+            },
+            'work-summary': [
+              {
+                'put-code': 1,
+                'external-ids': {
+                  'external-id': [
+                    rawId('doi', '10.1371/journal.ppat.1004429.', {
+                      normalized: '10.1371/journal.ppat.1004429.',
+                    }),
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      };
+      const [work] = normalizeWorks(raw, ORCID_ID);
+      assert(work);
+      expect(work.externalIds).toEqual([
+        { type: 'doi', value: '10.1371/journal.ppat.1004429.', relationship: 'self' },
+      ]);
+      expect(work.normalizedDois).toEqual(['10.1371/journal.ppat.1004429']);
     });
   });
 });

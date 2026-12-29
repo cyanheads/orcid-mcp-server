@@ -294,17 +294,16 @@ describe('orcidSearchResearchers', () => {
     );
 
     it('ANDs every field in both halves, so an added record never outranks one matched as typed', async () => {
+      const pmidClause = String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?22745249[ .\/]*/`;
       const { q } = await searched({
         given_name: 'Jose',
         family_name: 'Garcia',
         pmid: '22745249',
       });
 
-      expect(spelledOut(q)).toBe(
-        'given-names:"Jose" AND family-name:"Garcia" AND pmid-self:"22745249"',
-      );
+      expect(spelledOut(q)).toBe(`given-names:"Jose" AND family-name:"Garcia" AND ${pmidClause}`);
       const every = everySpelling(q) ?? '';
-      expect(every).toContain('pmid-self:"22745249"');
+      expect(every).toContain(pmidClause);
       expect(reachesWords(every, 'given-names', 'josé')).toBe(true);
       expect(reachesWords(every, 'family-name', 'garcía')).toBe(true);
     });
@@ -612,10 +611,10 @@ describe('orcidSearchResearchers', () => {
       const doiOf = (count: number) => `10.1000/${'<'.repeat(count)}`;
       /** The clause with every stored spelling of the slash and of each `<`. */
       const spelledDoi = (count: number) =>
-        String.raw`doi-self:/${DOI_PREFIX}10\.1000(\/|\%2[fF])${String.raw`(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)`.repeat(count)}/`;
+        String.raw`doi-self:/${DOI_PREFIX}10\.1000(\/|\%2[fF])${String.raw`(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)`.repeat(count)}[.,]*/`;
       /** The typed clause: every character as itself. */
       const typedDoi = (count: number) =>
-        String.raw`doi-self:/${DOI_PREFIX}10\.1000\/${String.raw`\<`.repeat(count)}/`;
+        String.raw`doi-self:/${DOI_PREFIX}10\.1000\/${String.raw`\<`.repeat(count)}[.,]*/`;
       /** The most `<` characters whose spelled clause still fits. */
       let fitsDoi = 0;
       while (csvUrlLength(spelledDoi(fitsDoi + 1)) <= LIMIT) fitsDoi++;
@@ -1886,5 +1885,637 @@ describe('orcidSearchResearchers — pagination ceiling, client credentials, and
       expect(deepAbortErr).toBe(abortError);
       expect(deepAbortErr).not.toBeInstanceOf(McpError);
     });
+  });
+});
+
+describe('orcidSearchResearchers — affiliation_status (#158)', () => {
+  const ETHZ_CURRENT_HIT = {
+    orcidId: '0000-0001-8353-0450',
+    givenNames: 'Vera',
+    familyNames: 'Balmer',
+    otherNames: [],
+    emails: [],
+    institutionNames: ['ETH Zurich'],
+  };
+
+  const ETHZ_PAST_HITS = [
+    {
+      orcidId: '0000-0001-9401-4910',
+      givenNames: 'Géraldine',
+      familyNames: 'Zenhäusern',
+      otherNames: [],
+      emails: [],
+      institutionNames: ['ETH Zurich', 'Kernkraftwerk Leibstadt'],
+    },
+    {
+      orcidId: '0000-0001-5411-9072',
+      givenNames: 'Susanne',
+      familyNames: 'Dora',
+      otherNames: [],
+      emails: [],
+      institutionNames: ['ETH Zurich'],
+    },
+  ];
+
+  it('characterizes default affiliation search compiling to affiliation-org-name with every-spelling and CSV enrichment', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 15_000, results: [ETHZ_CURRENT_HIT] });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          ETHZ_CURRENT_HIT.orcidId,
+          { currentInstitutionNames: ['ETH Zurich'], pastInstitutionNames: ['ETH Zurich'] },
+        ],
+      ]),
+    );
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      affiliation: 'ETH Zurich',
+      rows: 1,
+    });
+
+    expect(result.isError).toBeFalsy();
+    const sent = mockExpandedSearch.mock.calls[0]![0].q as string;
+    expect(mockCsvSearch.mock.calls[0]![0].q).toBe(sent);
+    expect(spelledOut(sent)).toBe('affiliation-org-name:"ETH Zurich"');
+    expect(everyWeight(sent)).toBe('^=0.1');
+    expect(reachesWords(sent, 'affiliation-org-name', 'eth', 'zürich')).toBe(true);
+    const structured = result.structuredContent as {
+      effectiveQuery: string;
+      numFound: number;
+      truncated: boolean;
+      nextStart?: number;
+      results: {
+        orcidId: string;
+        currentInstitutionNames?: string[];
+        pastInstitutionNames?: string[];
+      }[];
+    };
+    expect(structured.effectiveQuery).toBe('affiliation-org-name:"ETH Zurich"');
+    expect(structured.numFound).toBe(15_000);
+    expect(structured.truncated).toBe(true);
+    expect(structured.nextStart).toBe(1);
+    expect(structured.results[0]).toMatchObject({
+      orcidId: '0000-0001-8353-0450',
+      currentInstitutionNames: ['ETH Zurich'],
+      pastInstitutionNames: ['ETH Zurich'],
+    });
+    expect(contentText(result)).toContain('**Current Institutions:** ETH Zurich');
+    expect(contentText(result)).toContain('**Past Institutions:** ETH Zurich');
+  });
+
+  it.each<[string, Record<string, unknown>]>([
+    ['explicit any', { affiliation: 'ETH Zurich', affiliation_status: 'any' }],
+    [
+      'empty string coerced via blank_as_absent',
+      { affiliation: 'ETH Zurich', affiliation_status: '' },
+    ],
+    ['null coerced via null_as_absent', { affiliation: 'ETH Zurich', affiliation_status: null }],
+  ])('compiles affiliation to affiliation-org-name for %s', async (_label, input) => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [ETHZ_CURRENT_HIT] });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor([ETHZ_CURRENT_HIT]));
+
+    const result = await runToolContract(orcidSearchResearchers, input);
+
+    expect(result.isError).toBeFalsy();
+    const sent = mockExpandedSearch.mock.calls[0]![0].q as string;
+    expect(spelledOut(sent)).toBe('affiliation-org-name:"ETH Zurich"');
+    expect(reachesWords(sent, 'affiliation-org-name', 'eth', 'zürich')).toBe(true);
+    expect(sent).not.toContain('current-institution-affiliation-name');
+    expect(sent).not.toContain('past-institution-affiliation-name');
+  });
+
+  it.each<['current' | 'past', string, string, string[], boolean]>([
+    ['current', 'current-institution-affiliation-name', 'Charite', ['charité'], false],
+    ['past', 'past-institution-affiliation-name', 'Charite', ['charité'], false],
+    ['current', 'current-institution-affiliation-name', 'ETH Zurich', ['eth', 'zürich'], true],
+    ['past', 'past-institution-affiliation-name', 'ETH Zurich', ['eth', 'zürich'], true],
+    [
+      'current',
+      'current-institution-affiliation-name',
+      'Technische Universitat Munchen',
+      ['technische', 'universität', 'münchen'],
+      true,
+    ],
+    [
+      'past',
+      'past-institution-affiliation-name',
+      'Universidade de Sao Paulo',
+      ['universidade', 'de', 'são', 'paulo'],
+      true,
+    ],
+  ])(
+    'compiles affiliation_status=%s to %s with every-spelling accent matching for %s',
+    async (status, solrField, affiliation, accentedWords, isMultiWord) => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [ETHZ_CURRENT_HIT] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([ETHZ_CURRENT_HIT]));
+
+      const result = await runToolContract(orcidSearchResearchers, {
+        affiliation,
+        affiliation_status: status,
+        rows: 1,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const sent = mockExpandedSearch.mock.calls[0]![0].q as string;
+      expect(mockCsvSearch.mock.calls[0]![0].q).toBe(sent);
+      expect(spelledOut(sent)).toBe(`${solrField}:"${affiliation}"`);
+      expect(everyWeight(sent)).toBe('^=0.1');
+      expect(reachesWords(sent, solrField, ...accentedWords)).toBe(true);
+      expect(sent).not.toContain('affiliation-org-name');
+      if (isMultiWord) {
+        expect(everySpelling(sent)).toContain(`{!complexphrase inOrder=true}${solrField}:`);
+      } else {
+        expect(everySpelling(sent)).toContain(`${solrField}:/`);
+        expect(everySpelling(sent)).not.toContain('complexphrase');
+      }
+      const structured = result.structuredContent as { effectiveQuery: string };
+      expect(structured.effectiveQuery).toBe(`${solrField}:"${affiliation}"`);
+      expect(contentText(result)).toContain(
+        `**Effective Query:** \`${solrField}:"${affiliation}"\``,
+      );
+      expect(contentText(result)).not.toContain('complexphrase');
+    },
+  );
+
+  it.each([
+    ['current', 'current-institution-affiliation-name'],
+    ['past', 'past-institution-affiliation-name'],
+  ] as const)(
+    'preserves apostrophe and HTML character-reference spellings for affiliation_status=%s',
+    async (status, solrField) => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [ETHZ_CURRENT_HIT] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([ETHZ_CURRENT_HIT]));
+
+      const apostrophe = await runToolContract(orcidSearchResearchers, {
+        affiliation: "King's College London",
+        affiliation_status: status,
+      });
+      expect(apostrophe.isError).toBeFalsy();
+      const q1 = mockExpandedSearch.mock.calls[0]![0].q as string;
+      expect(spelledOut(q1)).toBe(
+        `${solrField}:("King's College London" OR "King’s College London")`,
+      );
+      expect(everySpelling(q1)).toContain(`${solrField}:("King\\&#39;s College London")`);
+      expect(q1).not.toContain('affiliation-org-name');
+
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [ETHZ_CURRENT_HIT] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([ETHZ_CURRENT_HIT]));
+
+      const entity = await runToolContract(orcidSearchResearchers, {
+        affiliation: 'Northwest A & F University',
+        affiliation_status: status,
+      });
+      expect(entity.isError).toBeFalsy();
+      const q2 = mockExpandedSearch.mock.calls[1]![0].q as string;
+      expect(spelledOut(q2)).toBe(`${solrField}:"Northwest A \\& F University"`);
+      expect(everySpelling(q2)).toContain(`${solrField}:("Northwest A \\&amp; F University")`);
+      expect(q2).not.toContain('affiliation-org-name');
+    },
+  );
+
+  it('keeps ror_id untouched and composes with exclusion-only query', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 2_219, results: [ETHZ_CURRENT_HIT] });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor([ETHZ_CURRENT_HIT]));
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      ror_id: '03p74gp79',
+      affiliation: 'University of Cape Town',
+      affiliation_status: 'current',
+      query: '-work-titles:*',
+      rows: 1,
+    });
+
+    expect(result.isError).toBeFalsy();
+    const sent = mockExpandedSearch.mock.calls[0]![0].q as string;
+    const expectedSpelled =
+      'current-institution-affiliation-name:"University of Cape Town" AND ror-org-id:"https\\:\\/\\/ror.org\\/03p74gp79" AND -work-titles:*';
+    expect(spelledOut(sent)).toBe(expectedSpelled);
+    expect((result.structuredContent as { effectiveQuery: string }).effectiveQuery).toBe(
+      expectedSpelled,
+    );
+    const every = everySpelling(sent) ?? '';
+    expect(every).toContain('ror-org-id:"https\\:\\/\\/ror.org\\/03p74gp79"');
+    expect(every).toContain('-work-titles:* AND ');
+    expect(every.indexOf('-work-titles:*')).toBeLessThan(every.indexOf('_query_:'));
+    expect(
+      reachesWords(
+        sent,
+        'current-institution-affiliation-name',
+        'university',
+        'of',
+        'cape',
+        'town',
+      ),
+    ).toBe(true);
+  });
+
+  it('returns current/past CSV enrichment on both surfaces and handles cap, empty, and past-end boundaries', async () => {
+    // 1. Current ETH Zurich — numFound past anonymous 10,000 cap (fixture: 10,127).
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 10_127, results: [ETHZ_CURRENT_HIT] });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          ETHZ_CURRENT_HIT.orcidId,
+          { currentInstitutionNames: ['ETH Zurich'], pastInstitutionNames: ['ETH Zurich'] },
+        ],
+      ]),
+    );
+    const currentRes = await runToolContract(orcidSearchResearchers, {
+      affiliation: 'ETH Zurich',
+      affiliation_status: 'current',
+      rows: 1,
+    });
+    expect(currentRes.isError).toBeFalsy();
+    expect(currentRes.structuredContent).toMatchObject({
+      effectiveQuery: 'current-institution-affiliation-name:"ETH Zurich"',
+      numFound: 10_127,
+      truncated: true,
+      rows: 1,
+      start: 0,
+      nextStart: 1,
+      results: [
+        {
+          orcidId: '0000-0001-8353-0450',
+          currentInstitutionNames: ['ETH Zurich'],
+          pastInstitutionNames: ['ETH Zurich'],
+        },
+      ],
+    });
+    expect(contentText(currentRes)).toContain('**Current Institutions:** ETH Zurich');
+    expect(contentText(currentRes)).toContain('**Next Start:** 1');
+
+    // 2. Past ETH Zurich — numFound below cap (fixture: 8,168), including an empty-current row.
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 8_168, results: ETHZ_PAST_HITS });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          ETHZ_PAST_HITS[0]!.orcidId,
+          {
+            currentInstitutionNames: ['Kernkraftwerk Leibstadt'],
+            pastInstitutionNames: ['ETH Zurich'],
+          },
+        ],
+        [
+          ETHZ_PAST_HITS[1]!.orcidId,
+          { currentInstitutionNames: [], pastInstitutionNames: ['ETH Zurich'] },
+        ],
+      ]),
+    );
+    const pastRes = await runToolContract(orcidSearchResearchers, {
+      affiliation: 'ETH Zurich',
+      affiliation_status: 'past',
+      rows: 2,
+    });
+    expect(pastRes.isError).toBeFalsy();
+    expect(pastRes.structuredContent).toMatchObject({
+      effectiveQuery: 'past-institution-affiliation-name:"ETH Zurich"',
+      numFound: 8_168,
+      truncated: false,
+      rows: 2,
+      start: 0,
+      nextStart: 2,
+      results: [
+        {
+          orcidId: '0000-0001-9401-4910',
+          currentInstitutionNames: ['Kernkraftwerk Leibstadt'],
+          pastInstitutionNames: ['ETH Zurich'],
+        },
+        {
+          orcidId: '0000-0001-5411-9072',
+          currentInstitutionNames: [],
+          pastInstitutionNames: ['ETH Zurich'],
+        },
+      ],
+    });
+    expect(contentText(pastRes)).toContain(
+      '**Current Institutions:** Kernkraftwerk Leibstadt\n**Past Institutions:** ETH Zurich',
+    );
+    expect(contentText(pastRes)).toContain(
+      '**Current Institutions:** none\n**Past Institutions:** ETH Zurich',
+    );
+
+    // 3. Empty result — no csvSearch call, empty-result notice on both surfaces.
+    mockCsvSearch.mockClear();
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+    const emptyRes = await runToolContract(orcidSearchResearchers, {
+      affiliation: 'Nonexistent Institute Qxz',
+      affiliation_status: 'current',
+    });
+    expect(emptyRes.isError).toBeFalsy();
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+    expect(emptyRes.structuredContent).toMatchObject({
+      numFound: 0,
+      rows: 0,
+      truncated: false,
+      notice: expect.stringContaining('No results found'),
+    });
+    expect(contentText(emptyRes)).toContain('No results.');
+    expect(contentText(emptyRes)).toContain('No results found');
+
+    // 4. Offset past the end — no csvSearch call, past-end notice, no nextStart.
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 8_168, results: [] });
+    const pastEnd = await runToolContract(orcidSearchResearchers, {
+      affiliation: 'ETH Zurich',
+      affiliation_status: 'past',
+      start: 9_000,
+    });
+    expect(pastEnd.isError).toBeFalsy();
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+    expect(pastEnd.structuredContent).toMatchObject({
+      numFound: 8_168,
+      rows: 0,
+      start: 9_000,
+      truncated: false,
+      notice: expect.stringContaining('Offset 9000 exceeds numFound (8168)'),
+    });
+    expect(pastEnd.structuredContent).not.toHaveProperty('nextStart');
+    expect(contentText(pastEnd)).toContain('Offset 9000 exceeds numFound (8168)');
+  });
+
+  it('repairs case/padded options and blank/null defaults via framework pre-validation, rejecting whitespace and unknown values', async () => {
+    const callRaw = (args: Record<string, unknown>) =>
+      runToolContract(orcidSearchResearchers, args);
+
+    for (const [rawStatus, expectedField] of [
+      ['CURRENT', 'current-institution-affiliation-name'],
+      [' Past ', 'past-institution-affiliation-name'],
+    ] as const) {
+      mockExpandedSearch.mockClear();
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [ETHZ_CURRENT_HIT] });
+      mockCsvSearch.mockResolvedValueOnce(csvMapFor([ETHZ_CURRENT_HIT]));
+
+      const result = await callRaw({
+        affiliation: 'ETH Zurich',
+        affiliation_status: rawStatus,
+      });
+      expect(result.isError).toBeFalsy();
+      expect(spelledOut(mockExpandedSearch.mock.calls[0]![0].q)).toBe(
+        `${expectedField}:"ETH Zurich"`,
+      );
+    }
+
+    // Blank/null affiliation_status beside another field coerces to 'any' and passes superRefine.
+    for (const blankStatus of ['', null] as const) {
+      mockExpandedSearch.mockClear();
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+
+      const result = await callRaw({
+        family_name: 'Smith',
+        affiliation_status: blankStatus,
+      });
+      expect(result.isError).toBeFalsy();
+      expect(spelledOut(mockExpandedSearch.mock.calls[0]![0].q)).toBe('family-name:"Smith"');
+    }
+
+    // Whitespace-only and unknown enum strings are rejected pre-I/O.
+    mockExpandedSearch.mockClear();
+    mockCsvSearch.mockClear();
+    for (const invalidStatus of ['   ', 'active'] as const) {
+      const result = await callRaw({
+        affiliation: 'ETH Zurich',
+        affiliation_status: invalidStatus,
+      });
+      expect(result.isError).toBe(true);
+      const { error } = result.structuredContent as {
+        error: { code: number; data: { reason: string } };
+      };
+      expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+      expect(error.data.reason).toBe('invalid_arguments');
+      expect(contentText(result)).toContain('affiliation_status');
+    }
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Record<string, unknown>, string]>([
+    [
+      'current alone',
+      { affiliation_status: 'current' },
+      'affiliation_status requires a non-blank affiliation.',
+    ],
+    [
+      'past alone',
+      { affiliation_status: 'past' },
+      'affiliation_status requires a non-blank affiliation.',
+    ],
+    [
+      'current with omitted affiliation beside another field',
+      { family_name: 'Smith', affiliation_status: 'current' },
+      'affiliation_status requires a non-blank affiliation.',
+    ],
+    [
+      'past with omitted affiliation beside ror_id',
+      { ror_id: '03p74gp79', affiliation_status: 'past' },
+      'affiliation_status requires a non-blank affiliation.',
+    ],
+    [
+      'current with empty affiliation',
+      { family_name: 'Smith', affiliation: '', affiliation_status: 'current' },
+      'affiliation_status requires a non-blank affiliation.',
+    ],
+    [
+      'past with whitespace-only affiliation',
+      { family_name: 'Smith', affiliation: '   ', affiliation_status: 'past' },
+      'affiliation_status requires a non-blank affiliation.',
+    ],
+    [
+      'current with null affiliation',
+      { family_name: 'Smith', affiliation: null, affiliation_status: 'current' },
+      'affiliation_status requires a non-blank affiliation.',
+    ],
+    [
+      'any alone (does not satisfy non-blank search field requirement)',
+      { affiliation_status: 'any' },
+      'Provide at least one non-blank search field',
+    ],
+    [
+      'empty string coerced to any alone',
+      { affiliation_status: '' },
+      'Provide at least one non-blank search field',
+    ],
+    [
+      'null coerced to any alone',
+      { affiliation_status: null },
+      'Provide at least one non-blank search field',
+    ],
+  ])('rejects %s before any upstream call', async (_label, input, expectedText) => {
+    const result = await runToolContract(orcidSearchResearchers, input);
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as {
+      error: {
+        code: number;
+        message: string;
+        data: { reason: string; recovery: { hint: string } };
+      };
+    };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.data.reason).toBe('invalid_arguments');
+    expect(error.message).toContain(expectedText);
+    expect(contentText(result)).toContain(expectedText);
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+  });
+
+  it('still fails unsearchable_value when affiliation has no searchable characters with affiliation_status set', async () => {
+    const result = await runToolContract(orcidSearchResearchers, {
+      affiliation: '...',
+      affiliation_status: 'current',
+    });
+
+    expect(result.isError).toBe(true);
+    const { error } = result.structuredContent as {
+      error: {
+        code: number;
+        message: string;
+        data: { reason: string; field: string; recovery: { hint: string } };
+      };
+    };
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.data.reason).toBe('unsearchable_value');
+    expect(error.data.field).toBe('affiliation');
+    expect(error.data.recovery.hint).not.toContain('omit it');
+    expect(contentText(result)).toContain(error.message);
+    expect(contentText(result)).toContain(error.data.recovery.hint);
+    expect(mockExpandedSearch).not.toHaveBeenCalled();
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+  });
+
+  it('advertises affiliation_status schema, default, index-time classification, and ror_id scope', () => {
+    const schema = z.toJSONSchema(orcidSearchResearchers.input, { io: 'input' }) as unknown as {
+      properties: {
+        affiliation: { description: string };
+        affiliation_status: { enum: string[]; default: string; description: string };
+      };
+    };
+    expect(schema.properties.affiliation.description).toContain('affiliation_status');
+    expect(schema.properties.affiliation_status.enum).toEqual(['any', 'current', 'past']);
+    expect(schema.properties.affiliation_status.default).toBe('any');
+    const desc = schema.properties.affiliation_status.description;
+    expect(desc).toContain('affiliation-org-name');
+    expect(desc).toContain('current-institution-affiliation-name');
+    expect(desc).toContain('past-institution-affiliation-name');
+    expect(desc).toContain('seven affiliation types');
+    expect(desc).toContain('not proof of a current post');
+    expect(desc).toContain('currentInstitutionNames');
+    expect(desc).toContain('ror_id');
+  });
+});
+
+describe('orcidSearchResearchers — zero-result run-together given_name initials notice (#155)', () => {
+  const EMPTY =
+    'No results found. Try fewer constraints, verify spelling, or use the query field with Solr syntax.';
+  const ROR =
+    "ror_id matches only organizations deposited with this ROR ID, so affiliations recorded by GRID ID, Ringgold ID, or name alone are missed: to find people who worked or studied there, search affiliation with the organization's name in place of ror_id.";
+
+  // Characterization: given_name keeps exact phrase matching for 2-4 uppercase Latin letters
+  // (581 live records hold `JA`), and emits no initials hint when numFound > 0.
+  it('keeps phrase matching for given_name "JA" and emits no initials hint when results exist', async () => {
+    const hit = {
+      orcidId: '0000-0003-0476-3235',
+      givenNames: 'JA',
+      familyNames: 'Vargas',
+      otherNames: [],
+      emails: [],
+      institutionNames: [],
+    };
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 581, results: [hit] });
+    mockCsvSearch.mockResolvedValueOnce(csvMapFor([hit]));
+
+    const result = await runToolContract(orcidSearchResearchers, { given_name: 'JA' });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      effectiveQuery: 'given-names:"JA"',
+      numFound: 581,
+    });
+    expect((result.structuredContent as { notice?: string }).notice).toBeUndefined();
+    expect(contentText(result)).not.toContain('J. A.');
+  });
+
+  it('keeps phrase matching for given_name "NJ" + family_name "Mulder" and appends spaced-initials hint on 0 results', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      given_name: 'NJ',
+      family_name: 'Mulder',
+    });
+
+    expect(result.isError).toBeFalsy();
+    const expectedHint =
+      'If given_name "NJ" is initials, try "N. J." instead: ORCID stores initials separately, and given_name searches spaced initials as prefixes.';
+    expect(result.structuredContent).toMatchObject({
+      results: [],
+      effectiveQuery: 'given-names:"NJ" AND family-name:"Mulder"',
+      numFound: 0,
+      notice: `${EMPTY} ${expectedHint}`,
+    });
+    expect(contentText(result)).toContain(`${EMPTY} ${expectedHint}`);
+    expect(mockCsvSearch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['NJ', 'NJ', 'N. J.'],
+    ['  JAD  ', 'JAD', 'J. A. D.'],
+    ['ABCD', 'ABCD', 'A. B. C. D.'],
+    ['E\u0301A', 'ÉA', 'É. A.'],
+  ])(
+    'suggests %j → %j on zero results for 2–4 uppercase Latin letters',
+    async (givenName, display, suggested) => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+
+      const result = await runToolContract(orcidSearchResearchers, { given_name: givenName });
+      const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+
+      expect(notice).toContain(`If given_name "${display}" is initials, try "${suggested}"`);
+      expect(contentText(result)).toContain(notice);
+    },
+  );
+
+  it.each(['N', 'MARIA', 'Nj', 'nj', 'N. J.', 'АБ', 'ΑΒ', 'J2'])(
+    'does NOT append the initials hint for ineligible given_name %j on zero results',
+    async (givenName) => {
+      mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+
+      const result = await runToolContract(orcidSearchResearchers, { given_name: givenName });
+
+      expect((result.structuredContent as { notice?: string }).notice).toBe(EMPTY);
+      expect(contentText(result)).not.toContain('is initials, try');
+    },
+  );
+
+  it('does NOT append the initials hint on past-end pagination (numFound > 0)', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 581, results: [] });
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      given_name: 'JA',
+      start: 1000,
+    });
+
+    const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+    expect(notice).toBe(
+      'Offset 1000 exceeds numFound (581). Reduce start to page through results.',
+    );
+    expect(notice).not.toContain('J. A.');
+  });
+
+  it('composes clamp, base empty, ror_id, and spaced-initials notices in order on both surfaces', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
+
+    const result = await runToolContract(orcidSearchResearchers, {
+      given_name: 'NJ',
+      ror_id: '04h9pn542',
+      rows: 2000,
+    });
+
+    const expected = `Requested rows 2000; effective cap 1000 results. ${EMPTY} ${ROR} If given_name "NJ" is initials, try "N. J." instead: ORCID stores initials separately, and given_name searches spaced initials as prefixes.`;
+    expect((result.structuredContent as { notice?: string }).notice).toBe(expected);
+    expect(contentText(result)).toContain(expected);
+  });
+
+  it('documents the spaced-initials zero-result hint in enrichment.notice description', () => {
+    const desc = orcidSearchResearchers.enrichment!.notice!.description ?? '';
+    expect(desc).toContain('given_name');
+    expect(desc).toContain('initials');
   });
 });

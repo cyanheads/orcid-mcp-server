@@ -266,6 +266,16 @@ describe('a deprecated ORCID iD on the redirecting sections', () => {
     const result = await runToolContract(orcidGetProfile, { orcid_id: DEPRECATED });
     expectPrimary(result);
     expect(result.structuredContent).toMatchObject({ familyName: 'Khonakdar' });
+    const extIds = (
+      result.structuredContent as {
+        externalIdentifiers: { sources: { selfAsserted: boolean }[] }[];
+      }
+    ).externalIdentifiers;
+    expect(extIds.length).toBeGreaterThan(0);
+    for (const id of extIds) {
+      expect(id.sources).toEqual([expect.objectContaining({ selfAsserted: true })]);
+    }
+    expect(text(result)).toContain('(self-asserted)');
     expect(requested()).toEqual([`/${DEPRECATED}/person`]);
   });
 
@@ -349,6 +359,7 @@ describe('a deprecated ORCID iD on the redirecting sections', () => {
       view: 'detail',
       reviewCount: 1,
       totalCount: 1,
+      matchedCount: 1,
       offset: 0,
       truncated: false,
       notice: NOTICE,
@@ -536,9 +547,30 @@ describe('a deprecated ORCID iD whose primary record lacks what was asked', () =
     expect(result.structuredContent).toMatchObject({
       orcidId: PRIMARY,
       reviewCount: 0,
+      matchedCount: totalCount,
       truncated: false,
-      notice: `${NOTICE} Requested limit 5000; effective cap 1000 reviews. Offset 1000 exceeds totalCount (${totalCount}). Reduce offset to page through the reviews.`,
+      notice: `${NOTICE} Requested limit 5000; effective cap 1000 reviews. Offset 1000 exceeds matchedCount (${totalCount}). Reduce offset to page through the reviews.`,
     });
+  });
+
+  it('orcid_get_peer_reviews composes the notice with the limit cap and the no-match ISSN notice', async () => {
+    const result = await runToolContract(orcidGetPeerReviews, {
+      orcid_id: DEPRECATED,
+      issns: ['0028-0836'],
+      limit: 5000,
+    });
+    const { totalCount } = result.structuredContent as { totalCount: number };
+    expect(totalCount).toBeGreaterThan(0);
+    const notice = `${NOTICE} Requested limit 5000; effective cap 1000 reviews. No peer review on this record matches ISSN 0028-0836 (totalCount ${totalCount}). Non-ISSN groups (orcid-generated, fundref, publons, ringgold) carry no groupIssn; omit issns to page through every review.`;
+    expect(result.structuredContent).toMatchObject({
+      orcidId: PRIMARY,
+      reviewCount: 0,
+      totalCount,
+      matchedCount: 0,
+      truncated: false,
+      notice,
+    });
+    expect(text(result)).toContain(`> ${notice}`);
   });
 });
 

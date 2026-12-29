@@ -27,8 +27,11 @@ beforeEach(() => {
 const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
 /** A DOI's slash in a `doi-self` clause: as itself or percent-encoded (#121). */
 const DOI_SLASH = String.raw`(\/|\%2[fF])`;
-/** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
-const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126${DOI_SLASH}[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+/** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84, #157). */
+const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126${DOI_SLASH}[sS][cC][iI][eE][nN][cC][eE]\.1225829[.,]*/`;
+/** The `pmid-self` regex clause for a bare numeric PMID (#156). */
+const pmidClause = (digits: string) =>
+  String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?${digits}[ .\/]*/`;
 /** The relaxed clause for "Jennifer Doudna": up to two extra words, or the two reversed (#116). */
 const DOUDNA_RELAXED =
   '(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))';
@@ -438,8 +441,8 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', 
     // The valid PMID anchor produced the candidate and is reported as the anchor used.
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]!.anchorType).toBe('pmid');
-    expect(enrichment.queryUsed).toBe('pmid-self:"41961593"');
-    expect(enrichment.relaxedQuery).toBe('pmid-self:"41961593"');
+    expect(enrichment.queryUsed).toBe(pmidClause('41961593'));
+    expect(enrichment.relaxedQuery).toBe(pmidClause('41961593'));
   });
 
   it('prefers the DOI anchor and never tries PMID-only when DOI-only matches', async () => {
@@ -486,7 +489,7 @@ describe('orcidResolveResearcher — dual DOI+PMID anchor fallback (#19, #88)', 
     expect(mockExpandedSearch).toHaveBeenCalledTimes(7);
     expect(result.structuredContent).toMatchObject({
       candidates: [],
-      relaxedQuery: 'pmid-self:"00000000"',
+      relaxedQuery: pmidClause('00000000'),
       notice,
     });
     expect(text.split('\n').filter((line) => line.startsWith('> '))).toEqual([`> ${notice}`]);
@@ -599,7 +602,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
   });
 
   it('narrows a dual-anchor name union that would not fit to the name as typed, and says so', async () => {
-    const pmid = 'pmid-self:"22745249"';
+    const pmid = pmidClause('22745249');
     const apos = (value: string) => value.replaceAll("'", '\\&apos;');
     const fullOf = (name: string, suffix = '') =>
       `given-and-family-names:("${name}"${suffix} OR "${apos(name)}"${suffix})`;
@@ -622,7 +625,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     const otherNamesStage = `${otherOf(name)} AND ${SCIENCE_DOI} AND ${pmid}`;
     expect(urlLength(relaxedStage)).toBeLessThanOrEqual(LIMIT);
     // The DOI as typed, without the escaped spellings of its slash (#121).
-    const typedDoi = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+    const typedDoi = String.raw`doi-self:/${DOI_PREFIX}10\.1126\/[sS][cC][iI][eE][nN][cC][eE]\.1225829[.,]*/`;
     const typedUnion = `((given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}")) OR (given-and-family-names:"${name}"~2^4 OR (credit-name:"${name}"~2 -given-and-family-names:"${name}"~2)) OR other-names:"${name}") AND ${typedDoi}`;
     mockExpandedSearch
       .mockResolvedValueOnce({ numFound: 0, results: [] })
@@ -672,7 +675,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     /** A 158-character DOI of `<` characters, the punctuation ORCID stores in the most spellings. */
     const LONG_DOI = `10.1000/${'<'.repeat(150)}`;
     /** The typed clause for it: every character as itself. ORCID answers it. */
-    const TYPED_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1000\/${String.raw`\<`.repeat(150)}/`;
+    const TYPED_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1000\/${String.raw`\<`.repeat(150)}[.,]*/`;
     const DOI_PUNCTUATION =
       'only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), because adding those spellings would make the request longer than ORCID accepts.';
     const martinJinek = { ...doudnaResult, givenNames: 'Martin', familyNames: 'Jinek' };
@@ -754,11 +757,14 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
         pmid: '22745249',
       });
 
-      // The three name stages and the DOI name search, all with the typed DOI, then the PMID one.
+      // The three name stages and the DOI name search, all with the typed DOI (and bare PMID in
+      // the combined stages), then the PMID name search in full.
       const queries = mockExpandedSearch.mock.calls.map(([params]) => params.q as string);
       expect(queries.map((q) => q.includes(TYPED_DOI))).toEqual([true, true, true, true, false]);
+      expect(queries.slice(0, 3).every((q) => q.includes('pmid-self:"22745249"'))).toBe(true);
+      expect(queries.at(-1)).toContain(pmidClause('22745249'));
       expect(everySpelling(queries.at(-1)!)).toBeDefined();
-      const notice = `In earlier searches that found nothing, credit names and other names matched only as typed, without accent, apostrophe, or other spelling variants, and the DOI ${DOI_PUNCTUATION} No record matched "Jennifer Doudna" with both DOI ${LONG_DOI} and PMID 22745249; these candidates matched the name with the PMID anchor.`;
+      const notice = `In earlier searches that found nothing, credit names and other names matched only as typed, without accent, apostrophe, or other spelling variants, the DOI only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), and the PMID only as a bare number, without label, URL, or space variants, because adding those spellings and variants would make the request longer than ORCID accepts. No record matched "Jennifer Doudna" with both DOI ${LONG_DOI} and PMID 22745249; these candidates matched the name with the PMID anchor.`;
       expect(result.structuredContent).toMatchObject({
         queryUsed: spelledOut(queries.at(-1)!),
         notice,
@@ -767,7 +773,7 @@ describe('orcidResolveResearcher — spelling variants that would exceed ORCID r
     });
 
     it('keeps every spelling of a punctuation-heavy DOI whose request fits', async () => {
-      const sici = String.raw`doi-self:/${DOI_PREFIX}10\.1002${DOI_SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1099\-0844(\(|\%28)199912(\)|\%29)17(\:|\%3[aA])4(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)290(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[cC][bB][fF]849(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[pP]/`;
+      const sici = String.raw`doi-self:/${DOI_PREFIX}10\.1002${DOI_SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1099\-0844(\(|\%28)199912(\)|\%29)17(\:|\%3[aA])4(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)290(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[cC][bB][fF]849(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[pP][.,]*/`;
       serveUpToLimit(() => ({ numFound: 1, results: [doudnaResult] }));
 
       const result = await runToolContract(orcidResolveResearcher, {
@@ -867,12 +873,13 @@ describe('orcidResolveResearcher — spellings a record holds that the value doe
       doi: '10.1126/science.1225829',
       pmid: '22745249',
     });
+    const pmid = pmidClause('22745249');
     const union = queries.find(
-      (q) => everySpelling(q)?.endsWith('AND pmid-self:"22745249"') && !q.includes('doi-self'),
+      (q) => everySpelling(q)?.endsWith(`AND ${pmid}`) && !q.includes('doi-self'),
     );
 
     expect(union).toBeDefined();
-    expect(spelledOut(union!).endsWith('AND pmid-self:"22745249"')).toBe(true);
+    expect(spelledOut(union!).endsWith(`AND ${pmid}`)).toBe(true);
     expect(reachesWords(union!, 'credit-name', 'josé', 'garcía')).toBe(true);
     expect(reachesWords(union!, 'other-names', 'josé', 'garcía')).toBe(true);
   });
@@ -1177,13 +1184,18 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
       familyNames: 'Beilsten-Edmands',
       institutionNames: [],
     };
-    const primary = String.raw`(given-and-family-names:("James Beilsten\-Edmands"^16 OR "James BeilstenEdmands"^4) OR (credit-name:("James Beilsten\-Edmands" OR "James BeilstenEdmands"^0.25) -given-and-family-names:("James Beilsten\-Edmands" OR "James BeilstenEdmands"))) AND doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193/`;
+    const primary = String.raw`(given-and-family-names:("James Beilsten\-Edmands"^16 OR "James BeilstenEdmands"^4) OR (credit-name:("James Beilsten\-Edmands" OR "James BeilstenEdmands"^0.25) -given-and-family-names:("James Beilsten\-Edmands" OR "James BeilstenEdmands"))) AND doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193[.,]*/`;
     mockExpandedSearch.mockImplementation(async ({ q }: { q: string }) => {
       if (spelledOut(q) !== primary) throw new Error(`unmocked query: ${q}`);
       return { numFound: 1, results: [jamesBeilstenEdmands] };
     });
 
-    for (const doi of ['10.1088/1361-648X/aab193', '10.1088/1361-648x/aab193']) {
+    for (const doi of [
+      '10.1088/1361-648X/aab193',
+      '10.1088/1361-648x/aab193',
+      '10.1088/1361-648X/aab193.',
+      '10.1088/1361-648x/aab193., ',
+    ]) {
       mockExpandedSearch.mockClear();
       const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
       const result = await orcidResolveResearcher.handler(
@@ -1204,15 +1216,21 @@ describe('orcidResolveResearcher — DOI/PMID URL anchors (#44, #84)', () => {
     'https://www.ncbi.nlm.nih.gov/pubmed/22745249',
     'https://pubmed.ncbi.nlm.nih.gov/22745249/?from_single_result=22745249',
     'PMID: 22745249',
+    'PMID 22745249',
+    'PubMed: 22745249',
+    'PubMed ID: 22745249',
+    'PubMed-ID: 22745249',
+    'PubMed PMID: 22745249',
+    '22745249.',
   ])('anchors %s exactly like the bare PMID', async (pmid) => {
     expect(await primaryQuery({ name: 'Jennifer Doudna', pmid })).toBe(
-      '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND pmid-self:"22745249"',
+      `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${pmidClause('22745249')}`,
     );
   });
 
-  it('keeps a valid PMID anchor inside its own phrase clause (#47)', async () => {
+  it('keeps a valid PMID anchor inside its own regex clause (#47, #156)', async () => {
     expect(await primaryQuery({ name: 'Jennifer Doudna', pmid: '22745249' })).toBe(
-      '(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND pmid-self:"22745249"',
+      `(given-and-family-names:"Jennifer Doudna"^4 OR (credit-name:"Jennifer Doudna" -given-and-family-names:"Jennifer Doudna")) AND ${pmidClause('22745249')}`,
     );
   });
 

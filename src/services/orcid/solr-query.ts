@@ -4,9 +4,11 @@
  * values (names, affiliations, DOIs, PMIDs, ROR IDs, ISSNs, grant numbers) into Solr field
  * clauses. Unescaped reserved characters break phrase scoping or produce a malformed
  * upstream request (ORCID 500), and an identifier in a form ORCID does not index matches
- * nothing: PMIDs are indexed bare, ROR IDs only as `https://ror.org/<lowercase>`, and a DOI
- * as each record deposited it, so a DOI is decoded first and its clause matches every letter
- * case, URL form, and escaped spelling of its punctuation (`%3C`, `&lt;`).
+ * nothing: ROR IDs are indexed only as `https://ror.org/<lowercase>`, while DOIs and PMIDs are
+ * indexed as each record deposited them — so a DOI is decoded and stripped of trailing `.`/`,`
+ * first and its clause matches every letter case, URL/label form, escaped spelling of its
+ * punctuation (`%3C`, `&lt;`), and trailing `.`/`,`, and a PMID's clause matches bare digits
+ * alongside stored labels, PubMed URLs, spaces, and trailing `.`/`/`.
  * Both builders also read byline initials out of name values ("J. Doudna"), and spell a value
  * out in the forms ORCID's unfolded text fields hold it in (as typed, unaccented, with either
  * apostrophe); `accent-spellings.ts` adds the ones a value does not give. This is the single place
@@ -351,23 +353,27 @@ export function grantNumberMatcher(value: string): (grantNumber: string) => bool
  */
 const IDENTIFIER_PREFIXES = {
   doi: /^(?:(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\/|doi:)/i,
-  pmid: /^(?:(?:https?:\/\/)?(?:(?:www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/)|pmid:)/i,
+  pmid: /^(?:(?:https?:\/\/)?(?:(?:www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/)\s*|(?:pmid|pubmed(?:-?id|\s+(?:id|pmid))?)(?::\s*|\s+))/i,
 } as const;
 
 /** Case-insensitive fixed prefixes expressed without flags for JSON Schema consumers. */
 function advertisedPrefix(pattern: RegExp): string {
   return pattern.source
     .slice(1)
-    .replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`);
+    .replace(/\\.|([a-z])/g, (match, letter?: string) =>
+      letter ? `[${letter}${letter.toUpperCase()}]` : match,
+    );
 }
 
 /**
  * Flag-free body of a complete bare or prefixed DOI (shared by required and optional patterns).
  * The registrant starts with a digit and holds digits and the dots that subdivide it
- * (`10.1000.10`), and the slash after it may be percent-encoded, as a browser's address bar copies
- * it.
+ * (`10.1000.10`), the slash after it may be percent-encoded as a browser's address bar copies it,
+ * and the suffix holds at least one non-whitespace character other than `.` and `,` so trailing
+ * sentence punctuation strips to a non-empty suffix while leading-dot suffixes (`10.1000/.1`)
+ * stay valid (#157).
  */
-const DOI_VALUE_BODY = `(?:${advertisedPrefix(IDENTIFIER_PREFIXES.doi)}\\s*)?10\\.[0-9][0-9.]*(?:/|%2[Ff])\\S+`;
+const DOI_VALUE_BODY = `(?:${advertisedPrefix(IDENTIFIER_PREFIXES.doi)}\\s*)?10\\.[0-9][0-9.]*(?:/|%2[Ff])[.,]*[^\\s.,]\\S*`;
 
 /** The registrant and the percent-encoded slash that ends it, at the start of a bare DOI. */
 const ENCODED_REGISTRANT_SEPARATOR = /^(10[.0-9]+)%2[Ff]/;
@@ -378,9 +384,12 @@ export const DOI_VALUE_PATTERN = new RegExp(`^\\s*${DOI_VALUE_BODY}\\s*$`);
 /** Optional DOI input: blank or a complete bare/prefixed DOI, preserving body case. */
 export const DOI_INPUT_PATTERN = new RegExp(`^(?:\\s*|\\s*${DOI_VALUE_BODY}\\s*)$`);
 
-/** Optional PMID input, including the existing PubMed URL tail normalization. */
+/**
+ * Optional PMID input: blank, bare digits, or digits behind an accepted PMID/PubMed label or
+ * PubMed URL, with an optional trailing `.` or PubMed URL tail (#156).
+ */
 export const PMID_INPUT_PATTERN = new RegExp(
-  `^(?:\\s*|\\s*(?:${advertisedPrefix(IDENTIFIER_PREFIXES.pmid)}\\s*)?[0-9]+\\s*(?:/(?:[?#][\\s\\S]*|\\s*)|[?#][\\s\\S]*|$))$`,
+  `^(?:\\s*|\\s*(?:${advertisedPrefix(IDENTIFIER_PREFIXES.pmid)})?[0-9]+(?:\\.\\s*$|\\s*(?:/(?:[?#][\\s\\S]*|\\s*)|[?#][\\s\\S]*|$)))$`,
 );
 
 /**
@@ -405,9 +414,38 @@ export function decodeDoi(value: string): string {
 }
 
 /**
+ * Strip trailing `.` and `,` from a bare DOI via a single linear backward scan, never stripping
+ * past the registrant `/` (#157).
+ */
+function stripTrailingDoiPunctuation(bare: string): string {
+  const slash = bare.indexOf('/');
+  if (slash === -1) return bare;
+  let end = bare.length;
+  while (end > slash + 1 && (bare[end - 1] === '.' || bare[end - 1] === ',')) end--;
+  return end === bare.length ? bare : bare.slice(0, end);
+}
+
+/** Non-whitespace character outside `.` and `,` required to keep a decoded DOI suffix non-empty (#157). */
+const NON_EMPTY_DOI_SUFFIX_CHAR = /[^\s.,]/;
+
+/**
+ * True when a DOI input holds a non-empty suffix with at least one character other than
+ * whitespace, `.`, and `,` after decoding character references and percent escapes and stripping
+ * any leading prefix and trailing `.`/`,` (#157). Rejects entity-encoded dot, comma, and
+ * space-only suffixes (`10.1234/&#46;`, `10.1234/&#44;`, `10.1234/&period;`, `10.1234/&#32;`).
+ *
+ * @param value - A nonblank DOI input that passed {@link DOI_VALUE_PATTERN} or {@link DOI_INPUT_PATTERN}.
+ */
+export function hasValidDoiSuffix(value: string): boolean {
+  const bare = stripIdentifierPrefix('doi', value);
+  const slash = bare.indexOf('/');
+  return slash !== -1 && NON_EMPTY_DOI_SUFFIX_CHAR.test(bare.slice(slash + 1));
+}
+
+/**
  * Normalize a DOI to its bare lowercase comparison key: decode its escaped punctuation, trim,
  * strip one leading `doi:` or `http(s)://(dx.|www.)?doi.org/` prefix, trim any intervening
- * space, and lowercase.
+ * space, strip trailing `.`/`,` without crossing the registrant `/`, and lowercase.
  *
  * @param raw - A raw DOI value from caller input or an ORCID work identifier.
  * @returns The bare lowercase DOI, or `''` when nothing remains.
@@ -418,23 +456,31 @@ export function normalizeDoi(raw: string): string {
 
 /**
  * Reduce a DOI or PMID to the bare identifier: for a DOI, decode its escaped punctuation
- * ({@link decodeDoi}); trim, strip one leading URL, `doi:`, or `PMID:` prefix (matched
- * case-insensitively), and for a PMID drop a URL query string or fragment and one trailing
- * slash. The identifier body keeps its case; {@link doiSelfClause} matches a DOI in every case
- * and every escaped spelling. Validate nonblank caller inputs against the corresponding input
- * pattern before stripping, so a prefix-only value is rejected.
+ * ({@link decodeDoi}), trim, strip one leading URL or `doi:` prefix (case-insensitively), and
+ * strip trailing `.` and `,` without crossing the registrant `/` (#157); for a PMID, trim, strip
+ * one leading URL or PMID/PubMed label prefix (case-insensitively), drop a URL query string or
+ * fragment and one trailing slash, and drop one trailing `.` (#156). The identifier body keeps its
+ * case; {@link doiSelfClause} matches a DOI in every case, escaped spelling, and trailing `.`/`,`,
+ * and {@link pmidSelfClause} matches a PMID across bare, label, URL, space, and trailing `.`/`/`
+ * deposits. Validate nonblank caller inputs against the corresponding input pattern before
+ * stripping, so a prefix-only value or dot/comma-only DOI suffix is rejected.
  *
  * @param kind - Which identifier's prefixes to strip.
  * @param value - The raw `doi` or `pmid` input.
  * @returns The bare identifier, trimmed; `''` when nothing remains.
  */
 export function stripIdentifierPrefix(kind: 'doi' | 'pmid', value: string): string {
-  if (kind === 'doi') return decodeDoi(value).trim().replace(IDENTIFIER_PREFIXES.doi, '').trim();
+  if (kind === 'doi') {
+    return stripTrailingDoiPunctuation(
+      decodeDoi(value).trim().replace(IDENTIFIER_PREFIXES.doi, '').trim(),
+    );
+  }
   const bare = value.trim().replace(IDENTIFIER_PREFIXES.pmid, '');
   // A PMID is digits only, so a `?` or `#` starts a PubMed URL's query string or fragment.
   const tail = bare.search(/[?#]/);
   const path = tail === -1 ? bare : bare.slice(0, tail);
-  return (path.endsWith('/') ? path.slice(0, -1) : path).trim();
+  const trimmed = path.endsWith('/') ? path.slice(0, -1).trim() : path.trim();
+  return trimmed.endsWith('.') ? trimmed.slice(0, -1).trim() : trimmed;
 }
 
 /**
@@ -470,17 +516,20 @@ const DOI_CHARACTER_SPELLINGS: ReadonlyMap<string, string> = new Map([
 
 /**
  * The `doi-self` clause for a bare DOI: one Lucene regex term matching the DOI in any ASCII
- * letter case and any spelling of its punctuation, bare or behind any prefix
- * {@link stripIdentifierPrefix} strips. `doi-self` holds each record's DOI string as deposited:
- * letter case, any `doi.org` or `doi:` wrapper, and punctuation percent-encoded or written as a
- * character reference, while DOI names are case-insensitive in their ASCII letters.
+ * letter case, any spelling of its punctuation, bare or behind any prefix
+ * {@link stripIdentifierPrefix} strips, and with any deposited trailing `.` or `,` (#157).
+ * `doi-self` holds each record's DOI string as deposited: letter case, any `doi.org` or `doi:`
+ * wrapper, punctuation percent-encoded or written as a character reference, and trailing sentence
+ * punctuation, while DOI names are case-insensitive in their ASCII letters.
  *
  * Each ASCII letter becomes a two-case class and each digit stays as it is. A character stored in
  * several spellings becomes the group of {@link DOI_CHARACTER_SPELLINGS}; every other character
  * is a literal. A backslash becomes the class `[\\]`, so the term never ends in a backslash that
  * the query parser would read, with the closing `/`, as an escaped slash; any other character is
  * backslash-escaped, which Lucene's regex syntax reads as that character, `#` and `&` included.
- * Each DOI character adds one fixed-size piece, so the automaton grows linearly with the DOI.
+ * Both spellings end in `[.,]*` so deposited trailing `.`/`,` match and a DOI legitimately ending
+ * in `.` still matches itself. Each DOI character adds one fixed-size piece, so the automaton
+ * grows linearly with the DOI.
  *
  * @param doi - A bare DOI, as {@link stripIdentifierPrefix} returns it.
  * @param spelling - `'typed'` writes every character as itself, as the shorter clause a search
@@ -496,15 +545,16 @@ export function doiSelfClause(doi: string, spelling: Spelling = 'all'): string {
     else if (char === '\\') body += '[\\\\]';
     else body += `\\${char}`;
   }
-  return `doi-self:/${DOI_SELF_PREFIX}${body}/`;
+  return `doi-self:/${DOI_SELF_PREFIX}${body}[.,]*/`;
 }
 
 /**
  * The `doi-self` clause for a caller's DOI input. With `'all'`, the DOI's escaped punctuation is
- * decoded ({@link stripIdentifierPrefix}) and every stored spelling of it matched; with
- * `'typed'`, the DOI is matched exactly as the caller supplied it, prefix stripped and only the
- * slash after the registrant decoded, so the shorter clause matches what the caller typed (`%3C`
- * stays `%3C`) and still reaches the records that store that slash as itself.
+ * decoded and trailing `.`/`,` stripped ({@link stripIdentifierPrefix}) and every stored spelling
+ * of it matched; with `'typed'`, the DOI is matched as the caller supplied it, with prefix and
+ * trailing `.`/`,` stripped and only the slash after the registrant decoded, so the shorter clause
+ * matches what the caller typed (`%3C` stays `%3C`), still reaches records storing that slash as
+ * itself, and tolerates trailing `.`/`,` (#157).
  *
  * @param value - A nonblank `doi` input that passed the DOI input pattern.
  * @param spelling - Which spellings the clause matches.
@@ -512,7 +562,34 @@ export function doiSelfClause(doi: string, spelling: Spelling = 'all'): string {
 export function doiInputClause(value: string, spelling: Spelling = 'all'): string {
   if (spelling === 'all') return doiSelfClause(stripIdentifierPrefix('doi', value));
   const bare = value.trim().replace(IDENTIFIER_PREFIXES.doi, '').trim();
-  return doiSelfClause(bare.replace(ENCODED_REGISTRANT_SEPARATOR, '$1/'), 'typed');
+  return doiSelfClause(
+    stripTrailingDoiPunctuation(bare.replace(ENCODED_REGISTRANT_SEPARATOR, '$1/')),
+    'typed',
+  );
+}
+
+/**
+ * Stored label, PubMed URL, and leading-space prefixes ORCID's `pmid-self` index holds ahead of
+ * a PMID, anchored to the full token behind these prefixes and {@link PMID_SELF_SUFFIX} so
+ * `PMC3286950` never matches `3286950` and `22745249` never matches `2274524` (#156).
+ */
+const PMID_SELF_PREFIX = String.raw` *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?`;
+
+/** Stored trailing spaces, periods, and slashes ORCID's `pmid-self` index holds after a PMID. */
+const PMID_SELF_SUFFIX = String.raw`[ .\/]*`;
+
+/**
+ * The `pmid-self` clause for a bare numeric PMID: with `'all'`, one Lucene regex term matching
+ * the bare number plus stored label (`PMID`, `PubMed`, `PubMed ID`, `PubMed-ID`, `PubMed PMID`),
+ * PubMed URL, space-padded, and trailing `.`/`/` forms; with `'typed'`, bare `pmid-self:"<digits>"`
+ * when adding spelling/identifier variants would push the request URL past ORCID's limit (#156).
+ *
+ * @param pmid - A bare numeric PMID, as {@link stripIdentifierPrefix} returns it.
+ * @param spelling - `'typed'` returns bare `pmid-self:"<digits>"`.
+ */
+export function pmidSelfClause(pmid: string, spelling: Spelling = 'all'): string {
+  if (spelling === 'typed') return `pmid-self:"${escapeSolrValue(pmid)}"`;
+  return `pmid-self:/${PMID_SELF_PREFIX}${escapeReserved(pmid)}${PMID_SELF_SUFFIX}/`;
 }
 
 /**
@@ -563,14 +640,28 @@ function topLevelTokens(query: string): string[] {
   let start = 0;
   let depth = 0;
   let inQuote = false;
+  let inRegex = false;
   for (let i = 0; i < query.length; i++) {
     const char = query.charAt(i);
     if (char === '\\') {
       i++;
     } else if (inQuote) {
       if (char === '"') inQuote = false;
+    } else if (inRegex) {
+      if (char === '/') inRegex = false;
     } else if (char === '"') {
       inQuote = true;
+    } else if (
+      char === '/' &&
+      (i === 0 ||
+        query.charAt(i - 1) === ':' ||
+        query.charAt(i - 1) === '(' ||
+        query.charAt(i - 1) === '-' ||
+        query.charAt(i - 1) === '!' ||
+        query.charAt(i - 1) === '+' ||
+        query.charAt(i - 1).trim() === '')
+    ) {
+      inRegex = true;
     } else if (char === '(' || char === '[' || char === '{') {
       depth++;
     } else if (char === ')' || char === ']' || char === '}') {

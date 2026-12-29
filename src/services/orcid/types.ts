@@ -17,9 +17,10 @@ export type RawOrcidPathRef = {
 };
 
 /**
- * Who added an activity item. Exactly one of `source-orcid` (a person, or a legacy client)
- * and `source-client-id` (a member organization system) is set. `assertion-origin-*` names
- * the party the source asserted on behalf of; when absent the source is the assertion origin.
+ * Who added an activity item or person external identifier. Exactly one of `source-orcid`
+ * (a person, or a legacy client) and `source-client-id` (a member organization system) is set.
+ * `assertion-origin-*` names the party the source asserted on behalf of; when absent the source
+ * is the assertion origin.
  */
 export type RawSource = {
   'source-orcid'?: undefined | RawOrcidPathRef | null;
@@ -123,7 +124,7 @@ export type RawAffiliationSection = {
   'affiliation-group': RawAffiliationGroup[];
 };
 
-/** External identifier (used in both person and work records). */
+/** External identifier on an activity record (work, affiliation, funding, peer review, or research resource). */
 export type RawWorkExternalId = {
   'external-id-type'?: undefined | string;
   'external-id-value'?: undefined | string;
@@ -136,8 +137,10 @@ export type RawWorkExternalId = {
   'external-id-relationship'?: undefined | string;
 };
 
-/** Alias for RawWorkExternalId — same shape, used in person records. */
-export type RawExternalId = RawWorkExternalId;
+/** External identifier on a person record, which carries its own `source` block. */
+export type RawPersonExternalId = RawWorkExternalId & {
+  source?: undefined | RawSource | null;
+};
 
 /** Person section from ORCID. */
 export type RawPerson = {
@@ -175,7 +178,7 @@ export type RawPerson = {
   'external-identifiers'?:
     | undefined
     | {
-        'external-identifier'?: undefined | RawExternalId[];
+        'external-identifier'?: undefined | RawPersonExternalId[];
       };
   emails?:
     | undefined
@@ -246,6 +249,8 @@ export type RawWorkSummary = {
       };
   source?: undefined | RawSource | null;
   visibility?: undefined | string;
+  /** Epoch milliseconds of this deposit's last change on ORCID. */
+  'last-modified-date'?: undefined | { value?: undefined | number } | null;
 };
 
 /**
@@ -253,6 +258,8 @@ export type RawWorkSummary = {
  * The group-level `external-ids` union the `self` identifiers of every summary.
  */
 export type RawWorksGroup = {
+  /** Epoch milliseconds of the work group's last change on ORCID. */
+  'last-modified-date'?: undefined | { value?: undefined | number } | null;
   'external-ids'?:
     | undefined
     | {
@@ -594,6 +601,11 @@ export type Source = {
   selfAsserted: boolean;
 };
 
+/** Normalized external identifier on a person profile, with who added it. */
+export type PersonExternalIdentifier = ExternalIdentifier & {
+  sources: Source[];
+};
+
 /** Normalized organization with optional disambiguator. */
 export type Organization = {
   name?: string;
@@ -641,6 +653,8 @@ export type Work = {
   translatedTitle?: TranslatedTitle;
   workType?: string;
   publicationDate?: NormalizedDate;
+  /** When this work group last changed on ORCID (ISO 8601 UTC); max across group and deposits. */
+  lastModifiedDate?: string;
   journalTitle?: string;
   url?: string;
   externalIds: ExternalIdentifier[];

@@ -1,8 +1,9 @@
 /**
  * @fileoverview Fetch a researcher's public profile from ORCID: name, other names,
  * biography, keywords, researcher URLs, external identifiers (Scopus ID, ResearcherID,
- * etc.), public email addresses with their verified flags, and countries; on request, the
- * record's history (created when and how, claimed, verified-email flags) from `/record`.
+ * etc.) with who added each, public email addresses with their verified flags, and
+ * countries; on request, the record's history (created when and how, claimed,
+ * verified-email flags) from `/record`.
  * @module mcp-server/tools/definitions/get-profile.tool
  */
 
@@ -13,6 +14,7 @@ import {
   deprecatedIdNotice,
 } from '@/mcp-server/tools/deprecated-id-notice.js';
 import { joinNotices } from '@/mcp-server/tools/notices.js';
+import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { blockquote, singleLine } from '@/mcp-server/tools/third-party-text.js';
 import type { NormalizedRecord } from '@/services/orcid/normalizers.js';
 import { orcidIdSchema } from '@/services/orcid/orcid-id.js';
@@ -29,7 +31,7 @@ const orList = new Intl.ListFormat('en', { type: 'disjunction' });
 export const orcidGetProfile = tool('orcid_get_profile', {
   title: 'Get ORCID Researcher Profile',
   description:
-    "Fetch a researcher's public profile from ORCID: name, other names, biography, keywords, researcher URLs, external identifiers such as Scopus Author ID, ResearcherID, and Loop profile, public email addresses with their verified flags, and countries. This is the entry point for building a researcher dossier. Pass a bare ORCID iD (0000-0001-2345-6789) or a full URI (https://orcid.org/0000-0001-2345-6789). Set include_history for the record's trust signals: when and how it was created, whether the researcher claimed it, and whether it has a verified email, private addresses included. The profile contains only publicly visible data — researchers control visibility per field.",
+    "Fetch a researcher's public profile from ORCID: name, other names, biography, keywords, researcher URLs, external identifiers such as Scopus Author ID, ResearcherID, and Loop profile (each with sources naming who added it and whether it is selfAsserted), public email addresses with their verified flags, and countries. This is the entry point for building a researcher dossier. Pass a bare ORCID iD (0000-0001-2345-6789) or a full URI (https://orcid.org/0000-0001-2345-6789). Set include_history for the record's trust signals: when and how it was created, whether the researcher claimed it, and whether it has a verified email, private addresses included. The profile contains only publicly visible data — researchers control visibility per field.",
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -41,6 +43,10 @@ export const orcidGetProfile = tool('orcid_get_profile', {
         "Also return the record's history. Reads ORCID's full record instead of the person section; for a researcher with many works that upstream response can exceed 10 MB, and the first call for such a record can time out while ORCID builds it, so call again after a timeout. This tool still returns only the profile and its history. Set it only when the trust signals are needed.",
       ),
   }),
+
+  inputAliases: {
+    orcid: 'orcid_id',
+  },
 
   output: z.object({
     orcidId: z.string().describe('Normalized ORCID iD (bare format without URI prefix).'),
@@ -75,6 +81,11 @@ export const orcidGetProfile = tool('orcid_get_profile', {
             value: z.string().describe('Identifier value.'),
             url: z.string().optional().describe('Resolver URL for this identifier, if provided.'),
             relationship: z.string().optional().describe('Relationship type (self or part-of).'),
+            sources: z
+              .array(SourceSchema)
+              .describe(
+                'The party that added this external identifier to the ORCID record — a member system such as Scopus - Elsevier or Web of Science, on its own account or on behalf of the researcher. Empty when ORCID records no source.',
+              ),
           })
           .describe('External identifier linking to another scholarly system.'),
       )
@@ -264,7 +275,9 @@ export const orcidGetProfile = tool('orcid_get_profile', {
       for (const id of result.externalIdentifiers) {
         const rel = id.relationship ? ` [${id.relationship}]` : '';
         const url = id.url ? ` (${singleLine(id.url)})` : '';
-        lines.push(`- **${singleLine(id.type)}:** ${singleLine(id.value)}${url}${rel}`);
+        const sources = sourcesText(id.sources);
+        const source = sources ? `, source: ${sources}` : '';
+        lines.push(`- **${singleLine(id.type)}:** ${singleLine(id.value)}${url}${rel}${source}`);
       }
     }
 

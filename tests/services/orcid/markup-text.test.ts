@@ -9,7 +9,7 @@
  * @module tests/services/orcid/markup-text.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { decodeEntities, toPlainText } from '@/services/orcid/markup-text.js';
 import { expectLinearCpu } from '../../helpers/cpu-growth.js';
@@ -118,8 +118,8 @@ describe('decodeEntities (#120)', () => {
     expect(decodeEntities('')).toBe('');
   });
 
-  it('is the identity on text with no complete reference', () => {
-    fc.assert(
+  it('is the identity on text with no complete reference', async () => {
+    await fc.assert(
       fc.property(fc.string({ unit: 'grapheme', maxLength: 200 }), (raw) => {
         // With no `;`, no reference can close, so `&` may appear anywhere.
         const input = raw.replace(/;/g, '');
@@ -393,12 +393,12 @@ describe('toPlainText', () => {
     expect(toPlainText('<b>&lt;sup&gt;&lt;/sup&gt;</b>')).toBeUndefined();
   });
 
-  it('leaves no tag behind, joins at inline tags, spaces at the rest, and is idempotent', () => {
+  it('leaves no tag behind, joins at inline tags, spaces at the rest, and is idempotent', async () => {
     const word = fc.stringMatching(/^[A-Za-z0-9.,;-]{1,12}$/);
     const inline = ['<i>', '</i>', '<sup>', '</sup>', '<span class="x">'];
     const tag = fc.constantFrom(...inline, '<h4>', '</h4>', '<br/>', '<p>');
     const space = fc.constantFrom('', ' ', '  ', '\n');
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.array(fc.tuple(word, space, tag, space), { maxLength: 20 }),
         word,
@@ -421,8 +421,8 @@ describe('toPlainText', () => {
     );
   });
 
-  it('is the identity on text with no < and no &', () => {
-    fc.assert(
+  it('is the identity on text with no < and no &', async () => {
+    await fc.assert(
       fc.property(fc.string({ unit: 'grapheme', maxLength: 200 }), (raw) => {
         const input = raw.replace(/[<&]/g, '');
         expect(toPlainText(input)).toBe(input || undefined);

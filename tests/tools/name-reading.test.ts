@@ -8,7 +8,10 @@ import { describe, expect, it } from 'vitest';
 import {
   affixSpellings,
   comparableNames,
+  formatSpacedInitials,
   readName,
+  splitRunTogetherInitials,
+  stripLeadingTitles,
   typedAffixesHeld,
 } from '@/mcp-server/tools/name-reading.js';
 import { expectLinearCpu } from '../helpers/cpu-growth.js';
@@ -94,8 +97,16 @@ describe('readName — words left out of a name', () => {
     ['PD Dr. Ana Ruiz', ['PD', 'Dr']],
     ['PD. Dr. med. Ana Ruiz', ['PD', 'Dr', 'med']],
     ['Priv.-Doz. Dr. Ana Ruiz', ['Priv.-Doz', 'Dr']],
+    ['Prof.(Dr.) Asha Verma', ['Prof', 'Dr']],
+    ['Prof (Dr) Avnesh Verma', ['Prof', 'Dr']],
+    ['Dr. (med.) Ana Ruiz', ['Dr', 'med']],
   ])('drops what the doctorate in %j is in, and lists it with the titles', (input, titles) => {
-    expect(readName(input)).toMatchObject({ name: 'Ana Ruiz', suffixes: [], titles });
+    const expectedName = input.includes('Asha')
+      ? 'Asha Verma'
+      : input.includes('Avnesh')
+        ? 'Avnesh Verma'
+        : 'Ana Ruiz';
+    expect(readName(input)).toMatchObject({ name: expectedName, suffixes: [], titles });
   });
 
   it.each([
@@ -276,6 +287,9 @@ describe('readName — names kept whole', () => {
     ['Dr Ruiz', 'Dr Ruiz'],
     ['PhD', 'PhD'],
     ['Dr.', 'Dr.'],
+    ['Prof. Dr.', 'Prof. Dr.'],
+    ['Prof.(Dr.)', 'Prof.(Dr.)'],
+    ['(Dr.)', '(Dr.)'],
     ['Ruiz - PhD', 'Ruiz - PhD'],
     // Another case, another place, or a real name.
     ['Abdul Karim Md', 'Abdul Karim Md'],
@@ -430,6 +444,108 @@ describe('the suffixes, credentials, and titles a record shares with a typed nam
     expect(comparableNames(readName('Ana Ruiz'), ['Prof.', 'Ana Ruiz'])).toEqual([
       'Prof. Ana Ruiz',
     ]);
+  });
+});
+
+describe('stripLeadingTitles — field-scoped leading title stripping (#153)', () => {
+  it.each([
+    ['Dr. S. K.', 'S. K.'],
+    ['Dr S K', 'S K'],
+    ['Prof. S. K', 'S. K'],
+    ['PROF. S. K.', 'S. K.'],
+    ['Prof. Dr. S. K.', 'S. K.'],
+    ['Prof.Dr. S. K.', 'S. K.'],
+    ['Dr. med. S. K.', 'S. K.'],
+    ['Dr. med. Dr. med. univ. Lotta', 'Lotta'],
+    ['PD Dr. S. K.', 'S. K.'],
+    ['Priv.-Doz. Dr. S. K.', 'S. K.'],
+    ['Dr.-Ing. S. K.', 'S. K.'],
+    ['Dr A K Mishra', 'A K Mishra'],
+    ['Dr. Hannah K.', 'Hannah K.'],
+    ['Mr. S. K.', 'S. K.'],
+    ['Dr. Phil. S. K.', 'S. K.'],
+    ['Dr. Phil S. K.', 'Phil S. K.'],
+    ['  Dr.  S. K. ', 'S. K.'],
+    // Parenthesized recognized titles and doctorates (#153).
+    ['Prof.(Dr.) Asha Verma', 'Asha Verma'],
+    ['Prof (Dr) Avnesh', 'Avnesh'],
+    ['Prof. (Dr.) Ram Swaroop', 'Ram Swaroop'],
+    ['Prof. (Dr) Sandeep', 'Sandeep'],
+    ['PROF(DR)V.K', 'V.K'],
+    ['Prof(Dr.) Jyoti', 'Jyoti'],
+    ['Prof(Dr) Ritu', 'Ritu'],
+    ['Prof.(Dr) Amita', 'Amita'],
+    ['Prof (Dr.)Nirmal', 'Nirmal'],
+    ['Prof.(Dr.)Abha', 'Abha'],
+    ['Prof.(Dr).Abha', 'Abha'],
+    ['(Dr.) Asha', 'Asha'],
+    ['(Prof.) Asha', 'Asha'],
+    ['(Prof. Dr.) Asha', 'Asha'],
+    ['Dr. (med.) Hans', 'Hans'],
+    ['Dr.(med.) Hans', 'Hans'],
+    ['Dr. (rer. nat.) Hans', 'Hans'],
+    ['Prof.(Dr.) Hannah K.', 'Hannah K.'],
+    // Title-only fields strip to empty so titles never match initials or expose familyNames (#153).
+    ['Dr.', ''],
+    ['Dr', ''],
+    ['Prof.', ''],
+    ['Prof. Dr.', ''],
+    ['Prof Dr', ''],
+    ['Prof.(Dr.)', ''],
+    ['(Dr.)', ''],
+    ['Dr. med.', ''],
+    // Non-title parenthesized text stays unstripped when attached without a separator.
+    ['Dr(Smith)', 'Dr(Smith)'],
+    ['(Smith) Asha', '(Smith) Asha'],
+    // Trailing credentials/suffixes are left alone so given names like MD stay intact.
+    ['MD', 'MD'],
+    ['Dr. MD', 'MD'],
+    ['Ana Ruiz, PhD', 'Ana Ruiz, PhD'],
+    // Real given names and cased initials stay out of TITLES (#131).
+    ['Ing. S. K.', 'Ing. S. K.'],
+    ['Rev. S. K.', 'Rev. S. K.'],
+    ['MR S. K.', 'MR S. K.'],
+    ['Sir S. K.', 'Sir S. K.'],
+    ['Tripathy, Dr. S. K.', 'Tripathy, Dr. S. K.'],
+    ['', ''],
+  ])('strips leading titles from %j → %j', (input, expected) => {
+    expect(stripLeadingTitles(input)).toBe(expected);
+  });
+
+  it.each([
+    [
+      'repeated leading titles',
+      (n: number) => `${'Prof. Dr. med. '.repeat(Math.ceil(n / 15))}S. K.`,
+      'S. K.',
+    ],
+    [
+      'repeated parenthesized titles',
+      (n: number) => `${'Prof.(Dr.) '.repeat(Math.ceil(n / 11))}Asha`,
+      'Asha',
+    ],
+    [
+      'adjacent parenthesized titles',
+      (n: number) => `${'(Dr.)'.repeat(Math.ceil(n / 5))}Asha`,
+      'Asha',
+    ],
+    ['nested opening parens', (n: number) => `${'('.repeat(n)}Asha`, undefined],
+    [
+      'unclosed parenthesized title chain',
+      (n: number) => `(${'Dr. '.repeat(Math.ceil(n / 4))}`,
+      undefined,
+    ],
+    [
+      'parenthesized titles with CRLF breaks',
+      (n: number) => `${'Prof.(Dr.)\r\n'.repeat(Math.ceil(n / 12))}Asha`,
+      'Asha',
+    ],
+  ])('runs in linear CPU time on %s', { timeout: 0 }, (_label, build, expected) => {
+    for (const size of [5_000, 40_000, 320_000]) {
+      const actual = stripLeadingTitles(build(size));
+      if (expected !== undefined) expect(actual).toBe(expected);
+      else expect(actual.startsWith('(')).toBe(true);
+    }
+    expectLinearCpu(stripLeadingTitles, build, { microsPerChar: 1 });
   });
 });
 
@@ -631,5 +747,153 @@ describe('readName — cost on long input', () => {
       expect(suffixes.length + titles.length).toBe(affixes);
     }
     expectLinearCpu(spell, build, { microsPerChar: 1 });
+  });
+});
+
+describe('formatSpacedInitials & splitRunTogetherInitials (#155)', () => {
+  it.each([
+    ['JA', 'J. A.'],
+    ['NJ', 'N. J.'],
+    ['  JAD  ', 'J. A. D.'],
+    ['ABCD', 'A. B. C. D.'],
+    ['ÉA', 'É. A.'],
+    ['E\u0301A', 'É. A.'],
+    ['ØÅ', 'Ø. Å.'],
+  ])('formats run-together Latin initials %j → %j', (input, expected) => {
+    expect(formatSpacedInitials(input)).toBe(expected);
+  });
+
+  it.each([
+    '',
+    ' ',
+    'J',
+    'JABCD',
+    'Ja',
+    'ja',
+    'J. A.',
+    'J.A.',
+    'J-A',
+    'J2',
+    '12',
+    'АБ', // Cyrillic
+    'ΑΒ', // Greek
+    'J\u0301A', // non-composing combining mark
+    'ǅA', // Latin titlecase ligature (Lt, not Lu)
+  ])('returns undefined from formatSpacedInitials for %j', (input) => {
+    expect(formatSpacedInitials(input)).toBeUndefined();
+  });
+
+  it.each<[string, string, string[], string[]]>([
+    ['Doudna JA', 'J. A. Doudna', [], []],
+    ['Doudna, JA', 'J. A. Doudna', [], []],
+    ['JA Doudna', 'J. A. Doudna', [], []],
+    ['Doudna JAD', 'J. A. D. Doudna', [], []],
+    ['Doudna JABC', 'J. A. B. C. Doudna', [], []],
+    ['Fauci AS', 'A. S. Fauci', [], []],
+    ['Relman DA', 'D. A. Relman', [], []],
+    ['Mulder NJ', 'N. J. Mulder', [], []],
+    ['Wu ZQ', 'Z. Q. Wu', [], []],
+    ['He QY', 'Q. Y. He', [], []],
+    ['McDonald AB', 'A. B. McDonald', [], []],
+    ["O'Brien JK", "J. K. O'Brien", [], []],
+    ['García-López MA', 'M. A. García-López', [], []],
+    ['De Vries JA', 'J. A. De Vries', [], []],
+    ['van der Waals JD', 'J. D. van der Waals', [], []],
+    ['MR Smith', 'M. R. Smith', [], []],
+    ['MS Smith', 'M. S. Smith', [], []],
+    ['Smith DR', 'D. R. Smith', [], []],
+    ['Smith Jr., JA', 'J. A. Smith', ['Jr.'], []],
+    ['Van Dyke Jr., WJ', 'W. J. Van Dyke', ['Jr.'], []],
+    ['Doudna JA, PhD', 'J. A. Doudna', ['PhD'], []],
+    ['Dr. Doudna JA', 'J. A. Doudna', [], ['Dr']],
+    ['Smith, JA, PhD', 'J. A. Smith', ['PhD'], []],
+    ['Étienne E\u0301A', 'É. A. Étienne', [], []],
+  ])(
+    'splits %j → %j preserving suffixes %j and titles %j',
+    (input, expectedName, suffixes, titles) => {
+      const split = splitRunTogetherInitials(readName(input));
+      expect(split).toBeDefined();
+      expect(split).toMatchObject({ name: expectedName, suffixes, titles });
+      // Generational suffixes stay required for exact match; credentials/titles do not.
+      if (suffixes.includes('Jr.')) {
+        expect(split!.exact).not.toContain(expectedName);
+        expect(split!.exact).toContain(`${expectedName} Jr.`);
+      } else {
+        expect(split!.exact).toContain(expectedName);
+      }
+    },
+  );
+
+  it.each([
+    // Affixes & Roman numerals (#131 invariants).
+    'Karim MD',
+    'Ivan IV',
+    'Smith II',
+    'Smith III',
+    'Smith IV',
+    'Smith MD',
+    'Smith PHD',
+    'Smith MBA',
+    'Smith JR',
+    'Smith SR',
+    'Smith, MD',
+    'Smith, III',
+    'Smith, IV',
+    'Smith, PHD',
+    'DR Smith',
+    'DRA Smith',
+    'PROF Smith',
+    'ASST Smith',
+    'MRS Smith',
+    // All-caps names & both-ends caps & middle caps.
+    'JEAN DOUDNA',
+    'LI WEI',
+    'DOUDNA JA',
+    'AB van CD',
+    'van AB der',
+    // Non-Latin / wrong length / already dotted / initials-only / lone lowercase initial.
+    'Doudna АБ',
+    'Doudna ΑΒ',
+    'Doudna J',
+    'Doudna JABCD',
+    'Doudna J2',
+    'Doudna J.A.',
+    'J. A. Doudna',
+    // Names already carrying a single-letter initial must never split another uppercase token (#155).
+    'J. Smith AB',
+    'A. B. Smith CD',
+    'J.-L. Smith AB',
+    'AB J. Smith',
+    'Smith J. AB',
+    'Smith, J. AB',
+    'Smith, AB J.',
+    'J. Smith, AB',
+    'J. Smith, Jr., AB',
+    'John A. Smith AB',
+    'a JA',
+    'JA a',
+    'Suharto',
+    'JA',
+    'Al Mamun, MD',
+  ])('returns undefined from splitRunTogetherInitials for %j', (input) => {
+    expect(splitRunTogetherInitials(readName(input))).toBeUndefined();
+  });
+
+  it('runs in linear CPU time on long inputs', { timeout: 0 }, () => {
+    const buildLongSurname = (n: number) => `A${'b'.repeat(n)} JA`;
+    const buildAllCaps = (n: number) => `${'A'.repeat(n)} JA`;
+    const buildManyWords = (n: number) => `${'de '.repeat(Math.ceil(n / 3))}JA`;
+    const runSplit = (input: string) => splitRunTogetherInitials(readName(input));
+
+    for (const size of [5_000, 40_000, 320_000]) {
+      expect(runSplit(buildLongSurname(size))?.name.startsWith('J. A. Ab')).toBe(true);
+      expect(runSplit(buildAllCaps(size))).toBeUndefined();
+      expect(runSplit(buildManyWords(size))?.name.startsWith('J. A. de ')).toBe(true);
+      expect(formatSpacedInitials('A'.repeat(size))).toBeUndefined();
+    }
+    expectLinearCpu(runSplit, buildLongSurname, { microsPerChar: 1 });
+    expectLinearCpu(runSplit, buildAllCaps, { microsPerChar: 1 });
+    expectLinearCpu(runSplit, buildManyWords, { microsPerChar: 1 });
+    expectLinearCpu(formatSpacedInitials, (n: number) => 'A'.repeat(n), { microsPerChar: 1 });
   });
 });

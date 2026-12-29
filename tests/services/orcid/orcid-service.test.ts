@@ -364,28 +364,31 @@ describe('OrcidService — upstream 5xx classification and retry', () => {
   });
 
   it.each([
-    ['a short wait, honored on every retry', '2', 4],
-    ['a wait the 25 s deadline cannot cover twice', '20', 2],
-  ])("keeps a 429's retryAfter on the final error: %s", async (_, retryAfter, attempts) => {
-    vi.useFakeTimers();
-    const fetchMock = vi.fn().mockImplementation(() =>
-      Promise.resolve(
-        new Response('slow down', {
-          status: 429,
-          statusText: 'Too Many Requests',
-          headers: { 'Retry-After': retryAfter },
-        }),
-      ),
-    );
-    globalThis.fetch = fetchMock as typeof fetch;
+    ['a short wait, honored on every retry', '2', 2, 4],
+    ['a wait the 25 s deadline cannot cover twice', '20', 20, 2],
+  ])(
+    "keeps a 429's retryAfter on the final error: %s",
+    async (_, retryAfterHeader, expectedSeconds, attempts) => {
+      vi.useFakeTimers();
+      const fetchMock = vi.fn().mockImplementation(() =>
+        Promise.resolve(
+          new Response('slow down', {
+            status: 429,
+            statusText: 'Too Many Requests',
+            headers: { 'Retry-After': retryAfterHeader },
+          }),
+        ),
+      );
+      globalThis.fetch = fetchMock as typeof fetch;
 
-    const err = await settle(newService().getPerson('0000-0002-1825-0097', createMockContext()));
+      const err = await settle(newService().getPerson('0000-0002-1825-0097', createMockContext()));
 
-    expect(err).toBeInstanceOf(McpError);
-    expect(err.code).toBe(JsonRpcErrorCode.RateLimited);
-    expect(err.data?.retryAfter).toBe(retryAfter);
-    expect(fetchMock).toHaveBeenCalledTimes(attempts);
-  });
+      expect(err).toBeInstanceOf(McpError);
+      expect(err.code).toBe(JsonRpcErrorCode.RateLimited);
+      expect(err.data?.retryAfter).toBe(expectedSeconds);
+      expect(fetchMock).toHaveBeenCalledTimes(attempts);
+    },
+  );
 });
 
 describe('OrcidService — a search longer than ORCID accepts (#128)', () => {
@@ -1152,7 +1155,10 @@ describe('OrcidService — one deadline across the retry ladder, and transport f
       expect(state.settled).toBe(true);
       expect(state.error).toBeUndefined();
       expect(fetchMock).toHaveBeenCalledTimes(9);
-      expect(getEnrichment(ctx)).toMatchObject({ queryUsed: 'pmid-self:"1"', totalFound: 0 });
+      expect(getEnrichment(ctx)).toMatchObject({
+        queryUsed: String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?1[ .\/]*/`,
+        totalFound: 0,
+      });
     });
   });
 });

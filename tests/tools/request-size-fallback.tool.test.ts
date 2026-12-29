@@ -43,7 +43,7 @@ beforeEach(() => {
 describe('search request-size fallback', () => {
   it('sends the DOI exactly as the caller typed it when its spellings do not fit', async () => {
     const result = await runToolContract(orcidSearchResearchers, {
-      doi: PERCENT_DOI,
+      doi: `${PERCENT_DOI}.`,
       query: `orcid:0000-0002-6059-7182 OR family-name:"${'q'.repeat(6750)}"`,
       rows: 1,
     });
@@ -52,12 +52,53 @@ describe('search request-size fallback', () => {
     expect(q).toBeDefined();
     expect(q).toContain(TYPED_LT);
     expect(q).not.toContain(DECODED_LT);
+    expect(q).toContain('[.,]*/');
+    expect(q).not.toContain('2\\-[uU]\\.[.,]*/');
     const notice = (result.structuredContent as { notice?: string }).notice ?? '';
     expect(
       notice.startsWith(
         'doi matched only as typed, without the other spellings of its punctuation',
       ),
     ).toBe(true);
+  });
+
+  it('degrades pmid to bare digits under MAX_SEARCH_URL_LENGTH and discloses bare-only matching (#156)', async () => {
+    const textOf = (res: { content: { type: string; text?: string }[] }) =>
+      res.content.map((b) => b.text ?? '').join('\n');
+
+    // PMID alone narrowed beside a long raw query.
+    const pmidOnly = await runToolContract(orcidSearchResearchers, {
+      pmid: '24891478',
+      query: `family-name:"${'q'.repeat(7350)}"`,
+      rows: 1,
+    });
+    expect(pmidOnly.isError).not.toBe(true);
+    expect(sent()[0]).toContain('pmid-self:"24891478"');
+    expect(sent()[0]).not.toContain('pmid-self:/');
+    const pmidOnlyNotice = (pmidOnly.structuredContent as { notice?: string }).notice ?? '';
+    expect(pmidOnlyNotice).toContain(
+      'pmid matched only as a bare number, without label, URL, or space variants, because adding those variants would make the request longer than ORCID accepts.',
+    );
+    expect(pmidOnlyNotice).not.toMatch(/accent|apostrophe/i);
+    expect(textOf(pmidOnly)).toContain(pmidOnlyNotice);
+
+    // Accented text + DOI + PMID all narrowed together.
+    expandedSearch.mockClear();
+    const allThree = await runToolContract(orcidSearchResearchers, {
+      affiliation: "King's College",
+      doi: PERCENT_DOI,
+      pmid: 'PubMed: 23822820',
+      query: `family-name:"${'q'.repeat(6650)}"`,
+      rows: 1,
+    });
+    expect(allThree.isError).not.toBe(true);
+    expect(sent()[0]).toContain('pmid-self:"23822820"');
+    expect(sent()[0]).toContain(TYPED_LT);
+    const allThreeNotice = (allThree.structuredContent as { notice?: string }).notice ?? '';
+    expect(allThreeNotice).toContain(
+      'affiliation matched only as typed, without accent, apostrophe, or other spelling variants, doi only as typed, without the other spellings of its punctuation (as is, percent-encoded, or as a character reference), and pmid only as a bare number, without label, URL, or space variants, because adding those spellings and variants would make the request longer than ORCID accepts.',
+    );
+    expect(textOf(allThree)).toContain(allThreeNotice);
   });
 
   it('keeps every spelling of the decoded DOI when the request fits', async () => {
@@ -72,17 +113,33 @@ describe('the three forms a query is sent in, by length (#130)', () => {
     [
       'orcid_search_researchers',
       'csv-search',
+      'affiliation-org-name',
       (affiliation: string) => runToolContract(orcidSearchResearchers, { affiliation }),
+    ],
+    [
+      'orcid_search_researchers (affiliation_status: current)',
+      'csv-search',
+      'current-institution-affiliation-name',
+      (affiliation: string) =>
+        runToolContract(orcidSearchResearchers, { affiliation, affiliation_status: 'current' }),
+    ],
+    [
+      'orcid_search_researchers (affiliation_status: past)',
+      'csv-search',
+      'past-institution-affiliation-name',
+      (affiliation: string) =>
+        runToolContract(orcidSearchResearchers, { affiliation, affiliation_status: 'past' }),
     ],
     [
       'orcid_resolve_researcher',
       'expanded-search',
+      'affiliation-org-name',
       (affiliation: string) =>
         runToolContract(orcidResolveResearcher, { name: 'J. Doe', affiliation, rows: 20 }),
     ],
   ] as const)(
     '%s drops to the value as typed only when both apostrophe spellings no longer fit',
-    async (_name, endpoint, searchFor) => {
+    async (_name, endpoint, affiliationField, searchFor) => {
       expandedSearch.mockResolvedValue({
         numFound: 1,
         results: [{ orcidId: '0000-0001-9161-999X', otherNames: [], institutionNames: [] }],
@@ -94,6 +151,9 @@ describe('the three forms a query is sent in, by length (#130)', () => {
         const result = await searchFor(value);
         const [q = ''] = sent();
         const { notice = '' } = result.structuredContent as { notice?: string };
+        const text = result.content
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('\n');
 
         const spelled = spelledOut(q).replaceAll(
           `"${value}"`,
@@ -101,23 +161,58 @@ describe('the three forms a query is sent in, by length (#130)', () => {
         );
         const form = everySpelling(q) ? 'every' : q.includes('’') ? 'spelled' : 'typed';
         if (form !== seen.at(-1)) seen.push(form);
+        expect(q, `${words} words`).toContain(`${affiliationField}:`);
+        if (affiliationField !== 'affiliation-org-name') {
+          expect(q, `${words} words`).not.toContain('affiliation-org-name:');
+        }
         expect(searchFits(endpoint, { q, rows: 20, start: 0 }), `${words} words`).toBe(true);
         if (form === 'typed') {
           expect(searchFits(endpoint, { q: spelled, rows: 20, start: 0 })).toBe(false);
         }
         expect(notice.includes('but in no other spelling')).toBe(form === 'spelled');
         expect(notice.includes('matched only as typed')).toBe(form === 'typed');
+        if (_name.startsWith('orcid_search_researchers')) {
+          expect(notice.includes('affiliation matched as typed, without accents')).toBe(
+            form === 'spelled',
+          );
+          expect(notice.includes('affiliation matched only as typed')).toBe(form === 'typed');
+        }
+        if (notice) expect(text).toContain(notice);
       }
       expect(seen).toEqual(['every', 'spelled', 'typed']);
     },
   );
+
+  it('preserves current/past affiliation field when combined with doi and pmid under typed-only fallback (#158)', async () => {
+    const result = await runToolContract(orcidSearchResearchers, {
+      affiliation: "King's College",
+      affiliation_status: 'current',
+      doi: PERCENT_DOI,
+      pmid: 'PubMed: 23822820',
+      query: `family-name:"${'q'.repeat(6650)}"`,
+      rows: 1,
+    });
+    expect(result.isError).not.toBe(true);
+    const [q = ''] = sent();
+    expect(q).toContain(`current-institution-affiliation-name:"King's College"`);
+    expect(q).not.toContain('affiliation-org-name:');
+    expect(q).toContain('pmid-self:"23822820"');
+    expect(q).toContain(TYPED_LT);
+    const notice = (result.structuredContent as { notice?: string }).notice ?? '';
+    expect(notice).toContain(
+      'affiliation matched only as typed, without accent, apostrophe, or other spelling variants, doi only as typed',
+    );
+    expect(result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain(
+      notice,
+    );
+  });
 });
 
 describe('resolver request-size fallback', () => {
   it('sends the DOI anchor exactly as the caller typed it when its spellings do not fit', async () => {
     const result = await runToolContract(orcidResolveResearcher, {
       name: `O'Brien ${longName(240)}`,
-      doi: PERCENT_DOI,
+      doi: `${PERCENT_DOI}.,`,
     });
     expect(result.isError).not.toBe(true);
     const queries = sent();
@@ -125,6 +220,52 @@ describe('resolver request-size fallback', () => {
     const [primary] = queries;
     expect(primary).toContain(TYPED_LT);
     expect(primary).not.toContain(DECODED_LT);
+    expect(primary).toContain('[.,]*/');
+    expect(primary).not.toContain('2\\-[uU]\\.[.,]*/');
+  });
+
+  it('degrades the PMID anchor to bare digits under MAX_SEARCH_URL_LENGTH without accent wording (#156)', async () => {
+    // Non-accentable name + numeric affiliation leaves the PMID as the sole narrowed clause.
+    expandedSearch.mockResolvedValueOnce({
+      numFound: 1,
+      results: [{ orcidId: '0000-0001-9161-999X', otherNames: [], institutionNames: [] }],
+    });
+    const solo = await runToolContract(orcidResolveResearcher, {
+      name: '山中 伸弥',
+      affiliation: '1'.repeat(7_180),
+      pmid: 'PubMed: 23822820',
+    });
+    expect(solo.isError).not.toBe(true);
+    const [soloPrimary] = sent();
+    expect(soloPrimary).toContain('pmid-self:"23822820"');
+    expect(soloPrimary).not.toContain('pmid-self:/');
+    const soloNotice = (solo.structuredContent as { notice?: string }).notice ?? '';
+    expect(soloNotice).toBe(
+      'The PMID matched only as a bare number, without label, URL, or space variants, because adding those variants would make the request longer than ORCID accepts.',
+    );
+    expect(soloNotice).not.toMatch(/accent|apostrophe/i);
+    expect(solo.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain(
+      soloNotice,
+    );
+
+    // When an earlier combined search also narrows a text field, both are disclosed separately.
+    expandedSearch.mockClear();
+    const combined = await runToolContract(orcidResolveResearcher, {
+      name: '山中 伸弥',
+      affiliation: `Inst${'x'.repeat(7_300)}`,
+      pmid: 'PubMed: 23822820',
+    });
+    expect(combined.isError).not.toBe(true);
+    const [combinedPrimary] = sent();
+    expect(combinedPrimary).toContain('pmid-self:"23822820"');
+    expect(combinedPrimary).not.toContain('pmid-self:/');
+    const combinedNotice = (combined.structuredContent as { notice?: string }).notice ?? '';
+    expect(combinedNotice).toContain(
+      'In an earlier search that found nothing, the affiliation matched only as typed, without accent, apostrophe, or other spelling variants, and the PMID only as a bare number, without label, URL, or space variants, because adding those variants would make the request longer than ORCID accepts.',
+    );
+    expect(combined.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n')).toContain(
+      'and the PMID only as a bare number, without label, URL, or space variants',
+    );
   });
 
   it('answers from the anchors when the name union cannot fit, sending no new stage past the limit', async () => {

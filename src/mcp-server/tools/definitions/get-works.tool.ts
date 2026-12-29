@@ -1,12 +1,13 @@
 /**
  * @fileoverview Retrieve works (publications, datasets, software, preprints, etc.)
- * associated with an ORCID iD. Returns titles, translated titles, types, dates, journal
- * names, the sources that asserted each work, every deposit of a grouped work, and external
- * identifiers ready for chaining to Crossref, PubMed, or arXiv. ORCID returns the whole
- * works list in one response, so the DOI, work-type, and publication-year filters run
- * locally over all of it, the matches are stably ordered newest first by `publicationDate`
- * (partial dates after fuller dates in the same period, undated last), and offset/limit
- * then page the ordered list by count.
+ * associated with an ORCID iD. Returns titles, translated titles, types, publication dates,
+ * group-level `lastModifiedDate`, journal names, the sources that asserted each work, every
+ * deposit of a grouped work, external identifiers ready for chaining to Crossref, PubMed,
+ * or arXiv, and `typeCounts` summarizing all matching works by preferred-deposit `workType`.
+ * ORCID returns the whole works list in one response, so the DOI, work-type, publication-year,
+ * and `modified_since` filters run locally over all of it, the matches are counted by type and
+ * stably ordered newest first by `publicationDate` (partial dates after fuller dates in the
+ * same period, undated last), and offset/limit then page the ordered list by count.
  * @module mcp-server/tools/definitions/get-works.tool
  */
 
@@ -31,7 +32,7 @@ import {
   normalizeOrcidId,
   type RecordResult,
 } from '@/services/orcid/orcid-service.js';
-import { DOI_VALUE_PATTERN, normalizeDoi } from '@/services/orcid/solr-query.js';
+import { DOI_VALUE_PATTERN, hasValidDoiSuffix, normalizeDoi } from '@/services/orcid/solr-query.js';
 import type { Work } from '@/services/orcid/types.js';
 import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
@@ -121,18 +122,75 @@ const WORK_TYPES = [
   'undefined',
 ] as const;
 
+/**
+ * Flag-free linear pattern for `modified_since` (`YYYY-MM-DD` or `YYYY-MM-DDTHH:MM:SS(.s{1,3})?Z`)
+ * kept portable for JSON Schema emission. Real calendar/time validity is verified separately.
+ */
+const MODIFIED_SINCE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z)?$/;
+
+/** Capture groups matching {@link MODIFIED_SINCE_PATTERN} for deterministic UTC parsing. */
+const MODIFIED_SINCE_PARTS =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z)?$/;
+
+/**
+ * Parse a UTC date (`YYYY-MM-DD`, treated as `00:00:00.000Z`) or UTC timestamp
+ * (`YYYY-MM-DDTHH:MM:SS(.s{1,3})?Z`) into epoch milliseconds, verifying real calendar dates
+ * and clock values via UTC round-trip. Returns `undefined` for malformed or impossible inputs.
+ */
+function parseUtcIsoMs(value: string): number | undefined {
+  const match = MODIFIED_SINCE_PARTS.exec(value);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] === undefined ? 0 : Number(match[4]);
+  const minute = match[5] === undefined ? 0 : Number(match[5]);
+  const second = match[6] === undefined ? 0 : Number(match[6]);
+  const ms = match[7] === undefined ? 0 : Number(match[7].padEnd(3, '0'));
+  if (month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  if (hour > 23 || minute > 59 || second > 59) return undefined;
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms));
+  if (year < 100) {
+    date.setUTCFullYear(year, month - 1, day);
+  }
+  const epochMs = date.getTime();
+  if (
+    !Number.isFinite(epochMs) ||
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day ||
+    date.getUTCHours() !== hour ||
+    date.getUTCMinutes() !== minute ||
+    date.getUTCSeconds() !== second ||
+    date.getUTCMilliseconds() !== ms
+  ) {
+    return undefined;
+  }
+  return epochMs;
+}
+
 /** The filters a call applied, as echoed back; absent keys were not set. */
 const AppliedFiltersSchema = z
   .object({
     dois: z
-      .array(z.string().describe('Normalized bare lowercase DOI, escaped punctuation decoded.'))
+      .array(
+        z
+          .string()
+          .describe(
+            'Normalized bare lowercase DOI with escaped punctuation decoded and trailing periods/commas removed.',
+          ),
+      )
       .optional()
       .describe(
-        'DOIs kept (dois), normalized to bare lowercase with escaped punctuation decoded, in first-occurrence order.',
+        'DOIs kept (dois), normalized to bare lowercase with escaped punctuation decoded and trailing periods/commas removed, in first-occurrence order.',
       ),
     workTypes: z.array(z.string()).optional().describe('Work types kept (work_types).'),
     yearFrom: z.number().optional().describe('Earliest publication year kept (year_from).'),
     yearTo: z.number().optional().describe('Latest publication year kept (year_to).'),
+    modifiedSince: z
+      .string()
+      .optional()
+      .describe('Earliest lastModifiedDate kept (modified_since), inclusive UTC cutoff.'),
   })
   .describe('Filters applied before paging.');
 
@@ -153,6 +211,7 @@ function filtersText(f: AppliedFilters, doisText: (dois: string[]) => string): s
     f.workTypes && `work_types: ${f.workTypes.join(', ')}`,
     f.yearFrom !== undefined && `year_from: ${f.yearFrom}`,
     f.yearTo !== undefined && `year_to: ${f.yearTo}`,
+    f.modifiedSince !== undefined && `modified_since: ${f.modifiedSince}`,
   ]
     .filter(Boolean)
     .join('; ');
@@ -174,6 +233,46 @@ function workDoiKeys(work: Work): string[] {
 function publicationYear(work: Work): number | undefined {
   const year = work.publicationDate?.match(/^\d{4}/)?.[0];
   return year === undefined ? undefined : Number(year);
+}
+
+/** Parsed UTC epoch milliseconds of a work's `lastModifiedDate`; undefined when absent or invalid. */
+function workLastModifiedMs(work: Work): number | undefined {
+  return work.lastModifiedDate === undefined ? undefined : parseUtcIsoMs(work.lastModifiedDate);
+}
+
+const TypeCountSchema = z
+  .object({
+    workType: z
+      .string()
+      .optional()
+      .describe(
+        "Work type in ORCID's vocabulary from each matching work's preferred deposit; omitted for works with no workType.",
+      ),
+    count: z.number().describe('Number of matching works of this type.'),
+  })
+  .describe('Count of matching works for one workType.');
+
+type TypeCount = z.infer<typeof TypeCountSchema>;
+
+/**
+ * Count matching works by preferred-deposit `workType`, keeping untyped works (`undefined`)
+ * distinct from ORCID's literal `'undefined'` type. Sorted by descending `count`, breaking
+ * ties by ascending ASCII `workType` with any untyped entry last.
+ */
+function countWorkTypes(works: readonly Work[]): TypeCount[] {
+  if (works.length === 0) return [];
+  const counts = new Map<string | undefined, number>();
+  for (const w of works) {
+    counts.set(w.workType, (counts.get(w.workType) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .sort(([typeA, countA], [typeB, countB]) => {
+      if (countB !== countA) return countB - countA;
+      if (typeA === undefined) return 1;
+      if (typeB === undefined) return -1;
+      return typeA < typeB ? -1 : typeA > typeB ? 1 : 0;
+    })
+    .map(([workType, count]) => (workType === undefined ? { count } : { workType, count }));
 }
 
 const ExternalIdSchema = z
@@ -220,6 +319,12 @@ const WorkSummarySchema = z
       .string()
       .optional()
       .describe('Publication date (YYYY, YYYY-MM, or YYYY-MM-DD).'),
+    lastModifiedDate: z
+      .string()
+      .optional()
+      .describe(
+        'When this work group last changed on ORCID (ISO 8601 UTC; latest across the group and its deposits). A change date, not a confirmation or publication date. Omitted when ORCID sends none.',
+      ),
     journalTitle: z.string().optional().describe('Journal or container title.'),
     url: z.string().optional().describe('URL for the work, if available.'),
     externalIds: z
@@ -250,8 +355,9 @@ function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
     lines.push(`**Translated Title:** ${singleLine(w.translatedTitle.value)}${lang}`);
   }
   if (w.putCode != null) lines.push(`**Put-code:** ${w.putCode}`);
-  if (w.workType) lines.push(`**Type:** ${w.workType}`);
+  if (w.workType) lines.push(`**Type:** ${singleLine(w.workType)}`);
   if (w.publicationDate) lines.push(`**Date:** ${w.publicationDate}`);
+  if (w.lastModifiedDate) lines.push(`**Last Modified:** ${w.lastModifiedDate}`);
   if (w.journalTitle) lines.push(`**Journal:** ${singleLine(w.journalTitle)}`);
   if (w.url) lines.push(`**URL:** ${singleLine(w.url)}`);
   if (w.externalIds?.length) {
@@ -267,7 +373,7 @@ function renderWork(w: z.infer<typeof WorkSummarySchema>): string {
 export const orcidGetWorks = tool('orcid_get_works', {
   title: 'Get ORCID Researcher Works',
   description:
-    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles (and translated titles when present), types, publication dates, journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs). Works are ordered newest first by publicationDate — partial dates (YYYY, YYYY-MM) rank after fuller dates in the same period, undated works come last, multi-deposit works are placed by the preferred deposit shown, and ties keep ORCID order — so limit: 1 returns the first work in that order, unfiltered or within dois, work_types, or year_from/year_to. Narrow the list with dois, work_types, and year_from/year_to; the filters run over the whole record before paging, so matchedCount counts every match and workCount the whole record. Requested DOIs absent from every work on the record are reported in unmatchedDois regardless of work_types or year bounds. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors; when that record lacks either and the work lists deposits, pass the other put-codes there. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
+    'Retrieve works associated with an ORCID iD — publications, datasets, software, preprints, and more. Returns work summaries with put-codes, titles (and translated titles when present), types, publication dates, when each work group last changed on ORCID (lastModifiedDate), journal names, and all external identifiers (DOIs, PMIDs, arXiv IDs, ISBNs), plus typeCounts summarizing all matching works by preferred-deposit workType before paging. Works are ordered newest first by publicationDate — partial dates (YYYY, YYYY-MM) rank after fuller dates in the same period, undated works come last, multi-deposit works are placed by the preferred deposit shown, and ties keep ORCID order — so limit: 1 returns the first work in that order, unfiltered or within dois, work_types, year_from/year_to, or modified_since. Narrow the list with dois, work_types, year_from/year_to, and modified_since; the filters run over the whole record before paging, so matchedCount and typeCounts cover every match and workCount the whole record. Requested DOIs absent from every work on the record are reported in unmatchedDois regardless of work_types, year bounds, or modified_since. The first 25 matching works are returned by default; page with offset and the returned nextOffset, or raise limit. Set include_external_ids to false to omit identifier lists for a lighter payload. Pass the putCode from each work to orcid_get_work_detail to retrieve the full record including abstract and contributors; when that record lacks either and the work lists deposits, pass the other put-codes there. External IDs are ready for chaining to Crossref, PubMed, or arXiv servers. Works come from the researcher or from member organizations such as Crossref or a university system; each work lists its sources and whether the researcher asserted it (selfAsserted). A researcher may not have linked all their publications.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z
@@ -281,8 +387,12 @@ export const orcidGetWorks = tool('orcid_get_works', {
               DOI_VALUE_PATTERN,
               'Each DOI must be a complete bare DOI (10.1126/science.1225829), optionally prefixed by doi: or a doi.org URL.',
             )
+            .refine(
+              (value) => !DOI_VALUE_PATTERN.test(value) || hasValidDoiSuffix(value),
+              'Each DOI must be a complete bare DOI (10.1126/science.1225829), optionally prefixed by doi: or a doi.org URL.',
+            )
             .describe(
-              'Complete DOI, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Percent-encoded or character-reference punctuation (%3C, &lt;) is decoded.',
+              'Complete DOI, bare (10.1126/science.1225829), with a doi.org, dx.doi.org, or www.doi.org URL, or with a doi: label. Percent-encoded or character-reference punctuation (%3C, &lt;) is decoded and trailing periods or commas are stripped.',
             ),
         )
         .check(({ issues, value }) => {
@@ -303,7 +413,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
         // They also run while this module is imported, before any config is loaded.
         .meta({
           get description() {
-            return `Keep only works holding at least one of these DOIs (at most ${maxDois(loadedServerConfig()).toLocaleString('en-US')} entries), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds, whether the entry or the record writes the DOI's punctuation as is, percent-encoded (%3C), or as a character reference (&lt;). Accepts bare, doi:, or doi.org, dx.doi.org, or www.doi.org URL forms. Duplicates differing only by case, prefix, or escaping deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.`;
+            return `Keep only works holding at least one of these DOIs (at most ${maxDois(loadedServerConfig()).toLocaleString('en-US')} entries), matched case-insensitively across each work group's identifiers (including part-of DOIs) and before include_external_ids: false strips externalIds, whether the entry or the record writes the DOI's punctuation as is, percent-encoded (%3C), or as a character reference (&lt;), and tolerating trailing periods or commas on either side. Accepts bare, doi:, or doi.org, dx.doi.org, or www.doi.org URL forms. Duplicates differing only by case, prefix, escaping, or trailing periods/commas deduplicate in first-occurrence order. Requested DOIs absent from every work on the record are listed in unmatchedDois. An empty list applies no DOI filter.`;
           },
           get maxItems() {
             return maxDois(loadedServerConfig());
@@ -327,6 +437,20 @@ export const orcidGetWorks = tool('orcid_get_works', {
         .int()
         .optional()
         .describe('Keep only works published in or before this year; not before year_from.'),
+      modified_since: z
+        .string()
+        .regex(
+          MODIFIED_SINCE_PATTERN,
+          'modified_since must be a UTC date (YYYY-MM-DD) or UTC timestamp (YYYY-MM-DDTHH:MM:SSZ or up to 3 fractional digits with Z).',
+        )
+        .refine(
+          (value) => parseUtcIsoMs(value) !== undefined,
+          'modified_since must be a real calendar date and valid UTC time (e.g. 2026-12-25 or 2026-12-25T12:00:00Z).',
+        )
+        .optional()
+        .describe(
+          'Keep only works whose lastModifiedDate is on or after this UTC date (YYYY-MM-DD, interpreted as 00:00:00.000Z) or UTC timestamp (YYYY-MM-DDTHH:MM:SSZ with optional 1–3 fractional digits), inclusive. Works without a lastModifiedDate are left out and counted in the notice.',
+        ),
       limit: z
         .number()
         .int()
@@ -363,6 +487,10 @@ export const orcidGetWorks = tool('orcid_get_works', {
       }
     }),
 
+  inputAliases: {
+    orcid: 'orcid_id',
+  },
+
   output: z.object({
     orcidId: z.string().describe('Normalized ORCID iD (bare format).'),
     orcidUri: z.string().describe('Full ORCID URI.'),
@@ -372,7 +500,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
     matchedCount: z
       .number()
       .describe(
-        'Works matching dois, work_types, and the year range, before offset and limit; equals workCount when no filter is set.',
+        'Works matching dois, work_types, the year range, and modified_since, before offset and limit; equals workCount when no filter is set.',
       ),
     returnedCount: z.number().describe('Number of works returned in this response.'),
     offset: z
@@ -387,6 +515,11 @@ export const orcidGetWorks = tool('orcid_get_works', {
     truncated: z
       .boolean()
       .describe('True when more matching works follow this page — fetch them with nextOffset.'),
+    typeCounts: z
+      .array(TypeCountSchema)
+      .describe(
+        'Counts of all matching works grouped by preferred-deposit workType (after filters, before offset and limit), sorted by descending count then ascending workType (untyped entry last). Empty when matchedCount is 0; counts always sum to matchedCount.',
+      ),
     works: z
       .array(WorkSummarySchema)
       .describe(
@@ -405,18 +538,18 @@ export const orcidGetWorks = tool('orcid_get_works', {
         z
           .string()
           .describe(
-            'Normalized bare lowercase DOI, escaped punctuation decoded, absent from the record.',
+            'Normalized bare lowercase DOI with escaped punctuation decoded and trailing periods/commas removed, absent from the record.',
           ),
       )
       .optional()
       .describe(
-        'Requested DOIs (normalized bare lowercase with escaped punctuation decoded, in request order) that no work on the record holds, evaluated record-wide regardless of work_types or year_from/year_to. Omitted when empty or when dois is unset or empty.',
+        'Requested DOIs (normalized bare lowercase with escaped punctuation decoded and trailing periods/commas removed, in request order) that no work on the record holds, evaluated record-wide regardless of work_types, year_from/year_to, or modified_since. Omitted when empty or when dois is unset or empty.',
       ),
     notice: z
       .string()
       .optional()
       .describe(
-        'Deprecated-iD disclosure naming the primary iD, requested/effective limit disclosure, the count of undated works a year filter left out, no-match or past-end guidance, or empty-record guidance: works may be private or not yet added.',
+        'Deprecated-iD disclosure naming the primary iD, requested/effective limit disclosure, counts of works left out for lacking a publication date or last-modified date under year bounds or modified_since, no-match or past-end guidance, or empty-record guidance: works may be private or not yet added.',
       ),
   },
 
@@ -447,6 +580,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
       workTypes: input.work_types,
       yearFrom: input.year_from,
       yearTo: input.year_to,
+      modifiedSince: input.modified_since,
       limit: input.limit,
       offset: input.offset,
     });
@@ -479,20 +613,25 @@ export const orcidGetWorks = tool('orcid_get_works', {
     const doiSet = requestedDois ? new Set(requestedDois) : undefined;
     const types = input.work_types?.length ? new Set<string>(input.work_types) : undefined;
     const yearFiltered = input.year_from !== undefined || input.year_to !== undefined;
+    const modifiedSinceMs =
+      input.modified_since === undefined ? undefined : parseUtcIsoMs(input.modified_since);
     const filters: AppliedFilters = {
       ...(requestedDois && { dois: requestedDois }),
       ...(types && { workTypes: [...types] }),
       ...(input.year_from !== undefined && { yearFrom: input.year_from }),
       ...(input.year_to !== undefined && { yearTo: input.year_to }),
+      ...(input.modified_since !== undefined && { modifiedSince: input.modified_since }),
     };
-    // Filter the whole record before the slice, so offset, nextOffset, and truncated run over
-    // the matches. Record-wide DOI hits are tracked before work_types and year bounds so
-    // unmatchedDois reports only DOIs absent from every work on the record, while undated
-    // works a year bound drops are counted only among works kept by both dois and work_types.
+    // Filter the whole record before the slice, so typeCounts, offset, nextOffset, and truncated
+    // run over the matches. Record-wide DOI hits are tracked before other filters so unmatchedDois
+    // reports only DOIs absent from every work on the record. Definite mismatches on all active
+    // filters run before missing-date counters so undated and missingLastModified are strictly
+    // order-independent and never count works already excluded by another filter.
     const recordMatchedDois = new Set<string>();
     let undated = 0;
+    let missingLastModified = 0;
     const matched =
-      doiSet || types || yearFiltered
+      doiSet || types || yearFiltered || modifiedSinceMs !== undefined
         ? allWorks.filter((w) => {
             let matchesDoi = true;
             if (doiSet) {
@@ -506,20 +645,35 @@ export const orcidGetWorks = tool('orcid_get_works', {
             }
             if (!matchesDoi) return false;
             if (types && !types.has(w.workType ?? '')) return false;
-            if (!yearFiltered) return true;
-            const year = publicationYear(w);
-            if (year === undefined) {
-              undated++;
+
+            const year = yearFiltered ? publicationYear(w) : undefined;
+            if (
+              year !== undefined &&
+              ((input.year_from !== undefined && year < input.year_from) ||
+                (input.year_to !== undefined && year > input.year_to))
+            ) {
               return false;
             }
-            return (
-              (input.year_from === undefined || year >= input.year_from) &&
-              (input.year_to === undefined || year <= input.year_to)
-            );
+
+            const modifiedMs = modifiedSinceMs !== undefined ? workLastModifiedMs(w) : undefined;
+            if (
+              modifiedSinceMs !== undefined &&
+              modifiedMs !== undefined &&
+              modifiedMs < modifiedSinceMs
+            ) {
+              return false;
+            }
+
+            const missingYear = yearFiltered && year === undefined;
+            const missingModified = modifiedSinceMs !== undefined && modifiedMs === undefined;
+            if (missingYear) undated++;
+            if (missingModified) missingLastModified++;
+            return !missingYear && !missingModified;
           })
         : allWorks;
     const unmatchedDois = requestedDois?.filter((doi) => !recordMatchedDois.has(doi));
     const matchedCount = matched.length;
+    const typeCounts = countWorkTypes(matched);
 
     const works = sortWorksNewestFirst(matched)
       .slice(input.offset, input.offset + limit)
@@ -539,6 +693,10 @@ export const orcidGetWorks = tool('orcid_get_works', {
         (undated === 1
           ? '1 work without a publication date was left out by the year filter.'
           : `${undated} works without a publication date were left out by the year filter.`),
+      missingLastModified > 0 &&
+        (missingLastModified === 1
+          ? '1 work without a last-modified date was left out by the modified_since filter.'
+          : `${missingLastModified} works without a last-modified date were left out by the modified_since filter.`),
       workCount === 0
         ? 'No works found. They may be set to private, or neither the researcher nor a member organization added any; absence does not mean no publications.'
         : matchedCount === 0
@@ -568,6 +726,7 @@ export const orcidGetWorks = tool('orcid_get_works', {
       offset: input.offset,
       ...(truncated && { nextOffset: endOffset }),
       truncated,
+      typeCounts,
       works,
     };
   },
@@ -582,6 +741,16 @@ export const orcidGetWorks = tool('orcid_get_works', {
       `**Truncated:** ${result.truncated ? 'Yes' : 'No'}`,
     ];
     if (result.nextOffset != null) lines.push(`**Next Offset:** ${result.nextOffset}`);
+    if (result.typeCounts.length > 0) {
+      const byType = result.typeCounts
+        .map((entry) =>
+          entry.workType === undefined
+            ? `(unspecified) ${entry.count}`
+            : `${singleLine(entry.workType)} ${entry.count}`,
+        )
+        .join(', ');
+      lines.push(`**By Type:** ${byType}`);
+    }
     if (result.works.length > 0) lines.push('', ...result.works.map(renderWork));
     return [{ type: 'text', text: lines.join('\n') }];
   },

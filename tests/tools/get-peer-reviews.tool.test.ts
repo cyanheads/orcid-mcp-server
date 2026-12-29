@@ -8,6 +8,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { assert, beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidGetPeerReviews } from '@/mcp-server/tools/definitions/get-peer-reviews.tool.js';
+import { ISSN_PATTERN } from '@/services/orcid/solr-query.js';
 
 const mockGetPeerReviews = vi.fn();
 const mockGetPeerReviewDetail = vi.fn();
@@ -69,6 +70,8 @@ describe('orcidGetPeerReviews', () => {
     expect(result.orcidUri).toBe('https://orcid.org/0000-0002-1825-0097');
     expect(result.view).toBe('summary');
     expect(result.reviewCount).toBe(1);
+    expect(result.totalCount).toBe(1);
+    expect(result.matchedCount).toBe(1);
     expect(result.peerReviews).toHaveLength(1);
     const r = result.peerReviews[0];
     assert(r);
@@ -168,6 +171,7 @@ describe('orcidGetPeerReviews', () => {
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       reviewCount: 1,
       totalCount: 1,
+      matchedCount: 1,
       offset: 0,
       truncated: false,
       peerReviews: sampleReviews,
@@ -191,7 +195,7 @@ describe('orcidGetPeerReviews', () => {
     expect(text).toContain('2021-03');
     expect(text).toContain('0036-8075');
     expect(text).toContain('https://publons.com/review/123');
-    expect(text).toContain('**Total Reviews:** 1');
+    expect(text).toContain('**Total Reviews:** 1\n**Matched Reviews:** 1\n');
   });
 
   it('formats empty peer reviews', () => {
@@ -200,6 +204,7 @@ describe('orcidGetPeerReviews', () => {
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       reviewCount: 0,
       totalCount: 0,
+      matchedCount: 0,
       offset: 0,
       truncated: false,
       peerReviews: [],
@@ -207,7 +212,7 @@ describe('orcidGetPeerReviews', () => {
 
     const blocks = orcidGetPeerReviews.format!(output);
     const text = (blocks[0] as { text: string }).text;
-    expect(text).toContain('**Total Reviews:** 0');
+    expect(text).toContain('**Total Reviews:** 0\n**Matched Reviews:** 0\n');
   });
 
   describe('review headings', () => {
@@ -321,6 +326,7 @@ describe('orcidGetPeerReviews', () => {
     type Page = {
       reviewCount: number;
       totalCount: number;
+      matchedCount: number;
       offset: number;
       nextOffset?: number;
       truncated: boolean;
@@ -385,13 +391,14 @@ describe('orcidGetPeerReviews', () => {
     );
 
     it.each([104, 500])(
-      'adds a past-end notice for offset %i at or past a non-zero totalCount',
+      'adds a past-end notice for offset %i at or past a non-zero matchedCount',
       async (offset) => {
         const { result, structured } = await page({ offset }, reviews(104));
-        const notice = `Offset ${offset} exceeds totalCount (104). Reduce offset to page through the reviews.`;
+        const notice = `Offset ${offset} exceeds matchedCount (104). Reduce offset to page through the reviews.`;
         expect(structured).toMatchObject({
           reviewCount: 0,
           totalCount: 104,
+          matchedCount: 104,
           offset,
           truncated: false,
           peerReviews: [],
@@ -405,7 +412,7 @@ describe('orcidGetPeerReviews', () => {
     it('composes the clamp and past-end notices into one, clamp first', async () => {
       const { structured } = await page({ offset: 500, limit: 1001 }, reviews(104));
       expect(structured.notice).toBe(
-        'Requested limit 1001; effective cap 1000 reviews. Offset 500 exceeds totalCount (104). Reduce offset to page through the reviews.',
+        'Requested limit 1001; effective cap 1000 reviews. Offset 500 exceeds matchedCount (104). Reduce offset to page through the reviews.',
       );
     });
 
@@ -461,6 +468,7 @@ describe('orcidGetPeerReviews', () => {
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       reviewCount: 1,
       totalCount: 1,
+      matchedCount: 1,
       offset: 0,
       truncated: false,
       peerReviews: [{ reviewerRole: 'reviewer', externalIds: [], sources: [] }],
@@ -565,6 +573,7 @@ describe('orcidGetPeerReviews', () => {
         view: string;
         reviewCount: number;
         totalCount: number;
+        matchedCount: number;
         offset: number;
         truncated: boolean;
         peerReviews: Record<string, unknown>[];
@@ -574,6 +583,7 @@ describe('orcidGetPeerReviews', () => {
         view: 'detail',
         reviewCount: 1,
         totalCount: 1,
+        matchedCount: 1,
         offset: 0,
         truncated: false,
       });
@@ -590,6 +600,7 @@ describe('orcidGetPeerReviews', () => {
 
       const text = textOf(result);
       expect(text).toContain('**View:** detail\n');
+      expect(text).toContain('**Total Reviews:** 1\n**Matched Reviews:** 1\n');
       expect(text).toContain('**Put-code:** 157557\n');
       expect(text).toContain('**Group ID:** orcid-generated:F1000 ## Forged\n');
       expect(text).toContain(
@@ -605,7 +616,7 @@ describe('orcidGetPeerReviews', () => {
       expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
     });
 
-    it('ignores offset and limit when put_code is set, emitting no clamp or past-end notice', async () => {
+    it('ignores offset, limit, and valid issns when put_code is set, emitting no clamp, filter, or past-end notice', async () => {
       mockGetPeerReviewDetail.mockResolvedValueOnce({
         putCode: 28868358,
         groupId: 'issn:0169-409X',
@@ -617,25 +628,51 @@ describe('orcidGetPeerReviews', () => {
       const result = await runToolContract(orcidGetPeerReviews, {
         orcid_id: ID,
         put_code: 28868358,
+        issns: ['1476-4687'],
         limit: 5000,
         offset: 100,
       });
       expect(result.isError).toBeFalsy();
+      expect(mockGetPeerReviews).not.toHaveBeenCalled();
+      expect(mockGetPeerReviewDetail).toHaveBeenCalledTimes(1);
       expect(result.structuredContent).toMatchObject({
         view: 'detail',
         reviewCount: 1,
         totalCount: 1,
+        matchedCount: 1,
         offset: 0,
         truncated: false,
       });
       expect(result.structuredContent).not.toHaveProperty('nextOffset');
       expect(result.structuredContent).not.toHaveProperty('notice');
       const text = textOf(result);
+      expect(text).toContain('**Total Reviews:** 1\n**Matched Reviews:** 1\n');
       expect(text).toContain('### Journal ISSN 0169-409X\n');
       expect(text).toContain('**Group ID:** issn:0169-409X\n');
       expect(text).not.toContain('**Subject');
       expect(text).not.toContain('effective cap');
-      expect(text).not.toContain('exceeds totalCount');
+      expect(text).not.toContain('exceeds matchedCount');
+    });
+
+    it('rejects invalid issns even when put_code is set, before any upstream call', async () => {
+      for (const bad of [
+        ['Nature'],
+        [''],
+        ['1476-4688'],
+        Array.from({ length: 101 }, () => '1476-4687'),
+      ]) {
+        const result = await runToolContract(orcidGetPeerReviews, {
+          orcid_id: ID,
+          put_code: 28868358,
+          issns: bad,
+        });
+        expect(result.isError).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          error: { code: JsonRpcErrorCode.InvalidParams },
+        });
+      }
+      expect(mockGetPeerReviewDetail).not.toHaveBeenCalled();
+      expect(mockGetPeerReviews).not.toHaveBeenCalled();
     });
 
     it('fails peer_review_not_found when detail 404s on a known iD', async () => {
@@ -737,6 +774,333 @@ describe('orcidGetPeerReviews', () => {
         code: JsonRpcErrorCode.ServiceUnavailable,
       });
       expect(mockGetPerson).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('issns filter (#159)', () => {
+    const ID = '0000-0003-3556-7616';
+    const textOf = (result: { content: { type: string; text?: string }[] }) =>
+      result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+    const makeReview = (putCode: number, groupId?: string, orgName = 'Publisher') => ({
+      putCode,
+      reviewerRole: 'reviewer',
+      reviewType: 'review',
+      completionDate: '2026',
+      conveningOrganization: { name: orgName },
+      ...(groupId !== undefined && { groupId }),
+      ...(groupId?.startsWith('issn:') && { groupIssn: groupId.slice('issn:'.length) }),
+      externalIds: [],
+      sources: [],
+    });
+
+    const mixedHistory = [
+      makeReview(101, 'issn:1726-4189', 'Copernicus'),
+      makeReview(102, 'issn:1476-4687', 'SpringerNature'),
+      makeReview(103, 'orcid-generated:F1000', 'F1000'),
+      makeReview(104, 'issn:0028-0836', 'Clarivate PLC'),
+      makeReview(105, 'fundref:10.13039/100010269', 'Wellcome Trust'),
+      makeReview(106, 'publons:999', 'Publons'),
+      makeReview(107, 'ringgold:5953', 'Elsevier'),
+      makeReview(108, 'issn:2214-109X', 'Elsevier, Inc.'),
+      makeReview(109, 'issn:2214-109x', 'Elsevier, Inc.'),
+      makeReview(110, undefined, 'No group'),
+    ];
+
+    it('advertises ISSN_PATTERN on items.pattern (flag-free) and maxItems 100', () => {
+      const schema = z.toJSONSchema(orcidGetPeerReviews.input, { io: 'input' }) as unknown as {
+        properties: {
+          issns: { type: string; maxItems: number; items: { type: string; pattern: string } };
+        };
+      };
+      expect(schema.properties.issns.type).toBe('array');
+      expect(schema.properties.issns.maxItems).toBe(100);
+      expect(schema.properties.issns.items.type).toBe('string');
+      expect(schema.properties.issns.items.pattern).toBe(ISSN_PATTERN.source);
+    });
+
+    it.each([
+      ['canonical', ['1476-4687']],
+      ['unhyphenated', ['14764687']],
+      ['uppercase prefix', ['ISSN:1476-4687']],
+      ['lowercase prefix unhyphenated', ['issn:14764687']],
+      ['padded whitespace', [' 1476-4687 ']],
+      ['lone string coerced by framework', '1476-4687'],
+    ])('filters by %s form and reports matchedCount on both surfaces', async (_label, issns) => {
+      mockGetPeerReviews.mockResolvedValueOnce(mixedHistory);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns,
+      } as unknown as z.input<typeof orcidGetPeerReviews.input>);
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        view: 'summary',
+        totalCount: 10,
+        matchedCount: 1,
+        reviewCount: 1,
+        offset: 0,
+        truncated: false,
+        peerReviews: [{ putCode: 102, groupIssn: '1476-4687' }],
+      });
+      expect(result.structuredContent).not.toHaveProperty('nextOffset');
+      expect(result.structuredContent).not.toHaveProperty('notice');
+      const text = textOf(result);
+      expect(text).toContain('**Total Reviews:** 10\n**Matched Reviews:** 1\n');
+      expect(text).toContain('### Journal ISSN 1476-4687');
+      expect(text).not.toContain('1726-4189');
+      expect(text).not.toContain('Wellcome Trust');
+    });
+
+    it('matches print and electronic ISSNs in upstream order and excludes non-ISSN groups', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce(mixedHistory);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['0028-0836', '1476-4687'],
+      });
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        totalCount: number;
+        matchedCount: number;
+        reviewCount: number;
+        peerReviews: { putCode: number; groupIssn?: string }[];
+      };
+      expect(structured).toMatchObject({ totalCount: 10, matchedCount: 2, reviewCount: 2 });
+      // Upstream order preserved (102 before 104 even though 0028-0836 was listed first).
+      expect(structured.peerReviews.map((r) => [r.putCode, r.groupIssn])).toEqual([
+        [102, '1476-4687'],
+        [104, '0028-0836'],
+      ]);
+    });
+
+    it('matches lowercase x check digit against both uppercase and lowercase groupIssn', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce(mixedHistory);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['2214-109x'],
+      });
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        matchedCount: number;
+        peerReviews: { putCode: number; groupIssn?: string }[];
+      };
+      expect(structured.matchedCount).toBe(2);
+      expect(structured.peerReviews.map((r) => r.putCode)).toEqual([108, 109]);
+    });
+
+    it('treats issns: [] as no filter, keeping non-ISSN groups with no no-match notice', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce(mixedHistory);
+      const result = await runToolContract(orcidGetPeerReviews, { orcid_id: ID, issns: [] });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 10,
+        matchedCount: 10,
+        reviewCount: 10,
+        truncated: false,
+      });
+      expect(result.structuredContent).not.toHaveProperty('notice');
+    });
+
+    it('deduplicates variants in first-occurrence order and reports them in the zero-match notice', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce([
+        makeReview(201, 'orcid-generated:F1000', 'F1000'),
+        makeReview(202, 'fundref:10.13039/100010269', 'Wellcome Trust'),
+      ]);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['14764687', 'ISSN:0028-0836', 'ISSN:1476-4687', ' 0028-0836 ', '2214-109x'],
+      });
+      expect(result.isError).toBeFalsy();
+      const expectedNotice =
+        'No peer review on this record matches ISSNs 1476-4687, 0028-0836, 2214-109X (totalCount 2). Non-ISSN groups (orcid-generated, fundref, publons, ringgold) carry no groupIssn; omit issns to page through every review.';
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 2,
+        matchedCount: 0,
+        reviewCount: 0,
+        offset: 0,
+        truncated: false,
+        peerReviews: [],
+        notice: expectedNotice,
+      });
+      expect(result.structuredContent).not.toHaveProperty('nextOffset');
+      const text = textOf(result);
+      expect(text).toContain('**Total Reviews:** 2\n**Matched Reviews:** 0\n');
+      expect(text).toContain(`> ${expectedNotice}`);
+    });
+
+    it('uses singular ISSN in zero-match notice and keeps it even when offset > 0 or limit is clamped', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce([makeReview(201, 'issn:1726-4189')]);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['14764687', 'ISSN:1476-4687'],
+        offset: 5,
+        limit: 1001,
+      });
+      expect(result.isError).toBeFalsy();
+      const expectedNotice =
+        'Requested limit 1001; effective cap 1000 reviews. No peer review on this record matches ISSN 1476-4687 (totalCount 1). Non-ISSN groups (orcid-generated, fundref, publons, ringgold) carry no groupIssn; omit issns to page through every review.';
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 1,
+        matchedCount: 0,
+        reviewCount: 0,
+        offset: 5,
+        truncated: false,
+        peerReviews: [],
+        notice: expectedNotice,
+      });
+      expect(textOf(result)).toContain(`> ${expectedNotice}`);
+    });
+
+    it('keeps the empty-history notice when totalCount is 0 even if issns is set', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce([]);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['1476-4687'],
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 0,
+        matchedCount: 0,
+        reviewCount: 0,
+        truncated: false,
+        notice:
+          'No peer review records found. Reviews reach ORCID from the researcher or from member organizations that import them, so coverage varies; absence does not mean no review activity.',
+      });
+    });
+
+    it('pages filtered matches across first, second, last, and past-end slices', async () => {
+      const history = [
+        makeReview(1, 'issn:1726-4189'),
+        makeReview(2, 'issn:1476-4687'),
+        makeReview(3, 'issn:1476-4687'),
+        makeReview(4, 'fundref:10.13039/100010269'),
+        makeReview(5, 'issn:0028-0836'),
+        makeReview(6, 'issn:1476-4687'),
+        makeReview(7, 'issn:0028-0836'),
+        makeReview(8, 'issn:1726-4189'),
+      ];
+
+      // Page 1: offset 0, limit 2 -> [2, 3], nextOffset 2
+      mockGetPeerReviews.mockResolvedValueOnce(history);
+      const p1 = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['1476-4687', '0028-0836'],
+        limit: 2,
+        offset: 0,
+      });
+      expect(p1.structuredContent).toMatchObject({
+        totalCount: 8,
+        matchedCount: 5,
+        reviewCount: 2,
+        offset: 0,
+        nextOffset: 2,
+        truncated: true,
+      });
+      expect(
+        (p1.structuredContent as { peerReviews: { putCode: number }[] }).peerReviews.map(
+          (r) => r.putCode,
+        ),
+      ).toEqual([2, 3]);
+      expect(p1.structuredContent).not.toHaveProperty('notice');
+
+      // Page 2: offset 2, limit 2 -> [5, 6], nextOffset 4
+      mockGetPeerReviews.mockResolvedValueOnce(history);
+      const p2 = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['1476-4687', '0028-0836'],
+        limit: 2,
+        offset: 2,
+      });
+      expect(p2.structuredContent).toMatchObject({
+        totalCount: 8,
+        matchedCount: 5,
+        reviewCount: 2,
+        offset: 2,
+        nextOffset: 4,
+        truncated: true,
+      });
+      expect(
+        (p2.structuredContent as { peerReviews: { putCode: number }[] }).peerReviews.map(
+          (r) => r.putCode,
+        ),
+      ).toEqual([5, 6]);
+
+      // Last page: offset 4, limit 2 -> [7], no nextOffset
+      mockGetPeerReviews.mockResolvedValueOnce(history);
+      const p3 = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['1476-4687', '0028-0836'],
+        limit: 2,
+        offset: 4,
+      });
+      expect(p3.structuredContent).toMatchObject({
+        totalCount: 8,
+        matchedCount: 5,
+        reviewCount: 1,
+        offset: 4,
+        truncated: false,
+      });
+      expect(p3.structuredContent).not.toHaveProperty('nextOffset');
+      expect(
+        (p3.structuredContent as { peerReviews: { putCode: number }[] }).peerReviews.map(
+          (r) => r.putCode,
+        ),
+      ).toEqual([7]);
+
+      // Past-end: offset 5 === matchedCount (even though offset < totalCount = 8)
+      mockGetPeerReviews.mockResolvedValueOnce(history);
+      const pastEnd = await runToolContract(orcidGetPeerReviews, {
+        orcid_id: ID,
+        issns: ['1476-4687', '0028-0836'],
+        limit: 2,
+        offset: 5,
+      });
+      const expectedNotice =
+        'Offset 5 exceeds matchedCount (5). Reduce offset to page through the reviews.';
+      expect(pastEnd.structuredContent).toMatchObject({
+        totalCount: 8,
+        matchedCount: 5,
+        reviewCount: 0,
+        offset: 5,
+        truncated: false,
+        peerReviews: [],
+        notice: expectedNotice,
+      });
+      expect(pastEnd.structuredContent).not.toHaveProperty('nextOffset');
+      expect(textOf(pastEnd)).toContain(`> ${expectedNotice}`);
+    });
+
+    it('accepts 100 entries and rejects 101 entries (even duplicates) before upstream I/O', async () => {
+      const hundred = Array.from({ length: 100 }, () => '1476-4687');
+      mockGetPeerReviews.mockResolvedValueOnce([makeReview(1, 'issn:1476-4687')]);
+      const ok = await runToolContract(orcidGetPeerReviews, { orcid_id: ID, issns: hundred });
+      expect(ok.isError).toBeFalsy();
+      expect(ok.structuredContent).toMatchObject({ matchedCount: 1, reviewCount: 1 });
+      expect(mockGetPeerReviews).toHaveBeenCalledTimes(1);
+
+      const hundredOne = Array.from({ length: 101 }, () => '1476-4687');
+      const bad = await runToolContract(orcidGetPeerReviews, { orcid_id: ID, issns: hundredOne });
+      expect(bad.isError).toBe(true);
+      expect(bad.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams },
+      });
+      expect(textOf(bad)).toContain('100');
+      expect(mockGetPeerReviews).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['empty element', ['']],
+      ['whitespace element', ['   ']],
+      ['non-ISSN text', ['Nature']],
+      ['prefix without digits', ['issn:']],
+      ['bad check digit', ['1476-4688']],
+      ['valid followed by bad check digit', ['1476-4687', '1476-4688']],
+      ['valid followed by blank', ['1476-4687', '']],
+    ])('rejects %s before any upstream call', async (_label, issns) => {
+      const result = await runToolContract(orcidGetPeerReviews, { orcid_id: ID, issns });
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toMatchObject({
+        error: { code: JsonRpcErrorCode.InvalidParams },
+      });
+      expect(mockGetPeerReviews).not.toHaveBeenCalled();
     });
   });
 });

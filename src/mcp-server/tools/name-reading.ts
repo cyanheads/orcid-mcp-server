@@ -6,7 +6,12 @@
  * @module mcp-server/tools/name-reading
  */
 
-import { isSearchableValue, splitNameWords, toNfc } from '@/services/orcid/solr-query.js';
+import {
+  isInitial,
+  isSearchableValue,
+  splitNameWords,
+  toNfc,
+} from '@/services/orcid/solr-query.js';
 
 /** Generational suffixes, in any case. They tell two people apart, unlike a credential. */
 const GENERATIONS = new Set(['2nd', '3rd', '4th', 'jnr', 'jr', 'snr', 'sr']);
@@ -89,19 +94,28 @@ const DOCTORATES = new Set([
 ]);
 
 /** The `Dr.` that makes a `PD` before it the title (Privatdozent) and not initials. */
-const DOCTOR = /dr\b/iy;
+const DOCTOR = /\s*\(?\s*dr\b/iy;
 
-/**
- * A title at the start of a name, with what separates it from the next word: a period
- * (`Dr.Hans`), spaces, or both. A comma does not, since the word before it is the family name.
- */
-const LEADING_TITLE = /\s*(\p{L}+(?:\.?-\p{L}+)?)(?:(\.)\s*|\s+)(?=\p{L})/uy;
+/** One title or doctorate word at the cursor, with an optional internal hyphen and trailing period. */
+const TITLE_TOKEN = /(\p{L}+(?:\.?-\p{L}+)?)(\.?)/uy;
+
+/** Sticky whitespace scanner used by {@link scanLeadingTitles} for zero-allocation linear scans. */
+const SPACES = /\s*/y;
+
+/** Sticky letter check at an index without slicing. */
+const LETTER_AT = /\p{L}/uy;
 
 /** The words of a name; a credential whose last letter stands apart (`Ph. D.`) is one word. */
 const WORD = /(?:Ph|Pharm)\.?\s+D\.?(?![^\s,;/()])|[^\s,;/()]+/giu;
 
 /** A credential outside {@link CREDENTIALS}, or a given name's initials: `MS`, `RN`, `JA`. */
 const CAPITALS = /^\p{Lu}{2,5}$/u;
+
+/** 2 to 4 uppercase Latin letters in NFC: run-together citation initials (`JA`, `NJ`, `JAD`). */
+const RUN_TOGETHER_INITIALS = /^(?:(?=\p{Script=Latin})\p{Lu}){2,4}$/u;
+
+/** True when a word holds at least one lowercase letter (separates mixed-case names from ALL CAPS). */
+const HAS_LOWERCASE = /\p{Ll}/u;
 
 /** A character that separates a suffix from the words before it. */
 const SEPARATOR = /[\s,;/(]/;
@@ -140,24 +154,174 @@ const commaParts = (name: string) => name.split(',').map((part) => part.trim());
  */
 type NamePart = { rest: string; titles: string[]; lead: string; suffixes: string[] };
 
-/** One comma-separated part of a name without its leading titles and trailing suffixes. */
-function dropAffixes(part: string): NamePart {
+/** Advance past whitespace starting at `at`. */
+function skipSpaces(text: string, at: number): number {
+  SPACES.lastIndex = at;
+  SPACES.exec(text);
+  return SPACES.lastIndex;
+}
+
+/** True when `text` has a Unicode letter (`\p{L}`) at `at`. */
+function isLetterAt(text: string, at: number): boolean {
+  if (at >= text.length) return false;
+  LETTER_AT.lastIndex = at;
+  return LETTER_AT.test(text);
+}
+
+/** True when `word` is a recognized title, `PD` before `Dr.`, or a dotted doctorate after a title. */
+function isRecognizedTitle(
+  part: string,
+  word: string,
+  dot: string,
+  afterWord: number,
+  hasPriorTitle: boolean,
+): boolean {
+  if (isTitle(word)) return true;
+  if (word === 'PD') {
+    DOCTOR.lastIndex = afterWord;
+    return DOCTOR.test(part);
+  }
+  return hasPriorTitle && dot === '.' && DOCTORATES.has(word.toLowerCase());
+}
+
+/**
+ * Scan one parenthesized recognized title group (`(Dr.)`, `(Dr)`, `(Prof. Dr.)`, `(med.)`,
+ * `(Dr).`) starting at `openAt` (`(`) in `part`. Returns the cursor past any trailing `.` and
+ * whitespace plus the titles found, or `undefined` when the group holds any non-title token, is
+ * unclosed, or is followed by a non-boundary character (such as `,`).
+ */
+function scanParenTitleGroup(
+  part: string,
+  openAt: number,
+  hasPriorTitle: boolean,
+): { end: number; titles: string[] } | undefined {
+  let pos = skipSpaces(part, openAt + 1);
+  const groupTitles: string[] = [];
+  while (pos < part.length) {
+    TITLE_TOKEN.lastIndex = pos;
+    const match = TITLE_TOKEN.exec(part);
+    if (!match) return;
+    const [full, word = '', dot = ''] = match;
+    const afterWord = pos + full.length;
+    if (!isRecognizedTitle(part, word, dot, afterWord, hasPriorTitle || groupTitles.length > 0)) {
+      return;
+    }
+    const next = skipSpaces(part, afterWord);
+    const closed = part.charAt(next) === ')';
+    if (!closed && dot !== '.' && next === afterWord) return;
+    groupTitles.push(word);
+    if (closed) {
+      let end = next + 1;
+      if (part.charAt(end) === '.') end++;
+      end = skipSpaces(part, end);
+      if (end < part.length && part.charAt(end) !== '(' && !isLetterAt(part, end)) return;
+      return { end, titles: groupTitles };
+    }
+    pos = next;
+  }
+  return;
+}
+
+/**
+ * Advance past leading recognized titles (including parenthesized academic titles such as
+ * `Prof.(Dr.)`, `Prof (Dr)`, `PROF(DR)`, `(Dr.)`, and dotted doctorate qualifiers such as
+ * `Dr. med.` / `Dr. (med.)`) in `part`, in linear time. When `allowEmptyRest` is false (default,
+ * for {@link dropAffixes}), commits only when a non-title letter follows so title-only inputs
+ * (`"Dr."`) stay intact; when true (for {@link stripLeadingTitles}), also strips title-only
+ * fields to empty so titles never match initials.
+ */
+function scanLeadingTitles(
+  part: string,
+  allowEmptyRest = false,
+): { start: number; titles: string[]; lead: string } {
   const titles: string[] = [];
   let lead = '';
   let start = 0;
-  for (;;) {
-    LEADING_TITLE.lastIndex = start;
-    const [, title, period] = LEADING_TITLE.exec(part) ?? [];
-    if (title === undefined) break;
-    DOCTOR.lastIndex = LEADING_TITLE.lastIndex;
-    const doctorate = titles.length > 0 && period && DOCTORATES.has(title.toLowerCase());
-    if (!isTitle(title) && !(title === 'PD' && DOCTOR.test(part)) && !doctorate) break;
+  let pos = skipSpaces(part, 0);
+  while (pos < part.length) {
+    if (part.charAt(pos) === '(') {
+      const group = scanParenTitleGroup(part, pos, titles.length > 0);
+      if (!group) break;
+      for (const title of group.titles) {
+        lead += `${lead ? ' ' : ''}${title}`;
+        titles.push(title);
+      }
+      start = group.end;
+      pos = group.end;
+      continue;
+    }
+
+    TITLE_TOKEN.lastIndex = pos;
+    const match = TITLE_TOKEN.exec(part);
+    if (!match) break;
+    const [full, title = '', dot = ''] = match;
+    const afterWord = pos + full.length;
+    if (!isRecognizedTitle(part, title, dot, afterWord, titles.length > 0)) break;
+
+    const next = skipSpaces(part, afterWord);
+    const hasSeparator = dot === '.' || next > afterWord;
+    if (next === part.length) {
+      const joined = start > 0 && part.charAt(start - 1) === '.';
+      lead += `${lead && (joined ? '.' : ' ')}${title}`;
+      titles.push(title);
+      start = next;
+      pos = next;
+      break;
+    }
+    if (part.charAt(next) === '(') {
+      if (!hasSeparator) {
+        const group = scanParenTitleGroup(part, next, true);
+        if (!group) break;
+        const joined = start > 0 && part.charAt(start - 1) === '.';
+        lead += `${lead && (joined ? '.' : ' ')}${title}`;
+        titles.push(title);
+        for (const groupTitle of group.titles) {
+          lead += ` ${groupTitle}`;
+          titles.push(groupTitle);
+        }
+        start = group.end;
+        pos = group.end;
+        continue;
+      }
+      const joined = start > 0 && part.charAt(start - 1) === '.';
+      lead += `${lead && (joined ? '.' : ' ')}${title}`;
+      titles.push(title);
+      start = next;
+      pos = next;
+      continue;
+    }
+    if (!hasSeparator || !isLetterAt(part, next)) break;
     // The title before this one ended at a period with no space after it (`Prof.Dr`).
     const joined = start > 0 && part.charAt(start - 1) === '.';
     lead += `${lead && (joined ? '.' : ' ')}${title}`;
     titles.push(title);
-    start = LEADING_TITLE.lastIndex;
+    start = next;
+    pos = next;
   }
+
+  if (titles.length === 0) return { start: 0, titles: [], lead: '' };
+  if (!allowEmptyRest && !isLetterAt(part, start)) return { start: 0, titles: [], lead: '' };
+  return { start, titles, lead };
+}
+
+/**
+ * Strip leading recognized titles (including parenthesized titles such as `Prof.(Dr.)`,
+ * `Prof (Dr)`, and `(Dr.)`, and any dotted doctorate qualifier following one, such as `Dr. med.`)
+ * from one candidate name field so first-initial prefix matching reads the given name rather than
+ * a title (#153). Returns `''` for title-only fields (`"Dr."`, `"Prof. Dr."`, `"Prof.(Dr.)"`,
+ * `"(Dr.)"`) so titles never match initials or expose `familyNames`, and leaves trailing
+ * suffixes/credentials untouched so given names like `"MD"` are preserved.
+ *
+ * @param field - A single candidate name field (`givenNames`, `creditName`, or an `otherName`).
+ */
+export function stripLeadingTitles(field: string): string {
+  const { start } = scanLeadingTitles(field, true);
+  return field.slice(start).trim();
+}
+
+/** One comma-separated part of a name without its leading titles and trailing suffixes. */
+function dropAffixes(part: string): NamePart {
+  const { start, titles, lead } = scanLeadingTitles(part);
   const words = [...part.slice(start).matchAll(WORD)];
   let kept = words.length;
   while (kept > 0) {
@@ -336,6 +500,78 @@ export function readName(input: string): NameReading {
     ]),
   ];
   return { typed, phrases, name, suffixes, titles, exact };
+}
+
+/**
+ * Format a run-together Latin initials token (2–4 uppercase Latin letters in NFC, e.g. `"NJ"`) as
+ * spaced dotted initials (`"N. J."`), or return `undefined` for any other value (#155).
+ *
+ * @param word - A candidate initials token or `given_name` value.
+ */
+export function formatSpacedInitials(word: string): string | undefined {
+  const trimmed = word.trim();
+  // Four NFC uppercase Latin letters decompose to at most 12 code points (base + ≤2 combining marks).
+  if (trimmed.length < 2 || trimmed.length > 24) return;
+  const nfc = toNfc(trimmed);
+  if (nfc.length > 8 || !RUN_TOGETHER_INITIALS.test(nfc)) return;
+  return [...nfc].map((letter) => `${letter}.`).join(' ');
+}
+
+/**
+ * Derive a split-initials {@link NameReading} when `reading.name` has a run-together citation
+ * initials word (2–4 uppercase Latin letters in NFC) at exactly one end (`"Doudna JA"` →
+ * `"J. A. Doudna"`, `"De Vries JA"` → `"J. A. De Vries"`), at least one other searchable word is
+ * a non-initial word holding a lowercase letter (so all-caps names like `"JEAN DOUDNA"` and
+ * initials-only forms stay untouched), and the candidate word is not a recognized affix
+ * ({@link isGeneration} or {@link isCredential} at either end, or {@link isTitle} at the leading
+ * position — protecting `#131` invariants such as `"Karim MD"` and `"Ivan IV"` while keeping
+ * `"MR"`/`"MS"` and `readName`-stripped forms like `"Smith Jr., JA"` eligible, #155).
+ *
+ * Emits split initials first (`I. I. <remaining>`) and preserves `reading.titles` and
+ * `reading.suffixes` so relaxed-clause construction and name grading treat every order
+ * (`"Doudna JA"`, `"Doudna, JA"`, `"JA Doudna"`) identically.
+ *
+ * @param reading - The {@link readName} output for the caller's input.
+ * @returns The derived reading with spaced leading initials, or `undefined` when ineligible.
+ */
+export function splitRunTogetherInitials(reading: NameReading): NameReading | undefined {
+  const words = searchableNameWords(reading.name);
+  const first = words[0];
+  const last = words.at(-1);
+  if (words.length < 2 || first === undefined || last === undefined) return;
+  const firstSplit = formatSpacedInitials(first);
+  const lastSplit = formatSpacedInitials(last);
+  const isLeading = firstSplit !== undefined;
+  const initials = isLeading ? firstSplit : lastSplit;
+  if (initials === undefined || (isLeading && lastSplit !== undefined)) return;
+
+  const candidate = isLeading ? first : last;
+  if (isGeneration(candidate) || isCredential(candidate) || (isLeading && isTitle(candidate))) {
+    return;
+  }
+
+  const remaining = isLeading ? words.slice(1) : words.slice(0, -1);
+  if (remaining.some(isInitial)) return;
+  if (!remaining.some((word) => !isInitial(word) && HAS_LOWERCASE.test(word))) return;
+
+  const splitName = `${initials} ${remaining.join(' ')}`;
+  const generations = reading.suffixes.filter(isGeneration);
+  const typed = [...reading.titles, splitName, ...reading.suffixes].join(' ');
+  const exact = [
+    ...new Set([
+      typed,
+      [splitName, ...reading.suffixes].join(' '),
+      [splitName, ...generations].join(' '),
+    ]),
+  ];
+  return {
+    typed,
+    phrases: [typed],
+    name: splitName,
+    suffixes: reading.suffixes,
+    titles: reading.titles,
+    exact,
+  };
 }
 
 /**

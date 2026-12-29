@@ -299,4 +299,33 @@ describe('researcherWorksResource', () => {
     expect(schema.properties.works.description).toContain('25 newest works');
     expect(schema.properties.works.description).toContain('undated works last');
   });
+
+  it('omits lastModifiedDate and typeCounts from both output and schema (#161, #162)', async () => {
+    mockGetWorks.mockResolvedValueOnce([
+      {
+        title: 'Modified Work',
+        workType: 'journal-article',
+        publicationDate: '2024',
+        lastModifiedDate: '2026-12-27T08:16:43.309Z',
+        externalIds: [{ type: 'doi', value: '10.1000/test', relationship: 'self' }],
+      },
+    ]);
+
+    const ctx = resourceContext();
+    const params = researcherWorksResource.params!.parse({ orcid_id: '0000-0002-6975-5255' });
+    const result = await researcherWorksResource.handler(params, ctx);
+
+    expect(result).toEqual(expect.schemaMatching(researcherWorksResource.output!));
+    expect(result).not.toHaveProperty('typeCounts');
+    expect(result.works[0]).not.toHaveProperty('lastModifiedDate');
+
+    const schema = z.toJSONSchema(researcherWorksResource.output!) as unknown as {
+      properties: Record<string, unknown>;
+    };
+    expect(schema.properties).not.toHaveProperty('typeCounts');
+    const workProps = (
+      schema.properties.works as { items: { properties: Record<string, unknown> } }
+    ).items.properties;
+    expect(workProps).not.toHaveProperty('lastModifiedDate');
+  });
 });

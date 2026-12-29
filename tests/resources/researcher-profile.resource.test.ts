@@ -32,6 +32,13 @@ const fullPerson = {
       value: '6603342255',
       url: 'https://scopus.com/...',
       relationship: 'self',
+      sources: [
+        {
+          name: 'Scopus - Elsevier',
+          assertionOriginName: 'Jennifer Doudna',
+          selfAsserted: true,
+        },
+      ],
     },
   ],
   // getPerson relays each email's verified flag; the resource exposes no emails at all.
@@ -313,14 +320,17 @@ describe('researcherProfileResource', () => {
     expect(result.researcherUrls).toEqual([]);
   });
 
-  it('does not include externalIdentifier relationship in output (not in resource schema)', async () => {
+  it('does not include externalIdentifier relationship or sources in output (not in resource schema)', async () => {
     mockGetPerson.mockResolvedValueOnce(fullPerson);
 
     const ctx = resourceContext();
     const params = researcherProfileResource.params!.parse({ orcid_id: '0000-0002-1825-0097' });
     const result = await researcherProfileResource.handler(params, ctx);
 
-    // relationship is stripped — not part of the resource output schema
-    expect((result.externalIdentifiers[0] as Record<string, unknown>).relationship).toBeUndefined();
+    // relationship and sources are stripped — neither is part of the resource output schema
+    const externalId = result.externalIdentifiers[0] as Record<string, unknown>;
+    expect(externalId.relationship).toBeUndefined();
+    expect(externalId.sources).toBeUndefined();
+    expect(externalId).not.toHaveProperty('sources');
   });
 });

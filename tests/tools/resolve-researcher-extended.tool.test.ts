@@ -23,8 +23,11 @@ beforeEach(() => {
   mockExpandedSearch.mockRejectedValue(new Error('unmocked fetch'));
 });
 
-/** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
-const SCIENCE_DOI = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1126(\/|\%2[fF])[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+/** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84, #157). */
+const SCIENCE_DOI = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1126(\/|\%2[fF])[sS][cC][iI][eE][nN][cC][eE]\.1225829[.,]*/`;
+/** The `pmid-self` regex clause for a bare numeric PMID (#156). */
+const pmidClause = (digits: string) =>
+  String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?${digits}[ .\/]*/`;
 
 const baseCandidate = {
   orcidId: '0000-0001-9522-8779',
@@ -56,7 +59,7 @@ describe('orcidResolveResearcher — pmid anchor', () => {
     const enrichment = getEnrichment(ctx);
 
     expect(result.candidates[0]!.anchorType).toBe('pmid');
-    expect(enrichment.queryUsed).toContain('pmid-self:"22745249"');
+    expect(enrichment.queryUsed).toContain(pmidClause('22745249'));
   });
 
   it('falls back to pmid-only query when name+pmid returns nothing', async () => {
@@ -74,7 +77,7 @@ describe('orcidResolveResearcher — pmid anchor', () => {
     await orcidResolveResearcher.handler(input, ctx);
     const enrichment = getEnrichment(ctx);
 
-    expect(enrichment.relaxedQuery).toBe('pmid-self:"22745249"');
+    expect(enrichment.relaxedQuery).toBe(pmidClause('22745249'));
   });
 });
 
@@ -693,7 +696,7 @@ describe('orcidResolveResearcher — query_failed contract (#31)', () => {
     const upstream = new McpError(
       JsonRpcErrorCode.ServiceUnavailable,
       'ORCID returned HTTP 503 Service Unavailable.',
-      { status: 503, retryAfter: '30' },
+      { status: 503, retryAfter: 30 },
     );
     mockExpandedSearch.mockRejectedValueOnce(upstream);
 
@@ -715,7 +718,7 @@ describe('orcidResolveResearcher — query_failed contract (#31)', () => {
     ],
     [
       'a rate limit',
-      new McpError(JsonRpcErrorCode.RateLimited, 'ORCID returned HTTP 429.', { retryAfter: '5' }),
+      new McpError(JsonRpcErrorCode.RateLimited, 'ORCID returned HTTP 429.', { retryAfter: 5 }),
     ],
   ])('rethrows %s from a fallback stage unchanged, never as query_failed', async (_, upstream) => {
     mockExpandedSearch
@@ -1305,10 +1308,9 @@ describe('orcidResolveResearcher — published credit names (#103)', () => {
       pmid: '32747819',
     });
 
-    const exact =
-      '(given-and-family-names:"W. Zhang"^4 OR (credit-name:"W. Zhang" -given-and-family-names:"W. Zhang")) AND pmid-self:"32747819"';
-    const byline =
-      '(given-and-family-names:("Zhang" AND W*) OR credit-name:("Zhang" AND W*)) AND pmid-self:"32747819"';
+    const pmid = pmidClause('32747819');
+    const exact = `(given-and-family-names:"W. Zhang"^4 OR (credit-name:"W. Zhang" -given-and-family-names:"W. Zhang")) AND ${pmid}`;
+    const byline = `(given-and-family-names:("Zhang" AND W*) OR credit-name:("Zhang" AND W*)) AND ${pmid}`;
     expect(mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
       exact,
       byline,

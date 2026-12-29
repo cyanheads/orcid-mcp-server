@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   accentClause,
+  accentPrefixClause,
   everySpellingClause,
   referencePhrases,
   takesAccents,
@@ -224,6 +225,68 @@ describe('referencePhrases (#127)', () => {
   );
 });
 
+describe('accentPrefixClause (#154)', () => {
+  const reachesPrefix = (prefix: string, word: string) =>
+    reachesWords(accentPrefixClause('given-names', prefix) ?? '', 'given-names', word);
+
+  it.each([
+    ['E', 'eric', true],
+    ['E', 'éric', true],
+    ['E', 'e\u0301ric', true],
+    ['E', 'estella', true],
+    ['E', 'alain', false],
+    ['K', 'kyung', true],
+    ['K', 'ķēniņš', true],
+    ['K', 'kim', true],
+    ['K', 'haram', false],
+    ['O', 'ole', true],
+    ['O', 'øystein', true],
+    ['O', 'ömer', true],
+    ['É', 'éric', true],
+    ['É', 'e\u0301ric', true],
+    ['É', 'eric', true],
+    ['É', 'èric', false],
+    ['E\u0301', 'éric', true],
+    ['E\u0301', 'eric', true],
+    ['Ø', 'øystein', true],
+    ['Ø', 'ole', true],
+    ['Ł', 'łukasz', true],
+    ['Ł', 'lukasz', true],
+    ['İ', 'i\u0307nan', true],
+    ['İ', 'inan', true],
+    ['Æ', 'ægir', true],
+    ['Æ', 'aegir', true],
+    ['ß', 'ßeta', true],
+    ['ß', 'sseta', true],
+  ])('%j matches %j: %s', (prefix, word, expected) => {
+    expect(reachesPrefix(prefix, word)).toBe(expected);
+  });
+
+  it.each(['X', 'x', '山', '1', '', '...', 'E F', 'E 🎉'])(
+    'returns undefined when %j adds no prefix accent spelling',
+    (prefix) => {
+      expect(accentPrefixClause('given-names', prefix)).toBeUndefined();
+    },
+  );
+
+  it('drops redundant trailing combining-mark wildcards before .*', () => {
+    const clause = accentPrefixClause('given-names', 'E') ?? '';
+    expect(clause.startsWith('given-names:/[e')).toBe(true);
+    expect(clause.endsWith('].*/')).toBe(true);
+    expect(clause).not.toContain('[\u0300-\u036F]*.*');
+  });
+
+  it('never lets hostile characters end the regex term', () => {
+    for (const hostile of ['e/ OR *:*', 'e" OR *:*', 'e\\', 'e/']) {
+      const clause = accentPrefixClause('given-names', hostile);
+      if (clause !== undefined) {
+        const frame = clause.replaceAll(/\/[^/"\\ ]*\//g, '/');
+        expect(frame, hostile).toBe('given-names:/');
+      }
+    }
+  });
+});
+
 describe('everySpellingClause personalName & slop ordering (#144, #145)', () => {
   it('places plain personal-name phrases with slop before _query_ so ORCID keeps ~slop', () => {
     const clause = everySpellingClause('credit-name', 'Xiao-Ming Wang', {
@@ -260,6 +323,12 @@ describe('cost stays linear in input length', () => {
 
   it.each(shapes)('accentClause grows linearly on %s', { timeout: 0 }, (_, build) => {
     expectLinearCpu((value) => accentClause(FIELD, value, 2), build, { microsPerChar: 4 });
+  });
+
+  it.each(shapes)('accentPrefixClause grows linearly on %s', { timeout: 0 }, (_, build) => {
+    expectLinearCpu((value) => accentPrefixClause('given-names', value), build, {
+      microsPerChar: 4,
+    });
   });
 
   it.each(shapes)('referencePhrases grows linearly on %s', { timeout: 0 }, (_, build) => {

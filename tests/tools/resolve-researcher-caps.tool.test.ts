@@ -43,8 +43,9 @@ describe('resolver candidate bounds', () => {
       rows: 10000,
     });
     expect(result.isError).not.toBe(true);
-    const doiClause = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000(\/|\%2[fF])[wW][rR][oO][nN][gG]/`;
-    const anchors = `${doiClause} AND pmid-self:"22745249"`;
+    const doiClause = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000(\/|\%2[fF])[wW][rR][oO][nN][gG][.,]*/`;
+    const pmidClause = String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?22745249[ .\/]*/`;
+    const anchors = `${doiClause} AND ${pmidClause}`;
     const phrase =
       '(given-and-family-names:"J. Doudna"^4 OR (credit-name:"J. Doudna" -given-and-family-names:"J. Doudna"))';
     const byline = '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))';
@@ -61,14 +62,14 @@ describe('resolver candidate bounds', () => {
       { q: `${byline} AND ${anchors}`, rows: 20 },
       { q: `${otherNames} AND ${anchors}`, rows: 20 },
       { q: `${nameUnion} AND ${doiClause}`, rows: 20 },
-      { q: `${nameUnion} AND pmid-self:"22745249"`, rows: 20 },
+      { q: `${nameUnion} AND ${pmidClause}`, rows: 20 },
       { q: doiClause, rows: 20 },
-      { q: 'pmid-self:"22745249"', rows: 20 },
+      { q: pmidClause, rows: 20 },
     ]);
     expect(result.structuredContent).toMatchObject({
       candidates: [{ anchorType: 'pmid', nameMatchType: 'partial' }],
-      queryUsed: 'pmid-self:"22745249"',
-      relaxedQuery: 'pmid-self:"22745249"',
+      queryUsed: pmidClause,
+      relaxedQuery: pmidClause,
       totalFound: 42,
       primaryTotalFound: 0,
       primaryQuery: `${phrase} AND ${anchors} AND affiliation-org-name:"Berkeley"`,

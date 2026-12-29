@@ -88,6 +88,35 @@ const UPSTREAM: Record<string, unknown> = {
           },
         ],
       },
+      {
+        'external-ids': {
+          'external-id': [
+            {
+              'external-id-type': 'doi',
+              'external-id-value': '10.1371/journal.ppat.1004429.',
+              'external-id-normalized': { value: '10.1371/journal.ppat.1004429.' },
+              'external-id-relationship': 'self',
+            },
+          ],
+        },
+        'work-summary': [
+          {
+            'put-code': 5,
+            title: title('Trailing dot work'),
+            type: 'journal-article',
+            'external-ids': {
+              'external-id': [
+                {
+                  'external-id-type': 'doi',
+                  'external-id-value': '10.1371/journal.ppat.1004429.',
+                  'external-id-normalized': { value: '10.1371/journal.ppat.1004429.' },
+                  'external-id-relationship': 'self',
+                },
+              ],
+            },
+          },
+        ],
+      },
     ],
   },
   'works/1': {
@@ -195,7 +224,7 @@ const textOf = (result: { content: { type: string; text?: string }[] }) =>
 
 describe('escaped DOI punctuation on every identifier surface (#121)', () => {
   it.each<[string, () => ReturnType<typeof runToolContract>, number]>([
-    ['orcid_get_works', () => runToolContract(orcidGetWorks, { orcid_id: ID }), 1],
+    ['orcid_get_works', () => runToolContract(orcidGetWorks, { orcid_id: ID, dois: [SICI] }), 1],
     [
       'orcid_get_work_detail',
       () => runToolContract(orcidGetWorkDetail, { orcid_id: ID, put_codes: [1] }),
@@ -241,6 +270,42 @@ describe('escaped DOI punctuation on every identifier surface (#121)', () => {
     const ctx = createMockContext({ errors: researcherWorksResource.errors });
     const params = researcherWorksResource.params!.parse({ orcid_id: ID });
     const result = await researcherWorksResource.handler(params, ctx);
-    expectDecodedDois(result, 1, { withUrls: false });
+    expectDecodedDois({ works: result.works.filter((w) => w.title === 'Work') }, 1, {
+      withUrls: false,
+    });
+  });
+
+  it('orcid_get_works matches trailing-period DOIs while preserving deposited externalIds (#157)', async () => {
+    const result = await runToolContract(orcidGetWorks, {
+      orcid_id: ID,
+      dois: ['10.1371/journal.ppat.1004429', '10.1371/journal.ppat.1004429.,', '10.1000/missing.'],
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      matchedCount: 1,
+      appliedFilters: { dois: ['10.1371/journal.ppat.1004429', '10.1000/missing'] },
+      unmatchedDois: ['10.1000/missing'],
+      works: [
+        {
+          putCode: 5,
+          externalIds: [
+            { type: 'doi', value: '10.1371/journal.ppat.1004429.', relationship: 'self' },
+          ],
+        },
+      ],
+    });
+    const text = textOf(result);
+    expect(text).toContain('doi:10.1371/journal.ppat.1004429.');
+    expect(text).toContain('10.1000/missing');
+  });
+
+  it('orcid_get_works rejects dot/comma-only DOI suffixes before any fetch (#157)', async () => {
+    const before = http.calls.length;
+    const result = await runToolContract(orcidGetWorks, {
+      orcid_id: ID,
+      dois: ['10.1234/.'],
+    });
+    expect(result.isError).toBe(true);
+    expect(http.calls.length).toBe(before);
   });
 });

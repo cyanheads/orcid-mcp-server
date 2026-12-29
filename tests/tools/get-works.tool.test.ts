@@ -385,6 +385,7 @@ describe('orcidGetWorks', () => {
       offset: 0,
       nextOffset: 2,
       truncated: true,
+      typeCounts: [{ workType: 'journal-article', count: 40 }],
       works: sampleWorks,
     });
 
@@ -401,7 +402,7 @@ describe('orcidGetWorks', () => {
     expect(text).toContain('**Matched Works:** 40');
     expect(text).toContain('**Returned:** 2 (offset 0)');
     expect(text).toContain('**Truncated:** Yes');
-    expect(text).toContain('**Next Offset:** 2');
+    expect(text).toContain('**Next Offset:** 2\n**By Type:** journal-article 40');
   });
 
   it('formats empty works list', () => {
@@ -413,6 +414,7 @@ describe('orcidGetWorks', () => {
       returnedCount: 0,
       offset: 0,
       truncated: false,
+      typeCounts: [],
       works: [],
     });
 
@@ -420,6 +422,7 @@ describe('orcidGetWorks', () => {
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('**Total Works:** 0');
     expect(text).toContain('**Truncated:** No');
+    expect(text).not.toContain('**By Type:**');
   });
 
   describe('unfiltered responses', () => {
@@ -440,6 +443,7 @@ describe('orcidGetWorks', () => {
         returnedCount: 2,
         offset: 0,
         truncated: false,
+        typeCounts: [{ workType: 'journal-article', count: 2 }],
         works: [sampleWorks[1], sampleWorks[0]],
       });
       expect(textOf(result)).toMatchInlineSnapshot(`
@@ -449,6 +453,7 @@ describe('orcidGetWorks', () => {
         **Matched Works:** 2
         **Returned:** 2 (offset 0)
         **Truncated:** No
+        **By Type:** journal-article 2
 
         ### RNA Structure
         **Type:** journal-article
@@ -835,7 +840,6 @@ describe('orcidGetWorks', () => {
 
     it.each<[Record<string, unknown>, string]>([
       [{ work_types: ['dataset'] }, 'journal-article'],
-      [{ work_types: ['Journal-Article'] }, 'journal-article'],
       [{ year_from: 2023, year_to: 2020 }, 'year_from'],
       [{ year_from: 2020.5 }, 'year_from'],
     ])('rejects %j before any upstream request', async (input, mentioned) => {
@@ -846,6 +850,12 @@ describe('orcidGetWorks', () => {
       expect(result.isError).toBe(true);
       expect(textOf(result)).toContain(mentioned);
       expect(mockGetWorks).not.toHaveBeenCalled();
+    });
+
+    it('accepts differently cased work_types via framework option repair', async () => {
+      const { structured } = await page({ work_types: ['Journal-Article' as never] });
+      expect(structured.appliedFilters?.workTypes).toEqual(['journal-article']);
+      expect(structured.matchedCount).toBeGreaterThan(0);
     });
 
     it('advertises the 58 ORCID work types as the work_types vocabulary', () => {
@@ -1519,12 +1529,14 @@ describe('orcidGetWorks', () => {
       returnedCount: 1,
       offset: 0,
       truncated: false,
+      typeCounts: [{ count: 1 }],
       works: [{ externalIds: [], sources: [] }],
     });
 
     const blocks = orcidGetWorks.format!(output);
     const text = (blocks[0] as { text: string }).text;
     expect(text).toContain('(untitled)');
+    expect(text).toContain('**By Type:** (unspecified) 1');
   });
 
   describe('translatedTitle (#150)', () => {
@@ -1704,6 +1716,619 @@ describe('orcidGetWorks', () => {
         'newest first by publicationDate',
       );
       expect(outputSchema.properties.works.description).toContain('undated works last');
+    });
+  });
+
+  describe('lastModifiedDate and modified_since (#161)', () => {
+    const ID = '0000-0002-6975-5255';
+    const textOf = (result: { content: { type: string; text?: string }[] }) =>
+      result.content.map((block) => block.text ?? '').join('');
+
+    const datedWorks = [
+      {
+        putCode: 10,
+        title: 'Boundary work (exact cutoff)',
+        workType: 'journal-article',
+        publicationDate: '2020',
+        lastModifiedDate: '2026-12-25T00:00:00.000Z',
+        externalIds: [{ type: 'doi', value: '10.1000/exact' }],
+        sources: [],
+      },
+      {
+        putCode: 11,
+        title: '1ms before cutoff',
+        workType: 'journal-article',
+        publicationDate: '2025',
+        lastModifiedDate: '2026-12-24T23:59:59.999Z',
+        externalIds: [{ type: 'doi', value: '10.1000/before' }],
+        sources: [],
+      },
+      {
+        putCode: 12,
+        title: 'Undated recent work',
+        workType: 'preprint',
+        lastModifiedDate: '2026-12-27T08:16:43.309Z',
+        externalIds: [{ type: 'doi', value: '10.1000/undated-recent' }],
+        sources: [],
+      },
+      {
+        putCode: 13,
+        title: 'Fractional timestamp work',
+        workType: 'other',
+        publicationDate: '2019',
+        lastModifiedDate: '2026-12-28T19:21:33.500Z',
+        externalIds: [{ type: 'doi', value: '10.1000/frac' }],
+        sources: [],
+      },
+      {
+        putCode: 14,
+        title: 'Leap day work',
+        workType: 'software',
+        publicationDate: '2024-02-29',
+        lastModifiedDate: '2024-02-29T12:00:00.000Z',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 15,
+        title: 'No lastModifiedDate',
+        workType: 'journal-article',
+        publicationDate: '2026',
+        externalIds: [],
+        sources: [],
+      },
+    ];
+
+    it('renders **Last Modified:** right after **Date:** when present and omits it when absent', async () => {
+      mockGetWorks.mockResolvedValueOnce([datedWorks[0], datedWorks[2], datedWorks[5]]);
+
+      const result = await runToolContract(orcidGetWorks, { orcid_id: ID });
+      expect(result.isError).toBeFalsy();
+
+      const text = textOf(result);
+      expect(text).toContain('**Date:** 2020\n**Last Modified:** 2026-12-25T00:00:00.000Z\n');
+      expect(text).toContain(
+        '### Undated recent work\n**Put-code:** 12\n**Type:** preprint\n**Last Modified:** 2026-12-27T08:16:43.309Z\n',
+      );
+      expect(text.match(/\*\*Last Modified:\*\*/g)).toHaveLength(2);
+    });
+
+    it('filters inclusively on YYYY-MM-DD (as T00:00:00.000Z), preserves newest-first publicationDate sort, echoes filter, and counts missing lastModifiedDate', async () => {
+      mockGetWorks.mockResolvedValueOnce(datedWorks);
+
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        modified_since: '2026-12-25',
+      });
+      expect(result.isError).toBeFalsy();
+
+      const structured = result.structuredContent as {
+        workCount: number;
+        matchedCount: number;
+        typeCounts: Array<{ workType?: string; count: number }>;
+        works: Array<{ putCode: number; lastModifiedDate?: string }>;
+        appliedFilters?: { modifiedSince?: string };
+        notice?: string;
+      };
+      expect(structured.workCount).toBe(6);
+      expect(structured.matchedCount).toBe(3);
+      // Publication-date order: 2020 (10) > 2019 (13) > undated (12); 11 (1ms before) excluded.
+      expect(structured.works.map((w) => w.putCode)).toEqual([10, 13, 12]);
+      expect(structured.typeCounts).toStrictEqual([
+        { workType: 'journal-article', count: 1 },
+        { workType: 'other', count: 1 },
+        { workType: 'preprint', count: 1 },
+      ]);
+      expect(structured.appliedFilters).toStrictEqual({ modifiedSince: '2026-12-25' });
+      expect(structured.notice).toBe(
+        '1 work without a last-modified date was left out by the modified_since filter.',
+      );
+
+      const text = textOf(result);
+      expect(text).toContain('**Filters:** modified_since: 2026-12-25');
+      expect(text).toContain(
+        '> 1 work without a last-modified date was left out by the modified_since filter.',
+      );
+    });
+
+    it.each([
+      ['2026-12-28T19:21:33.5Z', [13]],
+      ['2026-12-28T19:21:33.50Z', [13]],
+      ['2026-12-28T19:21:33.500Z', [13]],
+      ['2026-12-28T19:21:33.501Z', []],
+      ['2026-12-28T19:21:33Z', [13]],
+      ['2024-02-29', [11, 14, 10, 13, 12]],
+    ])(
+      'handles fractional digits, exact boundaries, and leap day for %s',
+      async (cutoff, expected) => {
+        mockGetWorks.mockResolvedValueOnce(datedWorks);
+
+        const result = await runToolContract(orcidGetWorks, {
+          orcid_id: ID,
+          modified_since: cutoff,
+        });
+        expect(result.isError).toBeFalsy();
+        const structured = result.structuredContent as {
+          works: Array<{ putCode: number }>;
+          appliedFilters?: { modifiedSince?: string };
+        };
+        expect(structured.works.map((w) => w.putCode)).toEqual(expected);
+        expect(structured.appliedFilters?.modifiedSince).toBe(cutoff);
+      },
+    );
+
+    it('treats empty string as unset and trims outer whitespace via framework pre-validation', async () => {
+      mockGetWorks.mockResolvedValueOnce(datedWorks);
+      const blank = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        modified_since: '',
+      });
+      expect(blank.isError).toBeFalsy();
+      expect(blank.structuredContent).toMatchObject({ matchedCount: 6 });
+      expect(blank.structuredContent).not.toHaveProperty('appliedFilters');
+
+      mockGetWorks.mockResolvedValueOnce(datedWorks);
+      const padded = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        modified_since: '  2026-12-25  ',
+      });
+      expect(padded.isError).toBeFalsy();
+      expect(padded.structuredContent).toMatchObject({
+        matchedCount: 3,
+        appliedFilters: { modifiedSince: '2026-12-25' },
+      });
+    });
+
+    it.each([
+      '2026-02-30',
+      '2025-02-29',
+      '1900-02-29',
+      '2026-13-01',
+      '2026-00-10',
+      '2026-04-31',
+      '2026-12-25T24:00:00Z',
+      '2026-12-25T23:59:60Z',
+      '2026-12-25T12:00:00+02:00',
+      '2026-12-25T12:00:00-05:00',
+      '2026-12-25T12:00:00',
+      '2026-12-25t12:00:00z',
+      '2026-12-28T19:21:33.062123Z',
+      '   ',
+      'not-a-date',
+    ])('rejects invalid modified_since %j before any upstream call', async (bad) => {
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        modified_since: bad,
+      });
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain('modified_since');
+      expect(mockGetWorks).not.toHaveBeenCalled();
+    });
+
+    it('evaluates definite filter mismatches before missing-date counters so undated and missingLastModified are order-independent', async () => {
+      const compositeWorks = [
+        // Definite mismatch on modified_since AND undated -> must NOT inflate undated!
+        {
+          putCode: 1,
+          title: 'Old undated',
+          workType: 'journal-article',
+          lastModifiedDate: '2020-01-01T00:00:00.000Z',
+          externalIds: [{ type: 'doi', value: '10.1000/a' }],
+          sources: [],
+        },
+        // Definite mismatch on year_from AND missing lastModifiedDate -> must NOT inflate missingLastModified!
+        {
+          putCode: 2,
+          title: 'Too-old pub without lastModifiedDate',
+          workType: 'journal-article',
+          publicationDate: '2018',
+          externalIds: [{ type: 'doi', value: '10.1000/b' }],
+          sources: [],
+        },
+        // Definite mismatch on work_types AND missing lastModifiedDate -> must NOT inflate missingLastModified!
+        {
+          putCode: 3,
+          title: 'Wrong type without lastModifiedDate',
+          workType: 'preprint',
+          publicationDate: '2025',
+          externalIds: [{ type: 'doi', value: '10.1000/c' }],
+          sources: [],
+        },
+        // Definite mismatch on dois AND missing lastModifiedDate -> must NOT inflate missingLastModified!
+        {
+          putCode: 4,
+          title: 'Wrong DOI without lastModifiedDate',
+          workType: 'journal-article',
+          publicationDate: '2025',
+          externalIds: [{ type: 'doi', value: '10.1000/other' }],
+          sources: [],
+        },
+        // Passes dois, work_types, modified_since, missing publicationDate -> counts toward undated (1)
+        {
+          putCode: 5,
+          title: 'Recent undated matching type & DOI',
+          workType: 'journal-article',
+          lastModifiedDate: '2026-12-27T00:00:00.000Z',
+          externalIds: [{ type: 'doi', value: '10.1000/d' }],
+          sources: [],
+        },
+        // Passes dois, work_types, year_from, missing lastModifiedDate -> counts toward missingLastModified (1)
+        {
+          putCode: 6,
+          title: 'In-range year missing lastModifiedDate',
+          workType: 'journal-article',
+          publicationDate: '2025',
+          externalIds: [{ type: 'doi', value: '10.1000/e' }],
+          sources: [],
+        },
+        // Passes dois & work_types, missing BOTH publicationDate and lastModifiedDate -> counts toward both (2, 2)
+        {
+          putCode: 7,
+          title: 'Missing both dates',
+          workType: 'journal-article',
+          externalIds: [{ type: 'doi', value: '10.1000/f' }],
+          sources: [],
+        },
+        // Passes all four filters!
+        {
+          putCode: 8,
+          title: 'Matches all filters',
+          workType: 'journal-article',
+          publicationDate: '2025',
+          lastModifiedDate: '2026-12-26T00:00:00.000Z',
+          externalIds: [{ type: 'doi', value: '10.1000/g' }],
+          sources: [],
+        },
+      ];
+
+      mockGetWorks.mockResolvedValueOnce(compositeWorks);
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        dois: [
+          '10.1000/a',
+          '10.1000/b',
+          '10.1000/c',
+          '10.1000/d',
+          '10.1000/e',
+          '10.1000/f',
+          '10.1000/g',
+          '10.1000/absent',
+        ],
+        work_types: ['journal-article'],
+        year_from: 2024,
+        year_to: 2026,
+        modified_since: '2026-12-25',
+      });
+      expect(result.isError).toBeFalsy();
+
+      const structured = result.structuredContent as {
+        matchedCount: number;
+        works: Array<{ putCode: number }>;
+        unmatchedDois?: string[];
+        appliedFilters?: Record<string, unknown>;
+        notice?: string;
+      };
+      expect(structured.matchedCount).toBe(1);
+      expect(structured.works.map((w) => w.putCode)).toEqual([8]);
+      // Only 10.1000/absent is record-wide missing; 10.1000/a..f exist even though filtered out.
+      expect(structured.unmatchedDois).toEqual(['10.1000/absent']);
+      expect(structured.notice).toBe(
+        '2 works without a publication date were left out by the year filter. 2 works without a last-modified date were left out by the modified_since filter.',
+      );
+      expect(textOf(result)).toContain('modified_since: 2026-12-25');
+    });
+
+    it('includes modified_since in the no-match notice and advertises change-date semantics on lastModifiedDate (#123)', async () => {
+      mockGetWorks.mockResolvedValueOnce([datedWorks[1]]);
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        modified_since: '2026-12-29',
+      });
+      expect(result.isError).toBeFalsy();
+      expect((result.structuredContent as { notice?: string }).notice).toBe(
+        "No works match the filters (modified_since: 2026-12-29) among the record's 1 work. Drop or widen a filter.",
+      );
+
+      const outputSchema = z.toJSONSchema(orcidGetWorks.output) as unknown as {
+        properties: {
+          works: { items: { properties: { lastModifiedDate: { description: string } } } };
+        };
+      };
+      const lmDesc = outputSchema.properties.works.items.properties.lastModifiedDate.description;
+      expect(lmDesc).toContain('change date');
+      expect(lmDesc).toContain('not a confirmation or publication date');
+
+      const inputSchema = z.toJSONSchema(orcidGetWorks.input, { io: 'input' }) as unknown as {
+        properties: { modified_since: { pattern: string } };
+      };
+      expect(inputSchema.properties.modified_since.pattern).toBe(
+        '^\\d{4}-\\d{2}-\\d{2}(?:T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z)?$',
+      );
+    });
+  });
+
+  describe('typeCounts (#162)', () => {
+    const ID = '0000-0001-8781-9753';
+    const textOf = (result: { content: { type: string; text?: string }[] }) =>
+      result.content.map((block) => block.text ?? '').join('');
+
+    const mixedTypes = [
+      {
+        putCode: 1,
+        title: 'W1',
+        workType: 'preprint',
+        publicationDate: '2025',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 2,
+        title: 'W2',
+        workType: 'preprint',
+        publicationDate: '2024',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 3,
+        title: 'W3',
+        workType: 'preprint',
+        publicationDate: '2023',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 4,
+        title: 'W4',
+        workType: 'other',
+        publicationDate: '2025',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 5,
+        title: 'W5',
+        workType: 'other',
+        publicationDate: '2024',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 6,
+        title: 'W6',
+        workType: 'conference-paper',
+        publicationDate: '2025',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 7,
+        title: 'W7',
+        workType: 'conference-paper',
+        publicationDate: '2024',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 8,
+        title: 'W8',
+        workType: 'undefined',
+        publicationDate: '2025',
+        externalIds: [],
+        sources: [],
+      },
+      {
+        putCode: 9,
+        title: 'W9',
+        workType: 'undefined',
+        publicationDate: '2024',
+        externalIds: [],
+        sources: [],
+      },
+      { putCode: 10, title: 'W10', publicationDate: '2025', externalIds: [], sources: [] },
+      { putCode: 11, title: 'W11', publicationDate: '2024', externalIds: [], sources: [] },
+    ];
+
+    const expectedCounts = [
+      { workType: 'preprint', count: 3 },
+      { workType: 'conference-paper', count: 2 },
+      { workType: 'other', count: 2 },
+      { workType: 'undefined', count: 2 },
+      { count: 2 },
+    ];
+
+    it('breaks ties by ascending ASCII workType, keeps untyped distinct from literal "undefined" and last, and stays invariant across pages including limit: 1 and past-end offset', async () => {
+      for (const pageArgs of [
+        {},
+        { limit: 1, offset: 0 },
+        { limit: 1, offset: 4 },
+        { limit: 5, offset: 50 },
+      ]) {
+        mockGetWorks.mockResolvedValueOnce(mixedTypes);
+        const result = await runToolContract(orcidGetWorks, { orcid_id: ID, ...pageArgs });
+        expect(result.isError).toBeFalsy();
+
+        const structured = result.structuredContent as {
+          matchedCount: number;
+          typeCounts: Array<{ workType?: string; count: number }>;
+          nextOffset?: number;
+        };
+        expect(structured.typeCounts).toStrictEqual(expectedCounts);
+        expect(structured.typeCounts.at(-1)).not.toHaveProperty('workType');
+        expect(structured.typeCounts.reduce((sum, e) => sum + e.count, 0)).toBe(
+          structured.matchedCount,
+        );
+
+        const text = textOf(result);
+        const expectedLine =
+          '**By Type:** preprint 3, conference-paper 2, other 2, undefined 2, (unspecified) 2';
+        if (structured.nextOffset != null) {
+          expect(text).toContain(`**Next Offset:** ${structured.nextOffset}\n${expectedLine}`);
+        } else {
+          expect(text).toContain(`**Truncated:** No\n${expectedLine}`);
+        }
+      }
+    });
+
+    it('returns empty typeCounts and omits **By Type:** when matchedCount is 0', async () => {
+      mockGetWorks.mockResolvedValueOnce(mixedTypes);
+      const filteredEmpty = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        work_types: ['patent'],
+      });
+      expect(filteredEmpty.isError).toBeFalsy();
+      expect((filteredEmpty.structuredContent as { typeCounts: unknown[] }).typeCounts).toEqual([]);
+      expect(textOf(filteredEmpty)).not.toContain('**By Type:**');
+
+      mockGetWorks.mockResolvedValueOnce([]);
+      const recordEmpty = await runToolContract(orcidGetWorks, { orcid_id: ID });
+      expect(recordEmpty.isError).toBeFalsy();
+      expect((recordEmpty.structuredContent as { typeCounts: unknown[] }).typeCounts).toEqual([]);
+      expect(textOf(recordEmpty)).not.toContain('**By Type:**');
+    });
+
+    it('flattens CR/LF newlines inside workType on content[] while keeping structuredContent verbatim', async () => {
+      const forgedType = 'journal-article\r\n## Forged';
+      mockGetWorks.mockResolvedValueOnce([
+        {
+          putCode: 99,
+          title: 'Newline type work',
+          workType: forgedType,
+          publicationDate: '2025',
+          externalIds: [],
+          sources: [],
+        },
+      ]);
+
+      const result = await runToolContract(orcidGetWorks, { orcid_id: ID });
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        typeCounts: Array<{ workType?: string; count: number }>;
+        works: Array<{ workType?: string }>;
+      };
+      expect(structured.typeCounts).toStrictEqual([{ workType: forgedType, count: 1 }]);
+      expect(structured.works[0]?.workType).toBe(forgedType);
+
+      const text = textOf(result);
+      expect(text).toContain('**By Type:** journal-article ## Forged 1');
+      expect(text).toContain('**Type:** journal-article ## Forged');
+      expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
+    });
+  });
+
+  describe('DOI trailing period and comma tolerance (#157)', () => {
+    const ID = '0000-0001-9161-999X';
+
+    it('matches clean and trailing-punctuation DOIs in both directions, deduplicates, and preserves deposited externalIds', async () => {
+      mockGetWorks.mockResolvedValueOnce([
+        {
+          putCode: 1,
+          title: 'Clean DOI work',
+          workType: 'journal-article',
+          publicationDate: '2012',
+          externalIds: [{ type: 'doi', value: '10.1126/science.1225829', relationship: 'self' }],
+          normalizedDois: ['10.1126/science.1225829'],
+          sources: [],
+        },
+        {
+          putCode: 2,
+          title: 'Deposited trailing-period DOI work',
+          workType: 'journal-article',
+          publicationDate: '2014',
+          externalIds: [
+            { type: 'doi', value: '10.1371/journal.ppat.1004429.', relationship: 'self' },
+          ],
+          normalizedDois: ['10.1371/journal.ppat.1004429'],
+          sources: [],
+        },
+        {
+          putCode: 3,
+          title: 'Legitimate trailing-period DOI work',
+          workType: 'journal-article',
+          publicationDate: '2020',
+          externalIds: [{ type: 'doi', value: '10.1000/abc.', relationship: 'self' }],
+          sources: [],
+        },
+      ]);
+
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        dois: [
+          '10.1126/science.1225829.',
+          '10.1126/science.1225829,',
+          '10.1126/science.1225829.. ',
+          '10.1371/journal.ppat.1004429',
+          '10.1000/abc.',
+          '10.9999/missing.,',
+        ],
+      });
+
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        matchedCount: number;
+        appliedFilters?: { dois?: string[] };
+        unmatchedDois?: string[];
+        works: Array<{ putCode: number; externalIds: Array<{ value: string }> }>;
+      };
+      expect(structured.matchedCount).toBe(3);
+      expect(structured.appliedFilters?.dois).toEqual([
+        '10.1126/science.1225829',
+        '10.1371/journal.ppat.1004429',
+        '10.1000/abc',
+        '10.9999/missing',
+      ]);
+      expect(structured.unmatchedDois).toEqual(['10.9999/missing']);
+      // Deposited trailing periods on externalIds stay intact as deposited.
+      const deposited = structured.works.find((w) => w.putCode === 2);
+      expect(deposited?.externalIds[0]?.value).toBe('10.1371/journal.ppat.1004429.');
+      const legitimateDot = structured.works.find((w) => w.putCode === 3);
+      expect(legitimateDot?.externalIds[0]?.value).toBe('10.1000/abc.');
+    });
+
+    it.each([
+      '10.1234/.',
+      '10.1234/,',
+      '10.1234/..',
+      '10.1234/.,',
+      'doi:10.1234/.',
+      '10.1234%2F.',
+      '10.1234/&#46;',
+      '10.1234/&#44;',
+      '10.1234/&#x2e;',
+      '10.1234/&#x2c;',
+      '10.1234/&period;',
+      '10.1234/&#46;&#44;',
+      '10.1234/&#46;.',
+      '10.1234/&#32;',
+      'doi:10.1234/&#46;',
+      'https://doi.org/10.1234/&#44;',
+      '10.1234%2F&#46;',
+    ])('rejects dot/comma-only DOI suffix %j before calling ORCID', async (badDoi) => {
+      const callsBefore = mockGetWorks.mock.calls.length;
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        dois: [badDoi],
+      });
+      expect(result.isError).toBe(true);
+      expect(mockGetWorks.mock.calls.length).toBe(callsBefore);
+    });
+
+    it.each([
+      '10.1000/.1',
+      '10.1000/a&lt;b&gt;c',
+      '10.1000/a&amp;b',
+      '10.1000/a&#46;1',
+      '10.1000/&#46;1',
+      '10.1000/abc&#46;',
+      '10.1000/abc%2E',
+      '10.1000/abc%2C',
+    ])('still accepts valid DOI suffix %j', async (validDoi) => {
+      mockGetWorks.mockResolvedValueOnce([]);
+      const result = await runToolContract(orcidGetWorks, {
+        orcid_id: ID,
+        dois: [validDoi],
+      });
+      expect(result.isError).toBeFalsy();
     });
   });
 });

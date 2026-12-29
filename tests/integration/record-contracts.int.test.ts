@@ -57,15 +57,29 @@ toolContractSuite(orcidGetProfile, {
       },
       assert: (result) => {
         const structured = result.structuredContent as {
-          externalIdentifiers: { type: string; value: string }[];
+          externalIdentifiers: {
+            type: string;
+            value: string;
+            sources: { name?: string; assertionOriginName?: string; selfAsserted: boolean }[];
+          }[];
         };
         expect(structured.externalIdentifiers[0]).toMatchObject({
           type: 'Scopus Author ID',
           value: '6603342255',
+          sources: [
+            {
+              name: 'Scopus - Elsevier',
+              assertionOriginName: 'Jennifer Doudna',
+              selfAsserted: true,
+            },
+          ],
         });
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
         expect(text).toContain(
           '**Credit Name:** Jennifer A. Doudna\n**Other Names:** Josiah Stinkney Carberry, J. Carberry, J. S. Carberry\n**ORCID URI:**',
+        );
+        expect(text).toContain(
+          '- **Scopus Author ID:** 6603342255 (https://www.scopus.com/authid/detail.uri?authorId=6603342255) [self], source: Jennifer Doudna via Scopus - Elsevier (self-asserted)',
         );
         // Every section is populated, so no empty-section notice reaches either surface.
         expect(result.structuredContent).not.toHaveProperty('notice');
@@ -263,8 +277,14 @@ describe('orcid_get_work_detail upstream rate limit, through the real service', 
     expect(envelope.message).toBe(
       `ORCID bulk works endpoint is rate-limited for ${RATE_LIMITED_ID}.`,
     );
-    // httpErrorFromResponse sets retryAfter from the header and no retryable flag for a 429.
-    expect(envelope.data).toStrictEqual({ retryAfter: '120' });
+    // httpErrorFromResponse sets retryAfter from the header as whole seconds and no retryable flag for a 429;
+    // the tool boundary adds the default upstream recovery hint (#894).
+    expect(envelope.data).toStrictEqual({
+      retryAfter: 120,
+      recovery: {
+        hint: 'A request limit was reached. Wait 120 seconds before repeating this call, and send fewer calls at once.',
+      },
+    });
     const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
     expect(text).not.toContain('203.0.113.7');
     expect(text).not.toContain('/works/');
@@ -466,7 +486,7 @@ describe('orcid_get_profile include_history, through the real service (#87)', ()
     expect(off.urls).toHaveLength(4);
     expect(envelopeOf(on.result)).toMatchObject({
       code: JsonRpcErrorCode.ServiceUnavailable,
-      data: { retryAfter: '1' },
+      data: { retryAfter: 1 },
     });
     expect(envelopeOf(on.result)).toStrictEqual(envelopeOf(off.result));
   });
@@ -801,6 +821,564 @@ describe('works translatedTitle and newest-first order through the real service 
     ]);
     expect(resourceResult.works[0]).toMatchObject({
       translatedTitle: { value: 'Precision positioning system and devices', language: 'pt' },
+    });
+  });
+});
+
+describe('orcid_get_profile external identifier sources, through the real service (#160)', () => {
+  const BASE = getServerConfig().orcidApiBaseUrl.replace(/\/$/, '');
+  const STEINEGGER_ID = '0000-0001-8781-9753';
+  const DEPRECATED_ID = '0000-0002-7759-8499';
+  const PRIMARY_ID = '0000-0001-8143-9338';
+
+  const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+
+  /** Live external-identifiers block of 0000-0001-8781-9753, plus null and omitted source cases. */
+  const steineggerPersonPayload = {
+    name: { 'given-names': { value: 'Martin' }, 'family-name': { value: 'Steinegger' } },
+    'external-identifiers': {
+      'external-identifier': [
+        {
+          source: {
+            'source-orcid': null,
+            'source-client-id': {
+              uri: 'https://orcid.org/client/0000-0002-5982-8983',
+              path: '0000-0002-5982-8983',
+              host: 'orcid.org',
+            },
+            'source-name': { value: 'Scopus - Elsevier' },
+            'assertion-origin-orcid': {
+              uri: `https://orcid.org/${STEINEGGER_ID}`,
+              path: STEINEGGER_ID,
+              host: 'orcid.org',
+            },
+            'assertion-origin-client-id': null,
+            'assertion-origin-name': { value: 'Martin Steinegger' },
+          },
+          'external-id-type': 'Scopus Author ID',
+          'external-id-value': '55820768400',
+          'external-id-url': {
+            value:
+              'http://www.scopus.com/inward/authorDetails.url?authorID=55820768400&partnerID=MN8TOARS',
+          },
+          'external-id-relationship': 'self',
+        },
+        {
+          source: {
+            'source-orcid': null,
+            'source-client-id': {
+              uri: 'https://orcid.org/client/APP-1DSJAQCZ1PW1VN5X',
+              path: 'APP-1DSJAQCZ1PW1VN5X',
+              host: 'orcid.org',
+            },
+            'source-name': { value: 'Web of Science Researcher Profile Sync' },
+            'assertion-origin-orcid': null,
+            'assertion-origin-client-id': null,
+            'assertion-origin-name': null,
+          },
+          'external-id-type': 'ResearcherID',
+          'external-id-value': 'ABD-6525-2021',
+          'external-id-url': {
+            value: 'https://www.webofscience.com/wos/author/record/ABD-6525-2021',
+          },
+          'external-id-relationship': 'self',
+        },
+        {
+          source: null,
+          'external-id-type': 'Loop profile',
+          'external-id-value': '106537',
+          'external-id-relationship': 'self',
+        },
+        {
+          'external-id-type': 'ISNI',
+          'external-id-value': '0000000123456789',
+        },
+      ],
+    },
+  };
+
+  /** Live external-identifiers block of primary 0000-0001-8143-9338 (merged from 0000-0002-7759-8499). */
+  const primaryPersonPayload = {
+    name: { 'given-names': { value: 'Hossein Ali' }, 'family-name': { value: 'Khonakdar' } },
+    'external-identifiers': {
+      'external-identifier': [
+        {
+          source: {
+            'source-orcid': null,
+            'source-client-id': {
+              uri: 'https://orcid.org/client/0000-0002-5982-8983',
+              path: '0000-0002-5982-8983',
+              host: 'orcid.org',
+            },
+            'source-name': { value: 'Scopus - Elsevier' },
+            'assertion-origin-orcid': {
+              uri: `https://orcid.org/${PRIMARY_ID}`,
+              path: PRIMARY_ID,
+              host: 'orcid.org',
+            },
+            'assertion-origin-client-id': null,
+            'assertion-origin-name': { value: 'Hossein Ali Khonakdar' },
+          },
+          'external-id-type': 'Scopus Author ID',
+          'external-id-value': '57220401072',
+          'external-id-url': {
+            value:
+              'http://www.scopus.com/inward/authorDetails.url?authorID=57220401072&partnerID=MN8TOARS',
+          },
+          'external-id-relationship': 'self',
+        },
+        {
+          source: {
+            'source-orcid': null,
+            'source-client-id': {
+              uri: 'https://orcid.org/client/0000-0003-1377-5676',
+              path: '0000-0003-1377-5676',
+              host: 'orcid.org',
+            },
+            'source-name': { value: 'ResearcherID' },
+            'assertion-origin-orcid': {
+              uri: `https://orcid.org/${PRIMARY_ID}`,
+              path: PRIMARY_ID,
+              host: 'orcid.org',
+            },
+            'assertion-origin-client-id': null,
+            'assertion-origin-name': { value: 'Hossein Ali Khonakdar' },
+          },
+          'external-id-type': 'ResearcherID',
+          'external-id-value': 'T-2434-2017',
+          'external-id-url': { value: 'http://www.researcherid.com/rid/T-2434-2017' },
+          'external-id-relationship': 'self',
+        },
+      ],
+    },
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    [false, 'person', steineggerPersonPayload],
+    [true, 'record', { history: { claimed: true }, person: steineggerPersonPayload }],
+  ] as const)(
+    'returns external-identifier sources on both surfaces for include_history=%s in one request',
+    async (includeHistory, endpoint, payload) => {
+      const fetchMock = vi.fn(async (_url: string) => Response.json(payload));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await runToolContract(orcidGetProfile, {
+        orcid_id: STEINEGGER_ID,
+        include_history: includeHistory,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        `${BASE}/${STEINEGGER_ID}/${endpoint}`,
+      ]);
+      const structured = result.structuredContent as {
+        externalIdentifiers: Array<{
+          type: string;
+          value: string;
+          sources: Array<{ name?: string; assertionOriginName?: string; selfAsserted: boolean }>;
+        }>;
+      };
+      expect(structured.externalIdentifiers).toStrictEqual([
+        {
+          type: 'Scopus Author ID',
+          value: '55820768400',
+          url: 'http://www.scopus.com/inward/authorDetails.url?authorID=55820768400&partnerID=MN8TOARS',
+          relationship: 'self',
+          sources: [
+            {
+              name: 'Scopus - Elsevier',
+              assertionOriginName: 'Martin Steinegger',
+              selfAsserted: true,
+            },
+          ],
+        },
+        {
+          type: 'ResearcherID',
+          value: 'ABD-6525-2021',
+          url: 'https://www.webofscience.com/wos/author/record/ABD-6525-2021',
+          relationship: 'self',
+          sources: [{ name: 'Web of Science Researcher Profile Sync', selfAsserted: false }],
+        },
+        {
+          type: 'Loop profile',
+          value: '106537',
+          relationship: 'self',
+          sources: [],
+        },
+        {
+          type: 'ISNI',
+          value: '0000000123456789',
+          sources: [],
+        },
+      ]);
+
+      const text = textOf(result);
+      expect(text).toContain(
+        '- **Scopus Author ID:** 55820768400 (http://www.scopus.com/inward/authorDetails.url?authorID=55820768400&partnerID=MN8TOARS) [self], source: Martin Steinegger via Scopus - Elsevier (self-asserted)',
+      );
+      expect(text).toContain(
+        '- **ResearcherID:** ABD-6525-2021 (https://www.webofscience.com/wos/author/record/ABD-6525-2021) [self], source: Web of Science Researcher Profile Sync',
+      );
+      expect(text).toContain('- **Loop profile:** 106537 [self]\n- **ISNI:** 0000000123456789');
+      expect(text).not.toContain('**Loop profile:** 106537 [self], source:');
+      expect(text).not.toContain('**ISNI:** 0000000123456789, source:');
+    },
+  );
+
+  it.each([
+    [false, 'person', primaryPersonPayload],
+    [true, 'record', { history: { claimed: true }, person: primaryPersonPayload }],
+  ] as const)(
+    'evaluates external-identifier selfAsserted against the post-redirect primary iD for include_history=%s',
+    async (includeHistory, endpoint, payload) => {
+      const fetchMock = vi.fn(async (_url: string) => {
+        const response = Response.json(payload);
+        Object.defineProperties(response, {
+          redirected: { value: true },
+          url: { value: `${BASE}/${PRIMARY_ID}/${endpoint}` },
+        });
+        return response;
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await runToolContract(orcidGetProfile, {
+        orcid_id: DEPRECATED_ID,
+        include_history: includeHistory,
+      });
+
+      expect(result.isError).toBeFalsy();
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        `${BASE}/${DEPRECATED_ID}/${endpoint}`,
+      ]);
+      const structured = result.structuredContent as {
+        orcidId: string;
+        externalIdentifiers: Array<{
+          type: string;
+          value: string;
+          sources: Array<{ name?: string; assertionOriginName?: string; selfAsserted: boolean }>;
+        }>;
+      };
+      expect(structured.orcidId).toBe(PRIMARY_ID);
+      expect(structured.externalIdentifiers).toStrictEqual([
+        {
+          type: 'Scopus Author ID',
+          value: '57220401072',
+          url: 'http://www.scopus.com/inward/authorDetails.url?authorID=57220401072&partnerID=MN8TOARS',
+          relationship: 'self',
+          sources: [
+            {
+              name: 'Scopus - Elsevier',
+              assertionOriginName: 'Hossein Ali Khonakdar',
+              selfAsserted: true,
+            },
+          ],
+        },
+        {
+          type: 'ResearcherID',
+          value: 'T-2434-2017',
+          url: 'http://www.researcherid.com/rid/T-2434-2017',
+          relationship: 'self',
+          sources: [
+            {
+              name: 'ResearcherID',
+              assertionOriginName: 'Hossein Ali Khonakdar',
+              selfAsserted: true,
+            },
+          ],
+        },
+      ]);
+      const text = textOf(result);
+      expect(text).toContain('source: Hossein Ali Khonakdar via Scopus - Elsevier (self-asserted)');
+      expect(text).toContain('source: Hossein Ali Khonakdar via ResearcherID (self-asserted)');
+    },
+  );
+
+  it('strips deactivation-placeholder source names and flattens CR/LF source names through the full upstream seam', async () => {
+    const PLACEHOLDER = 'Given Names Deactivated Family Name Deactivated';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          name: { 'given-names': { value: 'Alice' }, 'family-name': { value: 'Tester' } },
+          'external-identifiers': {
+            'external-identifier': [
+              {
+                'external-id-type': 'Scopus Author ID',
+                'external-id-value': '100',
+                source: {
+                  'source-orcid': { path: STEINEGGER_ID },
+                  'source-name': { value: PLACEHOLDER },
+                },
+              },
+              {
+                'external-id-type': 'ResearcherID',
+                'external-id-value': '200',
+                source: {
+                  'source-client-id': { path: 'APP-TEST' },
+                  'source-name': { value: 'Member\r\n## Forged' },
+                  'assertion-origin-orcid': { path: STEINEGGER_ID },
+                  'assertion-origin-name': { value: 'Alice\n## Forged' },
+                },
+              },
+            ],
+          },
+        }),
+      ),
+    );
+
+    const result = await runToolContract(orcidGetProfile, { orcid_id: STEINEGGER_ID });
+    expect(result.isError).toBeFalsy();
+    const structured = result.structuredContent as {
+      externalIdentifiers: Array<{
+        sources: Array<{ name?: string; assertionOriginName?: string; selfAsserted: boolean }>;
+      }>;
+    };
+    expect(structured.externalIdentifiers[0]?.sources).toStrictEqual([{ selfAsserted: true }]);
+    expect(structured.externalIdentifiers[1]?.sources).toStrictEqual([
+      { name: 'Member\r\n## Forged', assertionOriginName: 'Alice\n## Forged', selfAsserted: true },
+    ]);
+
+    const text = textOf(result);
+    expect(text).not.toContain(PLACEHOLDER);
+    expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
+    expect(text).toContain('- **Scopus Author ID:** 100, source: (unnamed source) (self-asserted)');
+    expect(text).toContain(
+      '- **ResearcherID:** 200, source: Alice ## Forged via Member ## Forged (self-asserted)',
+    );
+  });
+
+  it('handles a sparse /person payload and rejects a malformed external-identifier source once', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => Response.json({ name: null })),
+    );
+    const sparse = await runToolContract(orcidGetProfile, { orcid_id: STEINEGGER_ID });
+    expect(sparse.isError).toBeFalsy();
+    expect(
+      (sparse.structuredContent as { externalIdentifiers: unknown[] }).externalIdentifiers,
+    ).toEqual([]);
+
+    const badFetch = vi.fn(async () =>
+      Response.json({
+        'external-identifiers': {
+          'external-identifier': [
+            {
+              'external-id-type': 'Scopus Author ID',
+              'external-id-value': '55820768400',
+              source: { 'source-name': { value: 42 } },
+            },
+          ],
+        },
+      }),
+    );
+    vi.stubGlobal('fetch', badFetch);
+    const bad = await runToolContract(orcidGetProfile, { orcid_id: STEINEGGER_ID });
+    expect(bad.isError).toBe(true);
+    expect(badFetch).toHaveBeenCalledTimes(1);
+    expect(bad.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'invalid_upstream_response', retryable: false },
+      },
+    });
+  });
+});
+
+describe('works lastModifiedDate, modified_since, and typeCounts through the real service (#161, #162)', () => {
+  const BASE = getServerConfig().orcidApiBaseUrl.replace(/\/$/, '');
+  const ID = '0000-0003-3632-5512';
+  const textOf = (result: Awaited<ReturnType<typeof runToolContract>>) =>
+    result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+
+  /**
+   * Real-shape `/works` payload combining live multi-deposit `165310311` (older preferred deposit
+   * vs newer non-preferred deposit), live undated recent `238046792`, tied work types, an
+   * untyped work, a literal `'undefined'` work type, and a sparse group lacking timestamps.
+   */
+  const worksPayload = {
+    'last-modified-date': { value: 1_798_359_403_309 },
+    group: [
+      {
+        'last-modified-date': { value: 1_797_984_235_298 },
+        'work-summary': [
+          {
+            'put-code': 165310311,
+            title: {
+              title: { value: 'What can we learn from over 100,000 Escherichia coli genomes?' },
+            },
+            type: 'other',
+            'publication-date': { year: { value: '2019' }, month: null, day: null },
+            'last-modified-date': { value: 1_723_411_863_378 },
+          },
+          {
+            'put-code': 189696388,
+            title: {
+              title: { value: 'What can we learn from over 100,000 Escherichia coli genomes?' },
+            },
+            type: 'preprint',
+            'publication-date': null,
+            'last-modified-date': { value: 1_797_984_235_298 },
+          },
+        ],
+      },
+      {
+        'last-modified-date': { value: 1_798_359_403_309 },
+        'work-summary': [
+          {
+            'put-code': 238046792,
+            title: { title: { value: 'Nucleolin as a Crucial Player in Head and Neck Cancer' } },
+            type: 'journal-article',
+            'publication-date': null,
+            'last-modified-date': { value: 1_798_359_403_309 },
+          },
+        ],
+      },
+      {
+        'last-modified-date': { value: 1_700_000_000_000 },
+        'work-summary': [
+          {
+            'put-code': 301,
+            title: { title: { value: 'Older preprint' } },
+            type: 'preprint',
+            'publication-date': { year: { value: '2024' } },
+            'last-modified-date': { value: 1_700_000_000_000 },
+          },
+        ],
+      },
+      {
+        'last-modified-date': { value: 1_700_000_000_000 },
+        'work-summary': [
+          {
+            'put-code': 302,
+            title: { title: { value: 'Literal undefined type' } },
+            type: 'undefined',
+            'publication-date': { year: { value: '2023' } },
+            'last-modified-date': { value: 1_700_000_000_000 },
+          },
+        ],
+      },
+      {
+        'last-modified-date': null,
+        'work-summary': [
+          {
+            'put-code': 303,
+            title: { title: { value: 'Sparse untyped without last-modified-date' } },
+            'last-modified-date': null,
+          },
+        ],
+      },
+    ],
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('extracts multi-deposit max lastModifiedDate, filters by modified_since, computes deterministic typeCounts across limit: 1, and hits /works once', async () => {
+    const fetchMock = vi.fn(async (_url: string) => Response.json(worksPayload));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const filtered = await runToolContract(orcidGetWorks, {
+      orcid_id: ID,
+      modified_since: '2026-12-23',
+      limit: 1,
+    });
+    expect(filtered.isError).toBeFalsy();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${BASE}/${ID}/works`]);
+
+    const structured = filtered.structuredContent as {
+      workCount: number;
+      matchedCount: number;
+      returnedCount: number;
+      nextOffset?: number;
+      typeCounts: Array<{ workType?: string; count: number }>;
+      works: Array<{ putCode: number; lastModifiedDate?: string }>;
+      appliedFilters?: { modifiedSince?: string };
+      notice?: string;
+    };
+    expect(structured.workCount).toBe(5);
+    expect(structured.matchedCount).toBe(2);
+    expect(structured.returnedCount).toBe(1);
+    expect(structured.nextOffset).toBe(1);
+    // 2019 work (165310311) sorts ahead of undated work (238046792), using max deposit timestamp.
+    expect(structured.works).toMatchObject([
+      { putCode: 165310311, lastModifiedDate: '2026-12-23T00:03:55.298Z' },
+    ]);
+    // Tie at count 1 broken ascending ASCII: journal-article before other.
+    expect(structured.typeCounts).toStrictEqual([
+      { workType: 'journal-article', count: 1 },
+      { workType: 'other', count: 1 },
+    ]);
+    expect(structured.typeCounts.reduce((s, e) => s + e.count, 0)).toBe(structured.matchedCount);
+    expect(structured.appliedFilters).toStrictEqual({ modifiedSince: '2026-12-23' });
+    expect(structured.notice).toBe(
+      '1 work without a last-modified date was left out by the modified_since filter.',
+    );
+
+    const text = textOf(filtered);
+    expect(text).toContain('**Next Offset:** 1\n**By Type:** journal-article 1, other 1');
+    expect(text).toContain('**Date:** 2019\n**Last Modified:** 2026-12-23T00:03:55.298Z');
+
+    // Unfiltered call proves all 5 distinct types (1 each) sort ascending with untyped last,
+    // and keeps literal 'undefined' separate from untyped.
+    const all = await runToolContract(orcidGetWorks, { orcid_id: ID });
+    expect(all.isError).toBeFalsy();
+    expect(
+      (all.structuredContent as { typeCounts: Array<{ workType?: string; count: number }> })
+        .typeCounts,
+    ).toStrictEqual([
+      { workType: 'journal-article', count: 1 },
+      { workType: 'other', count: 1 },
+      { workType: 'preprint', count: 1 },
+      { workType: 'undefined', count: 1 },
+      { count: 1 },
+    ]);
+    expect(textOf(all)).toContain(
+      '**By Type:** journal-article 1, other 1, preprint 1, undefined 1, (unspecified) 1',
+    );
+
+    // Works resource over the same payload omits lastModifiedDate and typeCounts.
+    const ctx = createMockContext({ errors: researcherWorksResource.errors });
+    const resourceResult = await researcherWorksResource.handler({ orcid_id: ID }, ctx);
+    expect(resourceResult).not.toHaveProperty('typeCounts');
+    for (const w of resourceResult.works) {
+      expect(w).not.toHaveProperty('lastModifiedDate');
+    }
+  });
+
+  it('rejects invalid modified_since before I/O and rejects malformed upstream last-modified-date once', async () => {
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        group: [
+          {
+            'last-modified-date': { value: 'not-a-timestamp' },
+            'work-summary': [{ 'put-code': 1 }],
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const invalidInput = await runToolContract(orcidGetWorks, {
+      orcid_id: ID,
+      modified_since: '2026-02-30',
+    });
+    expect(invalidInput.isError).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const badUpstream = await runToolContract(orcidGetWorks, { orcid_id: ID });
+    expect(badUpstream.isError).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(badUpstream.structuredContent).toMatchObject({
+      error: {
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: { reason: 'invalid_upstream_response', retryable: false },
+      },
     });
   });
 });

@@ -15,6 +15,7 @@ import {
   escapeSolrValue,
   fullNameSpellings,
   grantNumberMatcher,
+  hasValidDoiSuffix,
   ISSN_INPUT_PATTERN,
   ISSN_PATTERN,
   isExclusionOnlyQuery,
@@ -27,8 +28,10 @@ import {
   normalizeDoi,
   normalizeIssn,
   normalizeRorId,
+  PMID_INPUT_PATTERN,
   personalNameExtras,
   phraseSpellings,
+  pmidSelfClause,
   ROR_ID_PATTERN,
   splitNameWords,
   stripIdentifierPrefix,
@@ -369,8 +372,45 @@ describe('stripIdentifierPrefix', () => {
     ['PMID: 22745249'],
     ['pmid:22745249'],
     [' 22745249 '],
+    ['https://pubmed.ncbi.nlm.nih.gov/ 22745249'],
+    ['PubMed: 23822820'],
+    ['PubMed:23822820'],
+    ['PubMed ID: 23822820'],
+    ['PubMed-ID: 23822820'],
+    ['PubMedID: 23822820'],
+    ['PubMed PMID: 23822820'],
+    ['PubMed PMID 23822820'],
+    ['PubMed ID 23822820'],
+    ['PubMed 23822820'],
+    ['PMID 24438108'],
+    ['pmid  24438108'],
+    ['22745249.'],
+    [' 22745249. '],
+    ['PubMed: 23822820.'],
+    ['PubMed PMID: 23822820. '],
   ])('reduces PMID %j to the bare identifier', (value) => {
-    expect(stripIdentifierPrefix('pmid', value)).toBe('22745249');
+    const expected = /\d+/.exec(value)![0];
+    expect(PMID_INPUT_PATTERN.test(value)).toBe(true);
+    expect(stripIdentifierPrefix('pmid', value)).toBe(expected);
+  });
+
+  it.each([
+    'PMID:',
+    'PMID',
+    'PubMed:',
+    'PubMed',
+    'PubMed ID:',
+    'PubMed-ID:',
+    'PubMed PMID:',
+    'PMC3286950',
+    '123 OR y',
+    '22745249.5',
+    '22745249..',
+    '22745249.?a=b',
+    'PMID:PMID:22745249',
+    'PMID24438108',
+  ])('rejects invalid PMID input %j', (value) => {
+    expect(PMID_INPUT_PATTERN.test(value)).toBe(false);
   });
 
   it("applies each kind's prefixes only to that kind", () => {
@@ -388,6 +428,10 @@ describe('stripIdentifierPrefix', () => {
     ['pmid', 'https://pubmed.ncbi.nlm.nih.gov/'],
     ['pmid', 'https://www.ncbi.nlm.nih.gov/pubmed/'],
     ['pmid', 'PMID:'],
+    ['pmid', 'PubMed:'],
+    ['pmid', 'PubMed ID:'],
+    ['pmid', 'PubMed-ID:'],
+    ['pmid', 'PubMed PMID:'],
     ['pmid', 'https://pubmed.ncbi.nlm.nih.gov/?term=crispr'],
     ['doi', ''],
     ['pmid', '   '],
@@ -593,18 +637,145 @@ describe('doiSelfClause (#84)', () => {
     return end;
   }
 
+  describe('trailing period and comma tolerance (#157)', () => {
+    it.each([
+      ['10.1126/science.1225829.', '10.1126/science.1225829'],
+      ['10.1126/science.1225829,', '10.1126/science.1225829'],
+      ['10.1126/science.1225829..', '10.1126/science.1225829'],
+      ['10.1126/science.1225829.,', '10.1126/science.1225829'],
+      ['10.1126/science.1225829. ', '10.1126/science.1225829'],
+      [' https://doi.org/10.1126/SCIENCE.1225829., ', '10.1126/SCIENCE.1225829'],
+      ['doi:10.1177%2F002248718303400302.,', '10.1177/002248718303400302'],
+      ['10.1000/.1', '10.1000/.1'],
+      ['10.1000/.1.', '10.1000/.1'],
+      ['10.1000/abc.', '10.1000/abc'],
+    ])('strips trailing period/comma from %j to %j', (value, expected) => {
+      expect(DOI_INPUT_PATTERN.test(value)).toBe(true);
+      expect(DOI_VALUE_PATTERN.test(value)).toBe(true);
+      expect(stripIdentifierPrefix('doi', value)).toBe(expected);
+      expect(normalizeDoi(value)).toBe(expected.toLowerCase());
+      expect(doiInputClause(value)).toBe(doiInputClause(expected));
+      expect(doiInputClause(value, 'typed')).toBe(doiInputClause(expected, 'typed'));
+    });
+
+    it.each([
+      '10.1000/abc;',
+      '10.1000/abc)',
+      '10.1000/abc>',
+      '10.1000/abc%2E',
+      '10.1000/abc%2C',
+      '10.1000/abc%2e',
+      '10.1000/abc%2c',
+    ])('keeps non-period/comma trailing punctuation and percent escapes literal in %j', (value) => {
+      expect(DOI_INPUT_PATTERN.test(value)).toBe(true);
+      expect(DOI_VALUE_PATTERN.test(value)).toBe(true);
+      expect(stripIdentifierPrefix('doi', value)).toBe(value);
+      expect(normalizeDoi(value)).toBe(value.toLowerCase());
+    });
+
+    it.each([
+      '10.1234/.',
+      '10.1234/,',
+      '10.1234/..',
+      '10.1234/.,',
+      '10.1234/.,.',
+      'doi:10.1234/.',
+      'https://doi.org/10.1234/,',
+      '10.1234%2F.',
+      '10.1234%2f,',
+    ])('rejects dot/comma-only DOI suffix %j', (value) => {
+      expect(DOI_INPUT_PATTERN.test(value)).toBe(false);
+      expect(DOI_VALUE_PATTERN.test(value)).toBe(false);
+      expect(hasValidDoiSuffix(value)).toBe(false);
+    });
+
+    it.each([
+      '10.1234/&#46;',
+      '10.1234/&#44;',
+      '10.1234/&#x2e;',
+      '10.1234/&#x2E;',
+      '10.1234/&#x2c;',
+      '10.1234/&period;',
+      '10.1234/&comma;',
+      '10.1234/&amp;#46;',
+      '10.1234/&#46;&#44;',
+      '10.1234/&#46;.',
+      '10.1234/&#32;',
+      '10.1234/&#x20;',
+      '10.1234/&nbsp;',
+      '10.1234/&#32;.',
+      '10.1234/&#32;.&#32;.',
+      'doi:10.1234/&#46;',
+      'https://doi.org/10.1234/&#44;',
+      '10.1234%2F&#46;',
+    ])(
+      'rejects entity-encoded empty/dot/comma/space-only DOI suffix %j via hasValidDoiSuffix',
+      (value) => {
+        expect(hasValidDoiSuffix(value)).toBe(false);
+      },
+    );
+
+    it.each([
+      '10.1000/a&lt;b&gt;c',
+      '10.1000/a&amp;b',
+      '10.1000/a&#46;1',
+      '10.1000/&#46;1',
+      '10.1000/abc&#46;',
+      '10.1000/abc%2E',
+      '10.1000/abc%2C',
+      '10.1000/abc;',
+      '10.1000/abc)',
+      '10.1000/abc>',
+      '10.1000/.1',
+      '10.1177%2F002248718303400302',
+    ])('accepts valid DOI %j via hasValidDoiSuffix', (value) => {
+      expect(DOI_INPUT_PATTERN.test(value)).toBe(true);
+      expect(DOI_VALUE_PATTERN.test(value)).toBe(true);
+      expect(hasValidDoiSuffix(value)).toBe(true);
+    });
+
+    it('matches deposited trailing period/comma in both all and typed spellings', () => {
+      for (const spelling of ['all', 'typed'] as const) {
+        const clause = doiInputClause('10.1371/journal.ppat.1004429', spelling);
+        expect(matches(clause, '10.1371/journal.ppat.1004429')).toBe(true);
+        expect(matches(clause, '10.1371/journal.ppat.1004429.')).toBe(true);
+        expect(matches(clause, '10.1371/journal.ppat.1004429,')).toBe(true);
+        expect(matches(clause, '10.1371/journal.ppat.1004429.,')).toBe(true);
+        expect(matches(clause, '10.1371/journal.ppat.1004429.v1')).toBe(false);
+        expect(matches(clause, '10.1371/journal.ppat.1004429;')).toBe(false);
+      }
+      // A DOI legitimately ending in `.` still matches itself in both spellings.
+      expect(matches(doiInputClause('10.1000/abc.'), '10.1000/abc.')).toBe(true);
+      expect(matches(doiInputClause('10.1000/abc.', 'typed'), '10.1000/abc.')).toBe(true);
+    });
+    it('strips trailing period/comma on combined URL, percent-encoded slash, and uppercase forms', () => {
+      const value = ' https://doi.org/10.1126%2FSCIENCE.1225829., ';
+      expect(DOI_INPUT_PATTERN.test(value)).toBe(true);
+      expect(DOI_VALUE_PATTERN.test(value)).toBe(true);
+      expect(stripIdentifierPrefix('doi', value)).toBe('10.1126/SCIENCE.1225829');
+      expect(normalizeDoi(value)).toBe('10.1126/science.1225829');
+      expect(doiInputClause(value)).toBe(doiInputClause('10.1126/science.1225829'));
+      expect(doiInputClause(value, 'typed')).toBe(
+        doiInputClause('10.1126/science.1225829', 'typed'),
+      );
+      expect(doiInputClause('10.1000%2Fa%2Fb%3Cc.,', 'typed')).toBe(
+        doiSelfClause('10.1000/a%2Fb%3Cc', 'typed'),
+      );
+    });
+  });
+
   it('compiles the DOI to one regex: two-case letters, escaped punctuation, optional prefix', () => {
     expect(doiSelfClause('10.1088/1361-648X/aab193')).toBe(
-      String.raw`doi-self:/${PREFIX}10\.1088${SLASH}1361\-648[xX]${SLASH}[aA][aA][bB]193/`,
+      String.raw`doi-self:/${PREFIX}10\.1088${SLASH}1361\-648[xX]${SLASH}[aA][aA][bB]193[.,]*/`,
     );
   });
 
   it('compiles each stored spelling of DOI punctuation into one group per character (#121)', () => {
     expect(doiSelfClause('10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U')).toBe(
-      String.raw`doi-self:/${PREFIX}10\.1002${SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1097\-4644(\(|\%28)20000201(\)|\%29)76(\:|\%3[aA])2(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)194(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[jJ][cC][bB]4(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[uU]/`,
+      String.raw`doi-self:/${PREFIX}10\.1002${SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1097\-4644(\(|\%28)20000201(\)|\%29)76(\:|\%3[aA])2(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)194(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[jJ][cC][bB]4(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[uU][.,]*/`,
     );
     expect(doiSelfClause('10.1000/#&[x]')).toBe(
-      String.raw`doi-self:/${PREFIX}10\.1000${SLASH}(\#|\%23)\&(amp\;)*(\[|\%5[bB])[xX](\]|\%5[dD])/`,
+      String.raw`doi-self:/${PREFIX}10\.1000${SLASH}(\#|\%23)\&(amp\;)*(\[|\%5[bB])[xX](\]|\%5[dD])[.,]*/`,
     );
   });
 
@@ -715,12 +886,14 @@ describe('doiSelfClause (#84)', () => {
 
   it('writes a backslash as a class, so the term never ends in a backslash', () => {
     expect(doiSelfClause('10.1000/x\\')).toBe(
-      String.raw`doi-self:/${PREFIX}10\.1000${SLASH}[xX][\\]/`,
+      String.raw`doi-self:/${PREFIX}10\.1000${SLASH}[xX][\\][.,]*/`,
     );
   });
 
   it('escapes non-ASCII characters and leaves their case alone', () => {
-    expect(doiSelfClause('10.1000/é')).toBe(String.raw`doi-self:/${PREFIX}10\.1000${SLASH}\é/`);
+    expect(doiSelfClause('10.1000/é')).toBe(
+      String.raw`doi-self:/${PREFIX}10\.1000${SLASH}\é[.,]*/`,
+    );
     expect(matches(doiSelfClause('10.1000/é'), '10.1000/É')).toBe(false);
   });
 
@@ -728,7 +901,7 @@ describe('doiSelfClause (#84)', () => {
     const SICI = '10.1002/(SICI)1097-4644(20000201)76:2<194::AID-JCB4>3.0.CO;2-U';
 
     /** The typed clause: every character as itself, letters in both cases. */
-    const TYPED_SICI = String.raw`doi-self:/${PREFIX}10\.1002\/\([sS][iI][cC][iI]\)1097\-4644\(20000201\)76\:2\<194\:\:[aA][iI][dD]\-[jJ][cC][bB]4\>3\.0\.[cC][oO]\;2\-[uU]/`;
+    const TYPED_SICI = String.raw`doi-self:/${PREFIX}10\.1002\/\([sS][iI][cC][iI]\)1097\-4644\(20000201\)76\:2\<194\:\:[aA][iI][dD]\-[jJ][cC][bB]4\>3\.0\.[cC][oO]\;2\-[uU][.,]*/`;
 
     it('writes every character as itself when spelled only as typed', () => {
       expect(doiSelfClause(SICI, 'typed')).toBe(TYPED_SICI);
@@ -822,6 +995,89 @@ describe('doiSelfClause (#84)', () => {
   });
 });
 
+describe('pmidSelfClause (#156)', () => {
+  const EXPECTED_24891478 = String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?24891478[ .\/]*/`;
+
+  const matches = (clause: string, deposit: string) => {
+    const match = /^pmid-self:\/(.*)\/$/s.exec(clause);
+    if (!match) throw new Error(`not a pmid-self regex clause: ${clause}`);
+    return new RegExp(`^(?:${match[1]})$`).test(deposit);
+  };
+
+  it('compiles all spelling to one anchored Lucene regex term and typed to bare phrase', () => {
+    expect(pmidSelfClause('24891478')).toBe(EXPECTED_24891478);
+    expect(pmidSelfClause('24891478', 'all')).toBe(EXPECTED_24891478);
+    expect(pmidSelfClause('24891478', 'typed')).toBe('pmid-self:"24891478"');
+  });
+
+  it.each([
+    // Bare and space/punctuation padded deposits (including live ORCID record forms).
+    ['24891478', '24891478'],
+    ['20166465', '20166465 '],
+    ['21462807', ' 21462807'],
+    ['21462807', '  21462807  '],
+    ['22745249', '22745249.'],
+    ['22745249', '22745249/'],
+    ['22745249', '22745249. '],
+    // Label forms in any letter case.
+    ['24438108', 'PMID: 24438108'],
+    ['24438108', 'PMID:24438108'],
+    ['24438108', 'PMID 24438108'],
+    ['24438108', 'pmid: 24438108'],
+    ['29634509', ' PMID: 29634509'],
+    ['21462807', 'PMID: 21462807 '],
+    ['23822820', 'PubMed: 23822820'],
+    ['23822820', 'PubMed:23822820'],
+    ['23822820', 'PubMed 23822820'],
+    ['23822820', 'PubMed ID: 23822820'],
+    ['23822820', 'PubMed-ID: 23822820'],
+    ['23822820', 'PubMedID: 23822820'],
+    ['23822820', 'PubMed PMID: 23822820'],
+    ['23822820', 'pubmed pmid 23822820.'],
+    // PubMed URL forms.
+    ['24891478', 'http://www.ncbi.nlm.nih.gov/pubmed/24891478'],
+    ['11720655', 'https://www.ncbi.nlm.nih.gov/pubmed/11720655'],
+    ['24891478', 'https://ncbi.nlm.nih.gov/pubmed/24891478/'],
+    ['24891478', 'https://pubmed.ncbi.nlm.nih.gov/24891478/'],
+    ['24891478', 'http://pubmed.ncbi.nlm.nih.gov/24891478'],
+    ['24891478', 'pubmed.ncbi.nlm.nih.gov/24891478'],
+    ['24891478', ' www.ncbi.nlm.nih.gov/pubmed/24891478 '],
+  ])('clause for %s matches deposited value %j', (pmid, deposit) => {
+    expect(matches(pmidSelfClause(pmid), deposit)).toBe(true);
+  });
+
+  it.each([
+    // PMC identifiers must never match bare digits (#156).
+    ['3286950', 'PMC3286950'],
+    ['3286950', 'PMC 3286950'],
+    // Substring / prefix / suffix digit extensions must never match.
+    ['2274524', '22745249'],
+    ['22745249', '122745249'],
+    ['22745249', '227452490'],
+    ['22745249', 'PMID: 227452490'],
+    ['22745249', '22745249x'],
+    // Unrelated prefixes, URLs, and DOIs.
+    ['22745249', 'doi:22745249'],
+    ['22745249', '10.1000/22745249'],
+    ['22745249', 'https://example.com/22745249'],
+    ['7646003', '7646003 [PubMed]'],
+  ])('clause for %s does not match %j', (pmid, deposit) => {
+    expect(matches(pmidSelfClause(pmid), deposit)).toBe(false);
+  });
+
+  it('keeps the clause one valid Lucene regex term beside other clauses', () => {
+    const clause = pmidSelfClause('24891478');
+    const inner = clause.slice('pmid-self:/'.length, -1);
+    expect(inner.startsWith('*')).toBe(false);
+    for (let i = 0; i < inner.length; i++) {
+      expect(inner[i] === '/' && inner[i - 1] !== '\\').toBe(false);
+    }
+    expect(isExclusionOnlyQuery(`-${clause}`)).toBe(true);
+    expect(isExclusionOnlyQuery(`NOT ${clause}`)).toBe(true);
+    expect(isExclusionOnlyQuery(clause)).toBe(false);
+  });
+});
+
 describe('isExclusionOnlyQuery (#61)', () => {
   it.each([
     '-given-names:John',
@@ -835,6 +1091,8 @@ describe('isExclusionOnlyQuery (#61)', () => {
     '-given-names:"Mary Ann"',
     '-"Mary Ann"',
     '-given-names:(Jennifer John)',
+    '-pmid-self:(/a) b/)',
+    '-(/a) b/)',
     '-publication-date:[2000 TO 2010]',
     '-keyword:a\\ b',
   ])('treats %j as exclusion-only', (query) => {

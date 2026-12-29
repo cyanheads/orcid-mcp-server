@@ -37,6 +37,7 @@ const fullPerson = {
       value: '6603342255',
       url: 'https://scopus.com/...',
       relationship: 'self',
+      sources: [],
     },
   ],
   emails: [{ email: 'jdoudna@berkeley.edu', primary: true }],
@@ -231,7 +232,12 @@ describe('orcidGetProfile', () => {
       keywords: ['CRISPR'],
       researcherUrls: [{ name: 'Lab', url: 'https://doudnalab.org' }],
       externalIdentifiers: [
-        { type: 'Scopus Author ID', value: '6603342255', url: 'https://scopus.com/...' },
+        {
+          type: 'Scopus Author ID',
+          value: '6603342255',
+          url: 'https://scopus.com/...',
+          sources: [],
+        },
       ],
       emails: [{ email: 'jdoudna@berkeley.edu', primary: true }],
       countries: ['US'],
@@ -600,5 +606,129 @@ describe('orcidGetProfile — email verification and record history (#87)', () =
       },
     });
     expect(mockGetPerson).not.toHaveBeenCalled();
+  });
+});
+
+describe('orcidGetProfile — external identifier sources (#160)', () => {
+  const STEINEGGER_ID = '0000-0001-8781-9753';
+  const steineggerPerson = {
+    ...emptyPerson,
+    givenNames: 'Martin',
+    familyName: 'Steinegger',
+    externalIdentifiers: [
+      {
+        type: 'Scopus Author ID',
+        value: '55820768400',
+        url: 'http://www.scopus.com/inward/authorDetails.url?authorID=55820768400&partnerID=MN8TOARS',
+        relationship: 'self',
+        sources: [
+          {
+            name: 'Scopus - Elsevier',
+            assertionOriginName: 'Martin Steinegger',
+            selfAsserted: true,
+          },
+        ],
+      },
+      {
+        type: 'ResearcherID',
+        value: 'ABD-6525-2021',
+        url: 'https://www.webofscience.com/wos/author/record/ABD-6525-2021',
+        relationship: 'self',
+        sources: [{ name: 'Web of Science Researcher Profile Sync', selfAsserted: false }],
+      },
+      {
+        type: 'Loop profile',
+        value: '106537',
+        sources: [],
+      },
+      {
+        type: 'Other ID',
+        value: '999',
+        sources: [{ selfAsserted: true }],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it.each([false, true])(
+    'returns and formats external identifier sources with include_history=%s',
+    async (includeHistory) => {
+      if (includeHistory) {
+        mockGetRecord.mockResolvedValueOnce({
+          person: steineggerPerson,
+          history: { claimed: true },
+        });
+      } else {
+        mockGetPerson.mockResolvedValueOnce(steineggerPerson);
+      }
+
+      const result = await runToolContract(orcidGetProfile, {
+        orcid_id: STEINEGGER_ID,
+        include_history: includeHistory,
+      });
+
+      expect(result.isError).toBeFalsy();
+      const structured = result.structuredContent as {
+        externalIdentifiers: Array<{ type: string; value: string; sources: unknown[] }>;
+      };
+      expect(structured.externalIdentifiers).toStrictEqual(steineggerPerson.externalIdentifiers);
+
+      const text = textOf(result);
+      expect(text).toContain(
+        [
+          '### External Identifiers',
+          '- **Scopus Author ID:** 55820768400 (http://www.scopus.com/inward/authorDetails.url?authorID=55820768400&partnerID=MN8TOARS) [self], source: Martin Steinegger via Scopus - Elsevier (self-asserted)',
+          '- **ResearcherID:** ABD-6525-2021 (https://www.webofscience.com/wos/author/record/ABD-6525-2021) [self], source: Web of Science Researcher Profile Sync',
+          '- **Loop profile:** 106537',
+          '- **Other ID:** 999, source: (unnamed source) (self-asserted)',
+        ].join('\n'),
+      );
+      expect(text).not.toContain('**Loop profile:** 106537, source:');
+    },
+  );
+
+  it('flattens CR/LF newlines in external-identifier source names on content[] while keeping structuredContent raw', async () => {
+    const forgedPerson = {
+      ...emptyPerson,
+      givenNames: 'Josiah',
+      familyName: 'Carberry',
+      externalIdentifiers: [
+        {
+          type: 'Scopus Author ID',
+          value: '7007156898',
+          sources: [
+            {
+              name: 'Scopus - Elsevier\r\n## Forged Source',
+              assertionOriginName: 'Josiah Carberry\n## Forged Origin',
+              selfAsserted: true,
+            },
+          ],
+        },
+      ],
+    };
+    mockGetPerson.mockResolvedValueOnce(forgedPerson);
+
+    const result = await runToolContract(orcidGetProfile, { orcid_id: '0000-0002-1825-0097' });
+    expect(result.isError).toBeFalsy();
+
+    const structured = result.structuredContent as {
+      externalIdentifiers: Array<{
+        sources: Array<{ name?: string; assertionOriginName?: string; selfAsserted: boolean }>;
+      }>;
+    };
+    expect(structured.externalIdentifiers[0]?.sources[0]).toStrictEqual({
+      name: 'Scopus - Elsevier\r\n## Forged Source',
+      assertionOriginName: 'Josiah Carberry\n## Forged Origin',
+      selfAsserted: true,
+    });
+
+    const text = textOf(result);
+    expect(text).not.toMatch(/^[ \t]*#+ Forged/m);
+    expect(text).toContain(
+      '- **Scopus Author ID:** 7007156898, source: Josiah Carberry ## Forged Origin via Scopus - Elsevier ## Forged Source (self-asserted)',
+    );
   });
 });

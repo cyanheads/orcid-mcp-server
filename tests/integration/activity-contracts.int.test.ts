@@ -233,6 +233,218 @@ const PROBE_FAIL_ID = '0000-0003-0000-0003';
 /** Checksum-valid iD whose /person probe aborts mid-flight. */
 const PROBE_ABORT_ID = '0009-0000-0000-0009';
 
+/** Live researcher whose Nature reviews split across electronic (`1476-4687`) and print (`0028-0836`) ISSNs. */
+const NATURE_PAIR_ID = '0000-0001-8211-9715';
+/** Captured live from GET /v3.0/0000-0001-8211-9715/peer-reviews. */
+const NATURE_PAIR_PEER_REVIEWS = {
+  group: [
+    {
+      'external-ids': {
+        'external-id': [
+          { 'external-id-type': 'peer-review', 'external-id-value': 'issn:1476-4687' },
+        ],
+      },
+      'peer-review-group': [
+        {
+          'peer-review-summary': [
+            {
+              'put-code': 27595551,
+              'reviewer-role': 'reviewer',
+              'review-type': 'review',
+              'completion-date': { year: { value: '2026' }, month: null, day: null },
+              'review-group-id': 'issn:1476-4687',
+              'convening-organization': {
+                name: 'SpringerNature',
+                address: { city: 'London', region: 'England', country: 'GB' },
+              },
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'source-work-id',
+                    'external-id-value': '229057c19f3a80810ce720cdfb65c97e',
+                    'external-id-url': { value: '' },
+                    'external-id-relationship': 'self',
+                  },
+                ],
+              },
+              source: { 'source-name': { value: 'Nature Publishing Group' } },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      'external-ids': {
+        'external-id': [
+          { 'external-id-type': 'peer-review', 'external-id-value': 'issn:0028-0836' },
+        ],
+      },
+      'peer-review-group': [
+        {
+          'peer-review-summary': [
+            {
+              'put-code': 28503746,
+              'reviewer-role': 'reviewer',
+              'review-type': 'review',
+              'completion-date': { year: { value: '2026' }, month: null, day: null },
+              'review-group-id': 'issn:0028-0836',
+              'convening-organization': {
+                name: 'Clarivate PLC',
+                address: { city: 'London', region: null, country: 'GB' },
+              },
+              'external-ids': {
+                'external-id': [
+                  {
+                    'external-id-type': 'other-id',
+                    'external-id-value': 'N3pG4jAC',
+                    'external-id-url': {
+                      value: 'https://publons.com/wos-op/review/author/N3pG4jAC/',
+                    },
+                    'external-id-relationship': 'self',
+                  },
+                ],
+              },
+              'review-url': { value: 'https://publons.com/wos-op/review/author/N3pG4jAC/' },
+              source: { 'source-name': { value: 'Web of Science Researcher Profiles' } },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+/** Live researcher carrying both ISSN groups (including `2214-109X`) and `fundref:` non-ISSN groups. */
+const MIXED_PEER_REVIEWS_ID = '0000-0003-0637-599X';
+/** Representative subset of live groups from GET /v3.0/0000-0003-0637-599X/peer-reviews plus F1000 non-ISSN. */
+const MIXED_PEER_REVIEWS = {
+  group: [
+    {
+      'external-ids': {
+        'external-id': [
+          { 'external-id-type': 'peer-review', 'external-id-value': 'issn:2214-109X' },
+        ],
+      },
+      'peer-review-group': [
+        {
+          'peer-review-summary': [
+            {
+              'put-code': 29540662,
+              'reviewer-role': 'reviewer',
+              'review-type': 'review',
+              'completion-date': { year: { value: '2026' }, month: null, day: null },
+              'review-group-id': 'issn:2214-109X',
+              'convening-organization': {
+                name: 'Elsevier, Inc.',
+                address: { city: 'New York', region: 'NY', country: 'US' },
+              },
+              source: { 'source-name': { value: 'Elsevier Editorial ' } },
+            },
+          ],
+        },
+        {
+          'peer-review-summary': [
+            {
+              'put-code': 20385937,
+              'reviewer-role': 'reviewer',
+              'review-type': 'review',
+              'completion-date': { year: { value: '2024' }, month: null, day: null },
+              'review-group-id': 'issn:2214-109X',
+              'convening-organization': {
+                name: 'Elsevier, Inc.',
+                address: { city: 'New York', region: 'NY', country: 'US' },
+              },
+              source: { 'source-name': { value: 'Elsevier Editorial ' } },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      'external-ids': {
+        'external-id': [
+          { 'external-id-type': 'peer-review', 'external-id-value': 'fundref:10.13039/100010269' },
+        ],
+      },
+      'peer-review-group': [
+        {
+          'peer-review-summary': [
+            {
+              'put-code': 27808975,
+              'reviewer-role': 'reviewer',
+              'review-type': 'review',
+              'completion-date': { year: { value: '2026' }, month: null, day: null },
+              'review-group-id': 'fundref:10.13039/100010269',
+              'convening-organization': {
+                name: 'Wellcome Trust',
+                address: { city: 'London', region: null, country: 'GB' },
+              },
+              source: { 'source-name': { value: 'Wellcome Funding' } },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      'external-ids': {
+        'external-id': [
+          {
+            'external-id-type': 'peer-review',
+            'external-id-value': 'orcid-generated:F1000Prime-Recommendations',
+          },
+        ],
+      },
+      'peer-review-group': [
+        {
+          'peer-review-summary': [
+            {
+              'put-code': 157557,
+              'reviewer-role': 'reviewer',
+              'review-type': 'evaluation',
+              'completion-date': {
+                year: { value: '2017' },
+                month: { value: '11' },
+                day: { value: '03' },
+              },
+              'review-group-id': 'orcid-generated:F1000Prime-Recommendations',
+              'convening-organization': {
+                name: 'F1000',
+                address: { city: 'London', region: null, country: 'GB' },
+              },
+              source: { 'source-name': { value: 'F1000' } },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      'external-ids': {
+        'external-id': [
+          { 'external-id-type': 'peer-review', 'external-id-value': 'issn:1476-4687' },
+        ],
+      },
+      'peer-review-group': [
+        {
+          'peer-review-summary': [
+            {
+              'put-code': 28562529,
+              'reviewer-role': 'reviewer',
+              'review-type': 'review',
+              'completion-date': { year: { value: '2026' }, month: null, day: null },
+              'review-group-id': 'issn:1476-4687',
+              'convening-organization': {
+                name: 'SpringerNature',
+                address: { city: 'London', region: 'England', country: 'GB' },
+              },
+              source: { 'source-name': { value: 'Nature Publishing Group' } },
+            },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
 const notFoundJson = () =>
   Response.json(
     {
@@ -287,6 +499,16 @@ beforeAll(() => {
       method: 'GET',
       match: `${BASE}/${NIH_AWARDS_ID}/fundings`,
       respond: () => Response.json(NIH_AWARDS_FUNDINGS),
+    },
+    {
+      method: 'GET',
+      match: `${BASE}/${NATURE_PAIR_ID}/peer-reviews`,
+      respond: () => Response.json(NATURE_PAIR_PEER_REVIEWS),
+    },
+    {
+      method: 'GET',
+      match: `${BASE}/${MIXED_PEER_REVIEWS_ID}/peer-reviews`,
+      respond: () => Response.json(MIXED_PEER_REVIEWS),
     },
   );
   http.install();
@@ -492,21 +714,28 @@ toolContractSuite(orcidGetPeerReviews, {
     {
       name: 'returns a past-end page with its total and clamp and past-end notices on both surfaces',
       input: { orcid_id: RESEARCHER_ID, offset: 100, limit: 10000 },
-      expected: { reviewCount: 0, totalCount: 1, offset: 100, truncated: false, peerReviews: [] },
+      expected: {
+        reviewCount: 0,
+        totalCount: 1,
+        matchedCount: 1,
+        offset: 100,
+        truncated: false,
+        peerReviews: [],
+      },
       assert: (result) => {
         expect(result.structuredContent).not.toHaveProperty('nextOffset');
         const notice =
-          'Requested limit 10000; effective cap 1000 reviews. Offset 100 exceeds totalCount (1). Reduce offset to page through the reviews.';
+          'Requested limit 10000; effective cap 1000 reviews. Offset 100 exceeds matchedCount (1). Reduce offset to page through the reviews.';
         expect(result.structuredContent).toHaveProperty('notice', notice);
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
         expect(text).toContain(`> ${notice}`);
-        expect(text).toContain('**Total Reviews:** 1');
+        expect(text).toContain('**Total Reviews:** 1\n**Matched Reviews:** 1\n');
       },
     },
     {
       name: 'returns reviews with the ISSN of their journal group',
       input: { orcid_id: RESEARCHER_ID },
-      expected: { view: 'summary', reviewCount: 1 },
+      expected: { view: 'summary', reviewCount: 1, totalCount: 1, matchedCount: 1 },
       assert: (result) => {
         const structured = result.structuredContent as {
           peerReviews: {
@@ -527,18 +756,96 @@ toolContractSuite(orcidGetPeerReviews, {
         ]);
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
         expect(text).toContain('**View:** summary');
+        expect(text).toContain('**Total Reviews:** 1\n**Matched Reviews:** 1\n');
         expect(text).toContain('### Journal ISSN 1476-4687\n**Convening organization:** Nature');
         expect(text).toContain('**Group ID:** issn:1476-4687');
         expect(text).toContain('**Sources:** Web of Science Researcher Profile Sync');
       },
     },
     {
-      name: 'returns open-evaluation detail with all five subject fields and ignores offset/limit (#98)',
-      input: { orcid_id: RESEARCHER_ID, put_code: 157557, limit: 5000, offset: 100 },
+      name: 'matches print and electronic Nature ISSNs across groups in upstream order (#159)',
+      input: { orcid_id: NATURE_PAIR_ID, issns: ['0028-0836', '1476-4687'] },
+      expected: {
+        view: 'summary',
+        reviewCount: 2,
+        totalCount: 2,
+        matchedCount: 2,
+        truncated: false,
+      },
+      assert: (result) => {
+        const { peerReviews } = result.structuredContent as {
+          peerReviews: { putCode: number; groupIssn?: string }[];
+        };
+        expect(peerReviews.map((r) => [r.putCode, r.groupIssn])).toEqual([
+          [27595551, '1476-4687'],
+          [28503746, '0028-0836'],
+        ]);
+        expect(result.structuredContent).not.toHaveProperty('notice');
+      },
+    },
+    {
+      name: 'filters lowercase x check digit against uppercase groupIssn and drops non-ISSN groups (#159)',
+      input: { orcid_id: MIXED_PEER_REVIEWS_ID, issns: ['2214-109x'], limit: 1, offset: 0 },
+      expected: {
+        view: 'summary',
+        reviewCount: 1,
+        totalCount: 5,
+        matchedCount: 2,
+        offset: 0,
+        nextOffset: 1,
+        truncated: true,
+      },
+      assert: (result) => {
+        const { peerReviews } = result.structuredContent as {
+          peerReviews: { putCode: number; groupIssn?: string }[];
+        };
+        expect(peerReviews).toEqual([
+          expect.objectContaining({ putCode: 29540662, groupIssn: '2214-109X' }),
+        ]);
+        const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+        expect(text).toContain('**Total Reviews:** 5\n**Matched Reviews:** 2\n');
+        expect(text).not.toContain('Wellcome Trust');
+        expect(text).not.toContain('F1000');
+      },
+    },
+    {
+      name: 'returns zero-match notice naming deduplicated canonical ISSNs and totalCount (#159)',
+      input: {
+        orcid_id: MIXED_PEER_REVIEWS_ID,
+        issns: ['00280836', 'ISSN:0028-0836', '0036-8075'],
+      },
+      expected: {
+        view: 'summary',
+        reviewCount: 0,
+        totalCount: 5,
+        matchedCount: 0,
+        offset: 0,
+        truncated: false,
+        peerReviews: [],
+      },
+      assert: (result) => {
+        const notice =
+          'No peer review on this record matches ISSNs 0028-0836, 0036-8075 (totalCount 5). Non-ISSN groups (orcid-generated, fundref, publons, ringgold) carry no groupIssn; omit issns to page through every review.';
+        expect(result.structuredContent).toHaveProperty('notice', notice);
+        const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
+        expect(text).toContain('**Total Reviews:** 5\n**Matched Reviews:** 0\n');
+        expect(text).toContain(`> ${notice}`);
+      },
+    },
+    {
+      name: 'returns open-evaluation detail with all five subject fields and ignores offset/limit/issns (#98, #159)',
+      input: {
+        orcid_id: RESEARCHER_ID,
+        put_code: 157557,
+        issns: ['1476-4687'],
+        limit: 5000,
+        offset: 100,
+      },
       expected: {
         view: 'detail',
         reviewCount: 1,
         totalCount: 1,
+        matchedCount: 1,
         offset: 0,
         truncated: false,
       },
@@ -564,6 +871,7 @@ toolContractSuite(orcidGetPeerReviews, {
         expect(detail?.subjectName).toContain('Peripheral endothelial cell count');
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
         expect(text).toContain('**View:** detail');
+        expect(text).toContain('**Total Reviews:** 1\n**Matched Reviews:** 1\n');
         expect(text).toContain('**Put-code:** 157557');
         expect(text).toContain('**Group ID:** orcid-generated:F1000Prime-Recommendations');
         expect(text).toContain('**Subject ID:** doi:10.1097/ICO.0000000000001292');
@@ -573,7 +881,14 @@ toolContractSuite(orcidGetPeerReviews, {
     {
       name: 'returns blind-review detail without subject fields and omits empty external-id-url (#98)',
       input: { orcid_id: RESEARCHER_ID, put_code: 28868358 },
-      expected: { view: 'detail', reviewCount: 1, totalCount: 1, offset: 0, truncated: false },
+      expected: {
+        view: 'detail',
+        reviewCount: 1,
+        totalCount: 1,
+        matchedCount: 1,
+        offset: 0,
+        truncated: false,
+      },
       assert: (result) => {
         const [detail] = (result.structuredContent as { peerReviews: Record<string, unknown>[] })
           .peerReviews;
@@ -620,6 +935,86 @@ toolContractSuite(orcidGetPeerReviews, {
       reason: 'peer_review_not_found',
     },
   ],
+});
+
+describe('orcid_get_peer_reviews multi-group paging characterization (#159)', () => {
+  it('pages unfiltered ISSN and non-ISSN groups in upstream order across offset/limit slices', async () => {
+    const before = http.calls.length;
+    const first = await runToolContract(orcidGetPeerReviews, {
+      orcid_id: MIXED_PEER_REVIEWS_ID,
+      limit: 2,
+      offset: 0,
+    });
+    expect(first.isError).toBeFalsy();
+    const p1 = first.structuredContent as {
+      totalCount: number;
+      matchedCount: number;
+      reviewCount: number;
+      nextOffset?: number;
+      truncated: boolean;
+      peerReviews: { putCode?: number; groupId?: string; groupIssn?: string }[];
+    };
+    expect(p1).toMatchObject({
+      totalCount: 5,
+      matchedCount: 5,
+      reviewCount: 2,
+      nextOffset: 2,
+      truncated: true,
+    });
+    expect(p1.peerReviews.map((r) => [r.putCode, r.groupIssn])).toEqual([
+      [29540662, '2214-109X'],
+      [20385937, '2214-109X'],
+    ]);
+    expect(http.calls.slice(before)).toHaveLength(1);
+
+    const second = await runToolContract(orcidGetPeerReviews, {
+      orcid_id: MIXED_PEER_REVIEWS_ID,
+      limit: 2,
+      offset: p1.nextOffset,
+    });
+    expect(second.isError).toBeFalsy();
+    const p2 = second.structuredContent as typeof p1;
+    expect(p2).toMatchObject({
+      totalCount: 5,
+      matchedCount: 5,
+      reviewCount: 2,
+      nextOffset: 4,
+      truncated: true,
+    });
+    expect(p2.peerReviews.map((r) => [r.putCode, r.groupId, r.groupIssn])).toEqual([
+      [27808975, 'fundref:10.13039/100010269', undefined],
+      [157557, 'orcid-generated:F1000Prime-Recommendations', undefined],
+    ]);
+
+    const last = await runToolContract(orcidGetPeerReviews, {
+      orcid_id: MIXED_PEER_REVIEWS_ID,
+      limit: 2,
+      offset: p2.nextOffset,
+    });
+    expect(last.isError).toBeFalsy();
+    const p3 = last.structuredContent as typeof p1;
+    expect(p3).toMatchObject({
+      totalCount: 5,
+      matchedCount: 5,
+      reviewCount: 1,
+      truncated: false,
+    });
+    expect(p3).not.toHaveProperty('nextOffset');
+    expect(p3.peerReviews.map((r) => [r.putCode, r.groupIssn])).toEqual([[28562529, '1476-4687']]);
+  });
+
+  it('rejects invalid issns before making any upstream HTTP request', async () => {
+    const before = http.calls.length;
+    const result = await runToolContract(orcidGetPeerReviews, {
+      orcid_id: MIXED_PEER_REVIEWS_ID,
+      issns: ['1476-4688'],
+    });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.InvalidParams },
+    });
+    expect(http.calls.slice(before)).toHaveLength(0);
+  });
 });
 
 describe('orcid_get_peer_reviews detail 404 probe edge cases (#98)', () => {

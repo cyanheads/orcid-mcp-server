@@ -36,7 +36,7 @@ describe('normalizePerson — edge cases', () => {
         keyword: [{ content: 'CRISPR' }, { content: '' }, { content: 'RNA' }],
       },
     };
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
     // Empty-string keywords should be filtered out
     expect(result.keywords).toEqual(['CRISPR', 'RNA']);
   });
@@ -47,7 +47,7 @@ describe('normalizePerson — edge cases', () => {
         keyword: [{ content: 'Genomics' }, {}],
       },
     };
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
     expect(result.keywords).toEqual(['Genomics']);
   });
 
@@ -57,7 +57,7 @@ describe('normalizePerson — edge cases', () => {
         'other-name': [{ content: 'J. Carberry' }, { content: '' }, {}, { content: 'J. S. C.' }],
       },
     };
-    expect(normalizePerson(raw).otherNames).toEqual(['J. Carberry', 'J. S. C.']);
+    expect(normalizePerson(raw, ORCID_ID).otherNames).toEqual(['J. Carberry', 'J. S. C.']);
   });
 
   it('normalizes multiple external identifiers', () => {
@@ -77,7 +77,7 @@ describe('normalizePerson — edge cases', () => {
         ],
       },
     };
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
     expect(result.externalIdentifiers).toHaveLength(2);
     const [scopusId, researcherId] = result.externalIdentifiers;
     assert(scopusId);
@@ -85,8 +85,10 @@ describe('normalizePerson — edge cases', () => {
     expect(scopusId.type).toBe('Scopus Author ID');
     expect(scopusId.url).toBe('https://scopus.com/123');
     expect(scopusId.relationship).toBe('self');
+    expect(scopusId.sources).toEqual([]);
     expect(researcherId.type).toBe('ResearcherID');
     expect(researcherId.url).toBeUndefined();
+    expect(researcherId.sources).toEqual([]);
   });
 
   it('handles non-primary addresses (multiple countries)', () => {
@@ -98,7 +100,7 @@ describe('normalizePerson — edge cases', () => {
         ],
       },
     };
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
     expect(result.countries).toEqual(['US', 'GB']);
   });
 
@@ -108,7 +110,7 @@ describe('normalizePerson — edge cases', () => {
         email: [{ email: 'test@example.com' }],
       },
     };
-    const result = normalizePerson(raw);
+    const result = normalizePerson(raw, ORCID_ID);
     const [email] = result.emails;
     assert(email);
     expect(email.email).toBe('test@example.com');

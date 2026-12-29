@@ -214,6 +214,30 @@ export function accentClause(field: string, value: string, slop = 0): string | u
 }
 
 /**
+ * The single-term prefix regular expression matching `prefix` at the start of any indexed word in
+ * `field`, in every accented spelling a record may hold (#154): an unaccented letter matches the
+ * letter with any accent (`given-names:/[eè-ë…].*\/`), and an accented letter matches itself
+ * (composed or decomposed) or its plain form (`given-names:/(é|e\u0301|e).*\/`). Returns
+ * `undefined` when `prefix` is not one indexed part or adds no accented spelling over a plain
+ * wildcard (such as `X`, which has no accented form in {@link STORED_LETTERS}, or a non-Latin
+ * character).
+ *
+ * @param field - The ORCID field the prefix is searched in.
+ * @param prefix - A single-word prefix such as a byline initial.
+ */
+export function accentPrefixClause(field: string, prefix: string): string | undefined {
+  if (!takesAccents(prefix)) return;
+  const { parts } = indexedParts(toNfc(prefix));
+  const [part] = parts;
+  if (parts.length !== 1 || part === undefined) return;
+  let pattern = partPattern(part);
+  // `.*` already matches any trailing combining marks after the prefix.
+  if (pattern.endsWith(MARKS)) pattern = pattern.slice(0, -MARKS.length);
+  if (pattern === part.toLowerCase()) return;
+  return `${field}:/${pattern}.*/`;
+}
+
+/**
  * The clause matching `value` in `field` in every spelling a record may hold: the accented ones
  * ({@link accentClause}), or the spellings the value gives when it has no letter to accent, plus
  * plain personal-name spellings `accentClause` does not cover (`&apos;`, hyphen-joined) when

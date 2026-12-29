@@ -8,9 +8,9 @@
  * biography have their character references decoded (`decodeEntities`) and keep any tag-shaped
  * text; a DOI has its escaped punctuation decoded (`decodeDoi`); other identifiers, URLs, the
  * deposited citation, the funding description, and its organization-defined type are relayed as
- * deposited. Every activity record carries `sources` — who asserted it — so the activity
- * normalizers take the record's ORCID iD — the primary iD when a deprecated one was requested — to
- * decide `selfAsserted`.
+ * deposited. Every activity record and person external identifier carries `sources` — who
+ * asserted it — so their normalizers take the record's ORCID iD — the primary iD when a
+ * deprecated one was requested — to decide `selfAsserted`.
  * @module services/orcid/normalizers
  */
 
@@ -33,6 +33,7 @@ import type {
   OrcidDate,
   Organization,
   PeerReview,
+  PersonExternalIdentifier,
   RawAffiliationSection,
   RawAffiliationSummary,
   RawBulkWorksResponse,
@@ -49,6 +50,7 @@ import type {
   RawPeerReviewGroup,
   RawPeerReviewsResponse,
   RawPerson,
+  RawPersonExternalId,
   RawRecord,
   RawResearchResourceDetail,
   RawResearchResourceGroup,
@@ -192,6 +194,18 @@ function normalizeExternalIds(raw: RawWorkExternalId[] | undefined): ExternalIde
   return raw.map(normalizeExternalId).filter((id): id is ExternalIdentifier => id !== undefined);
 }
 
+function normalizePersonExternalIds(
+  raw: RawPersonExternalId[] | undefined,
+  orcidId: string,
+): PersonExternalIdentifier[] {
+  if (!raw?.length) return [];
+  return raw.flatMap((entry) => {
+    const id = normalizeExternalId(entry);
+    if (!id) return [];
+    return [{ ...id, sources: normalizeSources([entry], orcidId) }];
+  });
+}
+
 /**
  * The names ORCID writes over a record it deactivates. Reactivating the record keeps them unless
  * a new name is supplied, so a record ORCID serves can still carry them, and the items that
@@ -224,7 +238,7 @@ function normalizeSource(raw: RawSource, orcidId: string): Source {
   return {
     ...(name && { name }),
     ...(assertionOriginName && { assertionOriginName }),
-    selfAsserted: assertingOrcid === orcidId,
+    selfAsserted: assertingOrcid !== undefined && assertingOrcid === orcidId,
   };
 }
 
@@ -444,13 +458,13 @@ export type NormalizedPerson = {
   biography?: string;
   keywords: string[];
   researcherUrls: Array<{ name?: string; url: string }>;
-  externalIdentifiers: ExternalIdentifier[];
+  externalIdentifiers: PersonExternalIdentifier[];
   /** `primary` and `verified` exactly as published; each key is absent when ORCID omits it. */
   emails: Array<{ email: string; primary?: boolean; verified?: boolean }>;
   countries: string[];
 };
 
-export function normalizePerson(raw: RawPerson): NormalizedPerson {
+export function normalizePerson(raw: RawPerson, orcidId: string): NormalizedPerson {
   const name = raw.name;
   const result: NormalizedPerson = {
     otherNames: [],
@@ -497,8 +511,9 @@ export function normalizePerson(raw: RawPerson): NormalizedPerson {
       return [entry];
     }) ?? [];
 
-  result.externalIdentifiers = normalizeExternalIds(
+  result.externalIdentifiers = normalizePersonExternalIds(
     raw['external-identifiers']?.['external-identifier'],
+    orcidId,
   );
 
   result.emails =
@@ -536,8 +551,8 @@ export type RecordHistory = {
 /** The person section and history `/record` carries; `history` is absent when it has none. */
 export type NormalizedRecord = { person: NormalizedPerson; history?: RecordHistory };
 
-export function normalizeRecord(raw: RawRecord): NormalizedRecord {
-  const record: NormalizedRecord = { person: normalizePerson(raw.person ?? {}) };
+export function normalizeRecord(raw: RawRecord, orcidId: string): NormalizedRecord {
+  const record: NormalizedRecord = { person: normalizePerson(raw.person ?? {}, orcidId) };
   const h = raw.history;
   if (!h) return record;
   const history: RecordHistory = {};
@@ -571,10 +586,34 @@ function workNormalizedDois(rawIds: RawWorkExternalId[]): string[] {
   return [...keys];
 }
 
+/**
+ * Most recent `last-modified-date.value` (epoch ms) across a work group and all of its
+ * `work-summary[]` deposits, as ISO 8601 UTC. Reads both levels rather than `work-summary[0]`
+ * alone because a non-preferred deposit is frequently newer than the preferred summary.
+ */
+function workGroupLastModifiedDate(
+  group: RawWorksGroup,
+  summaries: RawWorkSummary[],
+): string | undefined {
+  let maxMs: number | undefined;
+  const groupMs = group['last-modified-date']?.value;
+  if (typeof groupMs === 'number' && Number.isFinite(groupMs)) {
+    maxMs = groupMs;
+  }
+  for (const s of summaries) {
+    const ms = s['last-modified-date']?.value;
+    if (typeof ms === 'number' && Number.isFinite(ms) && (maxMs === undefined || ms > maxMs)) {
+      maxMs = ms;
+    }
+  }
+  return maxMs === undefined ? undefined : isoDate(maxMs);
+}
+
 function normalizeWorkSummary(
   raw: RawWorkSummary,
   rawIds: RawWorkExternalId[],
   sources: Source[],
+  lastModifiedDate: string | undefined,
 ): Work {
   const work: Work = {
     externalIds: normalizeExternalIds(rawIds),
@@ -589,6 +628,7 @@ function normalizeWorkSummary(
   if (raw.type) work.workType = raw.type;
   const pubDate = normalizeDate(raw['publication-date']);
   if (pubDate) work.publicationDate = pubDate;
+  if (lastModifiedDate) work.lastModifiedDate = lastModifiedDate;
   const journalTitle = toPlainText(raw['journal-title']?.value);
   if (journalTitle) work.journalTitle = journalTitle;
   if (raw.url?.value) work.url = raw.url.value;
@@ -597,8 +637,9 @@ function normalizeWorkSummary(
 
 /**
  * One record per ORCID work group, built from `work-summary[0]` — ORCID sorts each group
- * so its preferred version comes first — carrying the identifiers, sources, and deposits of
- * the whole group. `orcidId` is the record's iD, which `selfAsserted` compares against.
+ * so its preferred version comes first — carrying the identifiers, sources, deposits, and
+ * latest `lastModifiedDate` of the whole group. `orcidId` is the record's iD, which
+ * `selfAsserted` compares against.
  */
 export function normalizeWorks(raw: RawWorksResponse, orcidId: string): Work[] {
   return (raw.group ?? []).flatMap((g: RawWorksGroup) => {
@@ -609,6 +650,7 @@ export function normalizeWorks(raw: RawWorksResponse, orcidId: string): Work[] {
       preferred,
       workGroupExternalIds(g, preferred),
       normalizeSources(summaries, orcidId),
+      workGroupLastModifiedDate(g, summaries),
     );
     const deposits = groupDeposits(summaries, orcidId);
     if (deposits) work.deposits = deposits;

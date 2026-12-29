@@ -61,6 +61,7 @@ const externalId = z.object({
   'external-id-normalized': optional(z.object({ value: text, transient: optional(z.boolean()) })),
   'external-id-relationship': text,
 });
+const personExternalId = externalId.extend({ source });
 const externalIds = optional(z.object({ 'external-id': optional(z.array(externalId)) }));
 const translatedTitle = optional(z.object({ value: text, 'language-code': text }));
 const title = optional(
@@ -99,6 +100,7 @@ const work = z.object({
   'language-code': text,
   citation: optional(z.object({ 'citation-type': text, 'citation-value': text })),
   contributors: contributors({ 'contributor-role': text, 'contributor-sequence': text }),
+  'last-modified-date': timestamp,
 });
 const affiliationSummary = z.object({
   ...common,
@@ -167,7 +169,7 @@ const person = {
     z.object({ 'researcher-url': optional(z.array(z.object({ 'url-name': text, url: value }))) }),
   ),
   'external-identifiers': optional(
-    z.object({ 'external-identifier': optional(z.array(externalId)) }),
+    z.object({ 'external-identifier': optional(z.array(personExternalId)) }),
   ),
   emails: optional(
     z.object({
@@ -283,7 +285,11 @@ export const upstreamSchemas: {
     group: optional(
       z.array(
         z
-          .object({ 'work-summary': optional(z.array(work)), 'external-ids': externalIds })
+          .object({
+            'last-modified-date': timestamp,
+            'work-summary': optional(z.array(work)),
+            'external-ids': externalIds,
+          })
           .refine(
             (group) => Object.hasOwn(group, 'work-summary'),
             'Missing work summary envelope.',

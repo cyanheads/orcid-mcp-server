@@ -43,8 +43,12 @@ const spelledQuery = async (raw: Record<string, unknown>) => spelledOut(await co
 const DOI_PREFIX = String.raw`(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?`;
 /** A DOI's slash in a `doi-self` clause: as itself or percent-encoded (#121). */
 const DOI_SLASH = String.raw`(\/|\%2[fF])`;
-/** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84). */
-const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126${DOI_SLASH}[sS][cC][iI][eE][nN][cC][eE]\.1225829/`;
+/** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84, #157). */
+const SCIENCE_DOI = String.raw`doi-self:/${DOI_PREFIX}10\.1126${DOI_SLASH}[sS][cC][iI][eE][nN][cC][eE]\.1225829[.,]*/`;
+/** The `pmid-self` regex clause for a bare numeric PMID (#156). */
+const pmidClause = (digits: string) =>
+  String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?${digits}[ .\/]*/`;
+const PMID_22745249 = pmidClause('22745249');
 
 /**
  * The clause a given or family name with no apostrophe and no letter to fold compiles to: one
@@ -105,7 +109,7 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     expect(mockExpandedSearch).toHaveBeenCalled();
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
-    expect(callParams.q).toBe('pmid-self:"22745249"');
+    expect(callParams.q).toBe(PMID_22745249);
   });
 
   it('appends raw query field with AND, as one group, to structured clauses', async () => {
@@ -174,12 +178,32 @@ describe('orcidSearchResearchers — Solr clause building', () => {
   it.each([
     [{ affiliation: 'UC Berkeley' }, 'affiliation-org-name:"UC Berkeley"'],
     [
+      { affiliation: 'UC Berkeley', affiliation_status: 'any' },
+      'affiliation-org-name:"UC Berkeley"',
+    ],
+    [
+      { affiliation: 'UC Berkeley', affiliation_status: 'current' },
+      'current-institution-affiliation-name:"UC Berkeley"',
+    ],
+    [
+      { affiliation: 'UC Berkeley', affiliation_status: 'past' },
+      'past-institution-affiliation-name:"UC Berkeley"',
+    ],
+    [
       { affiliation: "King's College London" },
       `affiliation-org-name:("King's College London" OR "King’s College London")`,
     ],
     [
+      { affiliation: "King's College London", affiliation_status: 'current' },
+      `current-institution-affiliation-name:("King's College London" OR "King’s College London")`,
+    ],
+    [
       { affiliation: 'Université de Montréal' },
       'affiliation-org-name:("Université de Montréal" OR "Universite de Montreal")',
+    ],
+    [
+      { affiliation: 'Université de Montréal', affiliation_status: 'past' },
+      'past-institution-affiliation-name:("Université de Montréal" OR "Universite de Montreal")',
     ],
     [{ keyword: 'CRISPR' }, 'keyword:"CRISPR"'],
     [
@@ -207,6 +231,24 @@ describe('orcidSearchResearchers — Solr clause building', () => {
     ).toThrow(/at least one/i);
   });
 
+  it('reports affiliation_status superRefine issue on path ["affiliation_status"]', () => {
+    const parsed = orcidSearchResearchers.input.safeParse({
+      family_name: 'Doudna',
+      affiliation_status: 'current',
+    });
+    expect(parsed.success).toBe(false);
+    if (!parsed.success) {
+      expect(parsed.error.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            path: ['affiliation_status'],
+            message: 'affiliation_status requires a non-blank affiliation.',
+          }),
+        ]),
+      );
+    }
+  });
+
   it('compiles every structured field, in a fixed order, ANDed ahead of the raw query', async () => {
     mockExpandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
 
@@ -228,7 +270,7 @@ describe('orcidSearchResearchers — Solr clause building', () => {
 
     const [callParams] = mockExpandedSearch.mock.calls[0]!;
     expect(spelledOut(callParams.q)).toBe(
-      `${givenClause('Jennifer')} AND ${DOUDNA} AND affiliation-org-name:"UC Berkeley" AND keyword:"CRISPR" AND ror-org-id:"https\\:\\/\\/ror.org\\/01an7q238" AND ${SCIENCE_DOI} AND pmid-self:"22745249" AND grant-numbers:"R01GM123456" AND external-id-reference:"K\\-7015\\-2017" AND peer-review-group-id:"issn\\:1476\\-4687" AND (email:*berkeley.edu)`,
+      `${givenClause('Jennifer')} AND ${DOUDNA} AND affiliation-org-name:"UC Berkeley" AND keyword:"CRISPR" AND ror-org-id:"https\\:\\/\\/ror.org\\/01an7q238" AND ${SCIENCE_DOI} AND ${PMID_22745249} AND grant-numbers:"R01GM123456" AND external-id-reference:"K\\-7015\\-2017" AND peer-review-group-id:"issn\\:1476\\-4687" AND (email:*berkeley.edu)`,
     );
   });
 
@@ -459,7 +501,7 @@ describe('orcidSearchResearchers — grant_number filter (#42)', () => {
         family_name: 'Doudna',
       }),
     ).toBe(
-      `${DOUDNA} AND pmid-self:"22745249" AND grant-numbers:"R01GM123456" AND (email:*berkeley.edu)`,
+      `${DOUDNA} AND ${PMID_22745249} AND grant-numbers:"R01GM123456" AND (email:*berkeley.edu)`,
     );
   });
 
@@ -498,6 +540,8 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
     'doi.org/10.5555/12345680',
     'doi: 10.5555/12345680',
     '  https://doi.org/10.5555/12345680  ',
+    '10.5555/12345680.',
+    '10.5555/12345680., ',
   ])('compiles %s to the same doi-self clause as the bare DOI', async (doi) => {
     expect(await compiledQuery({ doi })).toBe(await compiledQuery({ doi: '10.5555/12345680' }));
   });
@@ -523,7 +567,7 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
       '10.1088/1361-648X/AAB193',
       'https://doi.org/10.1088/1361-648x/aab193',
     ];
-    const clause = String.raw`doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193/`;
+    const clause = String.raw`doi-self:/${DOI_PREFIX}10\.1088${DOI_SLASH}1361\-648[xX]${DOI_SLASH}[aA][aA][bB]193[.,]*/`;
 
     for (const doi of forms) expect(await compiledQuery({ doi }), doi).toBe(clause);
     for (const deposit of [...forms, 'doi:10.1088/1361-648X/aab193']) {
@@ -550,8 +594,14 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
     // A citation label, which would otherwise be searched as part of the identifier.
     'PMID: 22745249',
     'pmid:22745249',
+    'PMID 22745249',
+    'PubMed: 22745249',
+    'PubMed ID: 22745249',
+    'PubMed-ID: 22745249',
+    'PubMed PMID: 22745249',
+    '22745249.',
   ])('compiles %s to the same pmid-self clause as the bare PMID', async (pmid) => {
-    expect(await compiledQuery({ pmid })).toBe('pmid-self:"22745249"');
+    expect(await compiledQuery({ pmid })).toBe(PMID_22745249);
   });
 
   it('drops a genuinely blank DOI supplied alongside another field rather than emitting an empty clause', async () => {
@@ -560,11 +610,11 @@ describe('orcidSearchResearchers — DOI/PMID URL forms (#44, #84)', () => {
     );
   });
 
-  it('keeps a hostile DOI inside one regex term and a PMID inside its phrase clause (#47)', async () => {
+  it('keeps a hostile DOI inside one regex term and a PMID inside its regex clause (#47, #156)', async () => {
     expect(await spelledQuery({ doi: '10.1000/x"OR*:*', family_name: 'Carberry' })).toBe(
-      String.raw`${familyClause('Carberry')} AND doi-self:/${DOI_PREFIX}10\.1000${DOI_SLASH}[xX]\"[oO][rR]\*(\:|\%3[aA])\*/`,
+      String.raw`${familyClause('Carberry')} AND doi-self:/${DOI_PREFIX}10\.1000${DOI_SLASH}[xX]\"[oO][rR]\*(\:|\%3[aA])\*[.,]*/`,
     );
-    expect(await compiledQuery({ pmid: '22745249' })).toBe('pmid-self:"22745249"');
+    expect(await compiledQuery({ pmid: '22745249' })).toBe(PMID_22745249);
   });
 });
 
@@ -825,7 +875,7 @@ describe('orcidSearchResearchers — Solr value escaping (#18)', () => {
     // Inside a regex, < > . and ; are syntax or may be, so every punctuation character is
     // escaped, and each one a record may store escaped is grouped with those spellings (#121).
     expect(callParams.q).toBe(
-      String.raw`doi-self:/${DOI_PREFIX}10\.1002${DOI_SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1099\-0844(\(|\%28)199912(\)|\%29)17(\:|\%3[aA])4(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)290(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[cC][bB][fF]849(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[pP]/`,
+      String.raw`doi-self:/${DOI_PREFIX}10\.1002${DOI_SLASH}(\(|\%28)[sS][iI][cC][iI](\)|\%29)1099\-0844(\(|\%28)199912(\)|\%29)17(\:|\%3[aA])4(\<|\%3[cC]|\&(amp\;)*(lt|\#60)\;)290(\:|\%3[aA])(\:|\%3[aA])[aA][iI][dD]\-[cC][bB][fF]849(\>|\%3[eE]|\&(amp\;)*(gt|\#62)\;)3\.0\.[cC][oO](\;|\%3[bB])2\-[pP][.,]*/`,
     );
   });
 
@@ -897,7 +947,7 @@ describe('orcidSearchResearchers — query_failed contract (#31)', () => {
     [
       'an outage',
       new McpError(JsonRpcErrorCode.ServiceUnavailable, 'ORCID returned HTTP 503.', {
-        retryAfter: '30',
+        retryAfter: 30,
       }),
     ],
     [
@@ -908,7 +958,7 @@ describe('orcidSearchResearchers — query_failed contract (#31)', () => {
     ],
     [
       'a rate limit',
-      new McpError(JsonRpcErrorCode.RateLimited, 'ORCID returned HTTP 429.', { retryAfter: '5' }),
+      new McpError(JsonRpcErrorCode.RateLimited, 'ORCID returned HTTP 429.', { retryAfter: 5 }),
     ],
   ])('rethrows %s unchanged so the retryable signal survives', async (_, upstream) => {
     mockExpandedSearch.mockRejectedValueOnce(upstream);

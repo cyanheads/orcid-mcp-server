@@ -33,11 +33,11 @@ const PHRASE =
 const RELAXED =
   '(given-and-family-names:"Jennifer Doudna"~2^4 OR (credit-name:"Jennifer Doudna"~2 -given-and-family-names:"Jennifer Doudna"~2))';
 const OTHER_NAMES = 'other-names:"Jennifer Doudna"';
-/** The `doi-self` regex clause for 10.1088/1361-648x/aab193, in any letter case (#84). */
-const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1088(\/|\%2[fF])1361\-648[xX](\/|\%2[fF])[aA][aA][bB]193/`;
+/** The `doi-self` regex clause for 10.1088/1361-648x/aab193, in any letter case (#84, #157). */
+const DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.1088(\/|\%2[fF])1361\-648[xX](\/|\%2[fF])[aA][aA][bB]193[.,]*/`;
 /** The `doi-self` regex clause for 10.0000/wrong. */
-const WRONG_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000(\/|\%2[fF])[wW][rR][oO][nN][gG]/`;
-const PMID_CLAUSE = 'pmid-self:"22745249"';
+const WRONG_DOI_CLAUSE = String.raw`doi-self:/(([hH][tT][tT][pP][sS]?\:\/\/)?([dD][xX]\.|[wW][wW][wW]\.)?[dD][oO][iI]\.[oO][rR][gG]\/|[dD][oO][iI]\:)?10\.0000(\/|\%2[fF])[wW][rR][oO][nN][gG][.,]*/`;
+const PMID_CLAUSE = String.raw`pmid-self:/ *(([pP][uU][bB][mM][eE][dD] )?[pP][mM][iI][dD]\:? *|[pP][uU][bB][mM][eE][dD]([ \-]?[iI][dD])?\:? *|(https?\:\/\/)?((www\.)?ncbi\.nlm\.nih\.gov\/pubmed\/|pubmed\.ncbi\.nlm\.nih\.gov\/))?22745249[ .\/]*/`;
 
 /** `count` distinct records, every one named `given family`, in ORCID's relevance order. */
 function records(count: number, given: string, family: string): ExpandedSearchResult[] {
@@ -249,6 +249,236 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
     expect(structured.notice).toBe(
       'No ORCID records found matching "Jennifer Doudna". Try a different spelling or use orcid_search_researchers with a broader query.',
     );
+  });
+});
+
+describe('orcidResolveResearcher — byline merge continuation offset (#153)', () => {
+  const phraseOf = (name: string) =>
+    `(given-and-family-names:"${name}"^4 OR (credit-name:"${name}" -given-and-family-names:"${name}"))`;
+  const bylineOf = (surname: string, initial: string) =>
+    `(given-and-family-names:("${surname}" AND ${initial}*) OR credit-name:("${surname}" AND ${initial}*))`;
+  const rec = (orcidId: string, givenNames: string, familyNames: string): ExpandedSearchResult => ({
+    orcidId,
+    givenNames,
+    familyNames,
+    otherNames: [],
+    emails: [],
+    institutionNames: [],
+  });
+
+  it('R. K. Gupta directs start: 3 and paging orcid_search_researchers reaches rows 4–5 without skips or duplicates', async () => {
+    const exact1 = rec('0000-0001-5021-3774', 'R K', 'Gupta');
+    const exact2 = rec('0000-0002-5834-2586', 'R. K.', 'Gupta');
+    const stage2All = [
+      rec('0000-0003-4936-7017', 'rashmi', 'gupta'),
+      rec('0000-0001-8752-0700', 'Ram', 'Gupta'),
+      rec('0009-0005-5351-6945', 'Rohit', 'Gupta'),
+      rec('0000-0002-2074-0669', 'Richa', 'Gupta'),
+      rec('0009-0003-4484-5742', 'Rashika', 'Gupta'),
+      ...Array.from({ length: 25 }, (_, i) =>
+        rec(`0000-0002-9999-${String(i).padStart(4, '0')}`, `Rohan${i}`, 'Gupta'),
+      ),
+    ];
+    serve({
+      [phraseOf('R. K. Gupta')]: [exact1, exact2],
+      [bylineOf('Gupta', 'R')]: stage2All,
+    });
+
+    const { structured, text } = await resolve({ name: 'R. K. Gupta', rows: 5 });
+
+    expect(structured.candidates.map((c) => c.orcidId)).toEqual([
+      exact1.orcidId,
+      exact2.orcidId,
+      '0000-0003-4936-7017',
+      '0000-0001-8752-0700',
+      '0009-0005-5351-6945',
+    ]);
+    expect(structured.notice).toBe(
+      "The ranking covers 3 of 30 matching records. Call again with rows: 20 to rank the first 20. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 3; it returns them in ORCID's relevance order, without match signals.",
+    );
+    expect(text).toContain(`\n> ${structured.notice}`);
+
+    const step = /call orcid_search_researchers with query set to fullQuery and start: (\d+);/.exec(
+      structured.notice ?? '',
+    );
+    assert(step, `missing paging step: ${structured.notice}`);
+    expect(Number(step[1])).toBe(3);
+
+    const page = await runToolContract(orcidSearchResearchers, {
+      query: structured.fullQuery,
+      start: Number(step[1]),
+      rows: 1000,
+    });
+    const listed = (page.structuredContent as { results: { orcidId: string }[] }).results.map(
+      (r) => r.orcidId,
+    );
+    expect(listed.slice(0, 2)).toEqual(['0000-0002-2074-0669', '0009-0003-4484-5742']);
+    expect(listed).toHaveLength(27);
+    expect(listed.filter((id) => structured.candidates.some((c) => c.orcidId === id))).toEqual([]);
+  });
+
+  it('advances start across a kept hit deduplicated inside the consumed prefix (J. Smith)', async () => {
+    const exactJ = rec('0000-0001-9448-8470', 'J', 'Smith');
+    const stage2All = [
+      rec('0000-0001-0004-0001', 'Julie', 'Smith'),
+      exactJ,
+      ...Array.from({ length: 28 }, (_, i) =>
+        rec(`0000-0001-0004-${String(i + 2).padStart(4, '0')}`, `Jordan${i}`, 'Smith'),
+      ),
+    ];
+    serve({
+      [phraseOf('J. Smith')]: [exactJ],
+      [bylineOf('Smith', 'J')]: stage2All,
+    });
+
+    const { structured } = await resolve({ name: 'J. Smith', rows: 5 });
+
+    expect(structured.notice).toContain('The ranking covers 5 of 30 matching records.');
+    expect(structured.notice).toContain('start: 5;');
+
+    const page = await runToolContract(orcidSearchResearchers, {
+      query: structured.fullQuery,
+      start: 5,
+      rows: 1000,
+    });
+    const listed = (page.structuredContent as { results: { orcidId: string }[] }).results.map(
+      (r) => r.orcidId,
+    );
+    expect(listed).toHaveLength(25);
+    expect(listed.filter((id) => structured.candidates.some((c) => c.orcidId === id))).toEqual([]);
+  });
+
+  it('advances start past an immediately-following duplicate after the consumed prefix', async () => {
+    const k1 = rec('0000-0001-5021-3774', 'R K', 'Gupta');
+    const k2 = rec('0000-0002-5834-2586', 'R. K.', 'Gupta');
+    const stage2All = [
+      rec('0000-0003-0001-0000', 'Rashmi', 'Gupta'),
+      rec('0000-0003-0001-0001', 'Ram', 'Gupta'),
+      rec('0000-0003-0001-0002', 'Rohit', 'Gupta'),
+      k1, // index 3 — already shown in kept!
+      rec('0000-0003-0001-0004', 'Richa', 'Gupta'), // index 4 — first unshown
+      ...Array.from({ length: 25 }, (_, i) =>
+        rec(`0000-0003-0002-${String(i).padStart(4, '0')}`, `Ritu${i}`, 'Gupta'),
+      ),
+    ];
+    serve({
+      [phraseOf('R. K. Gupta')]: [k1, k2],
+      [bylineOf('Gupta', 'R')]: stage2All,
+    });
+
+    const { structured } = await resolve({ name: 'R. K. Gupta', rows: 5 });
+
+    expect(structured.notice).toContain('The ranking covers 4 of 30 matching records.');
+    expect(structured.notice).toContain('start: 4;');
+    const page = await runToolContract(orcidSearchResearchers, {
+      query: structured.fullQuery,
+      start: 4,
+      rows: 5,
+    });
+    expect((page.structuredContent as { results: { orcidId: string }[] }).results[0]?.orcidId).toBe(
+      '0000-0003-0001-0004',
+    );
+  });
+
+  it('emits start: 0 when stage-1 kept hits fill all slots, and advances past leading duplicates', async () => {
+    const kept = [
+      rec('0000-0003-4359-8463', 'Dr. A. K.', 'Mishra'),
+      rec('0009-0002-2295-8044', 'A K', 'Mishra'),
+      rec('0000-0001-5065-385X', 'Dr. A. K', 'Mishra'),
+      rec('0000-0002-1921-2973', 'Dr A K', 'Mishra'),
+      rec('0000-0003-1412-9131', 'Prof. A. K.', 'Mishra'),
+    ];
+    const stage2NoOverlap = Array.from({ length: 30 }, (_, i) =>
+      rec(`0000-0004-0001-${String(i).padStart(4, '0')}`, `Anil${i}`, 'Mishra'),
+    );
+    serve({
+      [phraseOf('A. K. Mishra')]: kept,
+      [bylineOf('Mishra', 'A')]: stage2NoOverlap,
+    });
+
+    const first = await resolve({ name: 'A. K. Mishra', rows: 5 });
+    expect(first.structured.notice).toBe(
+      "The ranking covers 0 of 30 matching records. Call again with rows: 20 to rank the first 20. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 0; it returns them in ORCID's relevance order, without match signals.",
+    );
+    expect(first.text).toContain('start: 0;');
+
+    // When stage2[0] is already among the 5 kept hits, start advances to 1.
+    serve({
+      [phraseOf('A. K. Mishra')]: kept,
+      [bylineOf('Mishra', 'A')]: [kept[0]!, ...stage2NoOverlap.slice(0, 29)],
+    });
+    const second = await resolve({ name: 'A. K. Mishra', rows: 5 });
+    expect(second.structured.notice).toContain('The ranking covers 1 of 30 matching records.');
+    expect(second.structured.notice).toContain('start: 1;');
+  });
+
+  it('omits the ranking notice when bylineConsumed equals totalFound', async () => {
+    const exact1 = rec('0000-0001-5021-3774', 'R K', 'Gupta');
+    const exact2 = rec('0000-0002-5834-2586', 'R. K.', 'Gupta');
+    const stage2All = [
+      rec('0000-0003-4936-7017', 'Rashmi', 'Gupta'),
+      rec('0000-0001-8752-0700', 'Ram', 'Gupta'),
+      rec('0009-0005-5351-6945', 'Rohit', 'Gupta'),
+    ];
+    serve({
+      [phraseOf('R. K. Gupta')]: [exact1, exact2],
+      [bylineOf('Gupta', 'R')]: stage2All,
+    });
+
+    const { structured, text } = await resolve({ name: 'R. K. Gupta', rows: 5 });
+
+    expect(structured.candidates).toHaveLength(5);
+    expect(structured.totalFound).toBe(3);
+    expect(structured).not.toHaveProperty('notice');
+    expect(structured).not.toHaveProperty('fullQuery');
+    expect(text).not.toContain('The ranking covers');
+    expect(text).not.toContain('start:');
+  });
+
+  it('emits rankingNotice when totalFound <= candidates.length while bylineConsumed < totalFound', async () => {
+    const kept3 = [
+      rec('0000-0005-0001-0001', 'Dr. R. K.', 'Gupta'),
+      rec('0000-0005-0001-0002', 'Prof. R. K.', 'Gupta'),
+      rec('0000-0005-0001-0003', 'R K', 'Gupta'),
+    ];
+    const stage2Four = [
+      rec('0000-0005-0002-0001', 'Rashmi', 'Gupta'),
+      rec('0000-0005-0002-0002', 'Ram', 'Gupta'),
+      rec('0000-0005-0002-0003', 'Rohit', 'Gupta'),
+      rec('0000-0005-0002-0004', 'Richa', 'Gupta'),
+    ];
+    serve({
+      [phraseOf('R. K. Gupta')]: kept3,
+      [bylineOf('Gupta', 'R')]: stage2Four,
+    });
+
+    const small = await resolve({ name: 'R. K. Gupta', rows: 5 });
+    expect(small.structured.candidates).toHaveLength(5);
+    expect(small.structured.totalFound).toBe(4);
+    expect(small.structured.notice).toBe(
+      'The ranking covers 2 of 4 matching records. Call again with rows: 7 to rank all of them.',
+    );
+
+    // At the 20-candidate cap with 6 disjoint kept hits and 18 stage-2 matches, 4 remain unshown and require paging.
+    const kept6 = Array.from({ length: 6 }, (_, i) =>
+      rec(`0000-0005-0003-000${i}`, 'Dr. R. K.', 'Gupta'),
+    );
+    const stage2Eighteen = Array.from({ length: 18 }, (_, i) =>
+      rec(`0000-0005-0004-${String(i).padStart(4, '0')}`, `Rohan${i}`, 'Gupta'),
+    );
+    serve({
+      [phraseOf('R. K. Gupta')]: kept6,
+      [bylineOf('Gupta', 'R')]: stage2Eighteen,
+    });
+
+    const capped = await resolve({ name: 'R. K. Gupta', rows: 20 });
+    expect(capped.structured.candidates).toHaveLength(20);
+    expect(capped.structured.totalFound).toBe(18);
+    expect(capped.structured.fullQuery).toBeDefined();
+    expect(capped.structured.notice).toBe(
+      "The ranking covers 14 of 18 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 14; it returns them in ORCID's relevance order, without match signals.",
+    );
+    expect(capped.text).toContain('start: 14;');
   });
 });
 
@@ -559,6 +789,144 @@ describe('orcidResolveResearcher — dual-anchor single-anchor name fallback (#8
   });
 });
 
+describe('orcidResolveResearcher — dual-anchor split-initials fallback (#155)', () => {
+  const DOUDNA_JA_PHRASE =
+    '(given-and-family-names:"Doudna JA"^4 OR (credit-name:"Doudna JA" -given-and-family-names:"Doudna JA"))';
+  const DOUDNA_JA_RELAXED =
+    '(given-and-family-names:"Doudna JA"~2^4 OR (credit-name:"Doudna JA"~2 -given-and-family-names:"Doudna JA"~2))';
+  const DOUDNA_JA_OTHER = 'other-names:"Doudna JA"';
+  const DOUDNA_JA_UNION = `(${DOUDNA_JA_PHRASE} OR ${DOUDNA_JA_RELAXED} OR ${DOUDNA_JA_OTHER})`;
+  const DOUDNA_SPLIT =
+    '(given-and-family-names:("Doudna" AND J*) OR credit-name:("Doudna" AND J*))';
+
+  it('recovers Doudna JA via single-anchor split-initials (DOI) before anchor-only when PMID is wrong', async () => {
+    const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    const doudna: ExpandedSearchResult = {
+      orcidId: '0000-0001-9161-999X',
+      givenNames: 'Jennifer',
+      familyNames: 'Doudna',
+      otherNames: [],
+      emails: [],
+      institutionNames: [],
+    };
+    serve({
+      [`${DOUDNA_JA_PHRASE} AND ${anchors}`]: [],
+      [`${DOUDNA_JA_RELAXED} AND ${anchors}`]: [],
+      [`${DOUDNA_JA_OTHER} AND ${anchors}`]: [],
+      [`${DOUDNA_SPLIT} AND ${anchors}`]: [],
+      [`${DOUDNA_JA_UNION} AND ${DOI_CLAUSE}`]: [],
+      [`${DOUDNA_JA_UNION} AND ${PMID_CLAUSE}`]: [],
+      [`${DOUDNA_SPLIT} AND ${DOI_CLAUSE}`]: [doudna],
+      [DOI_CLAUSE]: records(6, 'Krzysztof', 'Chylinski'),
+    });
+
+    const { structured, text } = await resolve({
+      name: 'Doudna JA',
+      doi: '10.1088/1361-648x/aab193',
+      pmid: '22745249',
+    });
+
+    expect(expandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
+      `${DOUDNA_JA_PHRASE} AND ${anchors}`,
+      `${DOUDNA_JA_RELAXED} AND ${anchors}`,
+      `${DOUDNA_JA_OTHER} AND ${anchors}`,
+      `${DOUDNA_SPLIT} AND ${anchors}`,
+      `${DOUDNA_JA_UNION} AND ${DOI_CLAUSE}`,
+      `${DOUDNA_JA_UNION} AND ${PMID_CLAUSE}`,
+      `${DOUDNA_SPLIT} AND ${DOI_CLAUSE}`,
+    ]);
+    expect(structured.candidates).toEqual([
+      expect.objectContaining({
+        orcidId: '0000-0001-9161-999X',
+        nameMatchType: 'partial',
+        anchorType: 'doi',
+      }),
+    ]);
+    expect(structured.queryUsed).toBe(`${DOUDNA_SPLIT} AND ${DOI_CLAUSE}`);
+    expect(structured.notice).toBe(
+      'No record matched "Doudna JA" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the DOI anchor.',
+    );
+    expect(text.split('\n').filter((line) => line.startsWith('> '))).toEqual([
+      `> ${structured.notice}`,
+    ]);
+  });
+
+  it('recovers Doudna JA via single-anchor split-initials (PMID) when DOI is wrong, and composes cap + ranking notices', async () => {
+    const anchors = `${WRONG_DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    serve({
+      [`${DOUDNA_JA_PHRASE} AND ${anchors}`]: [],
+      [`${DOUDNA_JA_RELAXED} AND ${anchors}`]: [],
+      [`${DOUDNA_JA_OTHER} AND ${anchors}`]: [],
+      [`${DOUDNA_SPLIT} AND ${anchors}`]: [],
+      [`${DOUDNA_JA_UNION} AND ${WRONG_DOI_CLAUSE}`]: [],
+      [`${DOUDNA_JA_UNION} AND ${PMID_CLAUSE}`]: [],
+      [`${DOUDNA_SPLIT} AND ${WRONG_DOI_CLAUSE}`]: [],
+      [`${DOUDNA_SPLIT} AND ${PMID_CLAUSE}`]: records(40, 'Jennifer', 'Doudna'),
+    });
+
+    const { structured, text } = await resolve({
+      name: 'Doudna JA',
+      doi: '10.0000/wrong',
+      pmid: '22745249',
+      rows: 25,
+    });
+
+    expect(structured.candidates[0]).toMatchObject({
+      nameMatchType: 'partial',
+      anchorType: 'pmid',
+    });
+    expect(structured.notice).toBe(
+      'Requested rows 25; using the maximum of 20 candidates per search stage. No record matched "Doudna JA" with both DOI 10.0000/wrong and PMID 22745249; these candidates matched the name with the PMID anchor. The ranking covers 20 of 40 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
+    );
+    expect(text).toContain(`\n> ${structured.notice}`);
+  });
+
+  it('matches LI Wei in the single-anchor literal union without invoking split-initials', async () => {
+    const anchors = `${DOI_CLAUSE} AND ${PMID_CLAUSE}`;
+    const liPhrase =
+      '(given-and-family-names:"LI Wei"^4 OR (credit-name:"LI Wei" -given-and-family-names:"LI Wei"))';
+    const liRelaxed =
+      '(given-and-family-names:"LI Wei"~2^4 OR (credit-name:"LI Wei"~2 -given-and-family-names:"LI Wei"~2))';
+    const liOther = 'other-names:"LI Wei"';
+    const liSplit = '(given-and-family-names:("Wei" AND L*) OR credit-name:("Wei" AND L*))';
+    const liUnion = `(${liPhrase} OR ${liRelaxed} OR ${liOther})`;
+    const liWei: ExpandedSearchResult = {
+      orcidId: '0000-0002-1643-1302',
+      givenNames: 'Li',
+      familyNames: 'Wei',
+      otherNames: [],
+      emails: [],
+      institutionNames: [],
+    };
+    serve({
+      [`${liPhrase} AND ${anchors}`]: [],
+      [`${liRelaxed} AND ${anchors}`]: [],
+      [`${liOther} AND ${anchors}`]: [],
+      [`${liSplit} AND ${anchors}`]: [],
+      [`${liUnion} AND ${DOI_CLAUSE}`]: [liWei],
+    });
+
+    const { structured } = await resolve({
+      name: 'LI Wei',
+      doi: '10.1088/1361-648x/aab193',
+      pmid: '22745249',
+    });
+
+    expect(expandedSearch.mock.calls.map(([params]) => spelledOut(params.q))).toEqual([
+      `${liPhrase} AND ${anchors}`,
+      `${liRelaxed} AND ${anchors}`,
+      `${liOther} AND ${anchors}`,
+      `${liSplit} AND ${anchors}`,
+      `${liUnion} AND ${DOI_CLAUSE}`,
+    ]);
+    expect(structured.candidates[0]).toMatchObject({
+      orcidId: '0000-0002-1643-1302',
+      nameMatchType: 'exact',
+      anchorType: 'doi',
+    });
+  });
+});
+
 describe('orcidResolveResearcher — the notice is escaped only where it renders', () => {
   /** The last `content[]` block — the enrichment trailer — from the notice to its end. */
   function renderedNotice(result: Awaited<ReturnType<typeof runToolContract>>): string {
@@ -577,7 +945,7 @@ describe('orcidResolveResearcher — the notice is escaped only where it renders
       `No ORCID records found matching "${name}". Try a different spelling or use orcid_search_researchers with a broader query.`,
     );
     expect(renderedNotice(result)).toBe(
-      '> No ORCID records found matching "\\*Jen\\* \\[x\\](https://e.x) \\<b> \\&amp;\\\n> \\# Forged". Try a different spelling or use orcid_search_researchers with a broader query.',
+      '> No ORCID records found matching "\\*Jen\\* \\[x\\](https://e.x) \\<b> \\&amp;&#13;\\\n> \\# Forged". Try a different spelling or use orcid_search_researchers with a broader query.',
     );
   });
 

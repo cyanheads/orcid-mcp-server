@@ -1,7 +1,8 @@
 /**
  * @fileoverview Output schema and Markdown rendering for `sources` — who asserted an
- * activity item on an ORCID record — shared by the six activity tools, and for `deposits`, the
- * put-codes behind one grouped item, shared by the works and funding tools.
+ * activity item or profile external identifier on an ORCID record — shared by the six activity
+ * tools and `orcid_get_profile`, and for `deposits`, the put-codes behind one grouped item,
+ * shared by the works and funding tools.
  * @module mcp-server/tools/record-sources
  */
 

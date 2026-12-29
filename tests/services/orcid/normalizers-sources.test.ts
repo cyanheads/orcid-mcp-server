@@ -1,8 +1,9 @@
 /**
- * @fileoverview Tests for the `sources` every activity normalizer reports: who asserted each
- * item on the ORCID record, and whether that party is the requested researcher; and for the
- * `deposits` of a grouped work or award, the put-codes behind it (#111, #112). Pure unit
- * tests over raw payload shapes captured from the live public API — no external calls.
+ * @fileoverview Tests for the `sources` every activity normalizer and person external-identifier
+ * normalizer reports: who asserted each item on the ORCID record, and whether that party is the
+ * requested researcher; and for the `deposits` of a grouped work or award, the put-codes behind
+ * it (#111, #112, #160). Pure unit tests over raw payload shapes captured from the live public
+ * API — no external calls.
  * @module tests/services/orcid/normalizers-sources.test
  */
 
@@ -12,6 +13,8 @@ import {
   normalizeBulkWorks,
   normalizeFundings,
   normalizePeerReviews,
+  normalizePerson,
+  normalizeRecord,
   normalizeResearchResources,
   normalizeWorkDetail,
   normalizeWorks,
@@ -20,6 +23,7 @@ import type {
   RawAffiliationSection,
   RawFundingsResponse,
   RawPeerReviewsResponse,
+  RawPerson,
   RawResearchResourcesResponse,
   RawSource,
   RawWorksResponse,
@@ -457,5 +461,172 @@ describe('deposits of a grouped item (#111, #112)', () => {
       RESEARCHER,
     );
     expect(award?.deposits?.map((d) => d.putCode)).toEqual([9, 5, 2, 4, 3]);
+  });
+});
+
+describe('normalizePerson and normalizeRecord external-identifier sources (#160)', () => {
+  const STEINEGGER = '0000-0001-8781-9753';
+  const steineggerPerson: RawPerson = {
+    'external-identifiers': {
+      'external-identifier': [
+        {
+          'external-id-type': 'Scopus Author ID',
+          'external-id-value': '55820768400',
+          'external-id-url': {
+            value:
+              'http://www.scopus.com/inward/authorDetails.url?authorID=55820768400&partnerID=MN8TOARS',
+          },
+          'external-id-relationship': 'self',
+          source: {
+            'source-orcid': null,
+            'source-client-id': clientPath('0000-0002-5982-8983'),
+            'source-name': { value: 'Scopus - Elsevier' },
+            'assertion-origin-orcid': orcidPath(STEINEGGER),
+            'assertion-origin-client-id': null,
+            'assertion-origin-name': { value: 'Martin Steinegger' },
+          },
+        },
+        {
+          'external-id-type': 'ResearcherID',
+          'external-id-value': 'ABD-6525-2021',
+          'external-id-url': {
+            value: 'https://www.webofscience.com/wos/author/record/ABD-6525-2021',
+          },
+          'external-id-relationship': 'self',
+          source: {
+            'source-orcid': null,
+            'source-client-id': clientPath('APP-1DSJAQCZ1PW1VN5X'),
+            'source-name': { value: 'Web of Science Researcher Profile Sync' },
+            'assertion-origin-orcid': null,
+            'assertion-origin-client-id': null,
+            'assertion-origin-name': null,
+          },
+        },
+      ],
+    },
+  };
+
+  it('normalizes self-asserted via member and member-asserted sources on both /person and /record', () => {
+    const expected = [
+      {
+        type: 'Scopus Author ID',
+        value: '55820768400',
+        url: 'http://www.scopus.com/inward/authorDetails.url?authorID=55820768400&partnerID=MN8TOARS',
+        relationship: 'self',
+        sources: [
+          {
+            name: 'Scopus - Elsevier',
+            assertionOriginName: 'Martin Steinegger',
+            selfAsserted: true,
+          },
+        ],
+      },
+      {
+        type: 'ResearcherID',
+        value: 'ABD-6525-2021',
+        url: 'https://www.webofscience.com/wos/author/record/ABD-6525-2021',
+        relationship: 'self',
+        sources: [{ name: 'Web of Science Researcher Profile Sync', selfAsserted: false }],
+      },
+    ];
+
+    expect(normalizePerson(steineggerPerson, STEINEGGER).externalIdentifiers).toStrictEqual(
+      expected,
+    );
+    expect(
+      normalizeRecord({ person: steineggerPerson }, STEINEGGER).person.externalIdentifiers,
+    ).toStrictEqual(expected);
+  });
+
+  it('yields sources: [] when source is null or omitted', () => {
+    const raw: RawPerson = {
+      'external-identifiers': {
+        'external-identifier': [
+          { 'external-id-type': 'Scopus Author ID', 'external-id-value': '1', source: null },
+          { 'external-id-type': 'ResearcherID', 'external-id-value': '2' },
+        ],
+      },
+    };
+    const ids = normalizePerson(raw, RESEARCHER).externalIdentifiers;
+    expect(ids).toStrictEqual([
+      { type: 'Scopus Author ID', value: '1', sources: [] },
+      { type: 'ResearcherID', value: '2', sources: [] },
+    ]);
+  });
+
+  it('compares selfAsserted against the resolved primary orcidId rather than a deprecated iD', () => {
+    const DEPRECATED = '0000-0002-7759-8499';
+    const PRIMARY = '0000-0001-8143-9338';
+    const primaryPerson: RawPerson = {
+      'external-identifiers': {
+        'external-identifier': [
+          {
+            'external-id-type': 'Scopus Author ID',
+            'external-id-value': '57220401072',
+            source: {
+              'source-orcid': null,
+              'source-client-id': clientPath('0000-0002-5982-8983'),
+              'source-name': { value: 'Scopus - Elsevier' },
+              'assertion-origin-orcid': orcidPath(PRIMARY),
+              'assertion-origin-client-id': null,
+              'assertion-origin-name': { value: 'Hossein Ali Khonakdar' },
+            },
+          },
+          {
+            'external-id-type': 'ResearcherID',
+            'external-id-value': 'T-2434-2017',
+            source: {
+              'source-orcid': null,
+              'source-client-id': clientPath('0000-0003-1377-5676'),
+              'source-name': { value: 'ResearcherID' },
+              'assertion-origin-orcid': orcidPath(PRIMARY),
+              'assertion-origin-client-id': null,
+              'assertion-origin-name': { value: 'Hossein Ali Khonakdar' },
+            },
+          },
+        ],
+      },
+    };
+
+    const againstPrimary = normalizePerson(primaryPerson, PRIMARY).externalIdentifiers;
+    expect(againstPrimary.map((id) => id.sources[0]?.selfAsserted)).toEqual([true, true]);
+    expect(
+      normalizeRecord({ person: primaryPerson }, PRIMARY).person.externalIdentifiers.map(
+        (id) => id.sources[0]?.selfAsserted,
+      ),
+    ).toEqual([true, true]);
+
+    const againstDeprecated = normalizePerson(primaryPerson, DEPRECATED).externalIdentifiers;
+    expect(againstDeprecated.map((id) => id.sources[0]?.selfAsserted)).toEqual([false, false]);
+  });
+
+  it('strips deactivation-placeholder source and origin names while keeping selfAsserted', () => {
+    const PLACEHOLDER = 'Given Names Deactivated Family Name Deactivated';
+    const raw: RawPerson = {
+      'external-identifiers': {
+        'external-identifier': [
+          {
+            'external-id-type': 'Scopus Author ID',
+            'external-id-value': '111',
+            source: {
+              ...RESEARCHER_ENTERED,
+              'source-name': { value: PLACEHOLDER },
+            },
+          },
+          {
+            'external-id-type': 'ResearcherID',
+            'external-id-value': '222',
+            source: {
+              ...SCOPUS_FOR_RESEARCHER,
+              'assertion-origin-name': { value: ` ${PLACEHOLDER} ` },
+            },
+          },
+        ],
+      },
+    };
+    const [direct, viaMember] = normalizePerson(raw, RESEARCHER).externalIdentifiers;
+    assert(direct && viaMember);
+    expect(direct.sources).toStrictEqual([{ selfAsserted: true }]);
+    expect(viaMember.sources).toStrictEqual([{ name: 'Scopus - Elsevier', selfAsserted: true }]);
   });
 });

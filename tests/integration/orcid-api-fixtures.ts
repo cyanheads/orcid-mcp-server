@@ -143,6 +143,7 @@ const PERSON = {
           value: 'https://www.scopus.com/authid/detail.uri?authorId=6603342255',
         },
         'external-id-relationship': 'self',
+        source: clientSource('Scopus - Elsevier', '0000-0002-5982-8983', 'Jennifer Doudna'),
       },
     ],
   },
