@@ -439,10 +439,11 @@ export const orcidGetWorks = tool('orcid_get_works', {
         .describe('Keep only works published in or before this year; not before year_from.'),
       modified_since: z
         .string()
-        .regex(
-          MODIFIED_SINCE_PATTERN,
-          'modified_since must be a UTC date (YYYY-MM-DD) or UTC timestamp (YYYY-MM-DDTHH:MM:SSZ or up to 3 fractional digits with Z).',
-        )
+        .regex(MODIFIED_SINCE_PATTERN, {
+          message:
+            'modified_since must be a UTC date (YYYY-MM-DD) or UTC timestamp (YYYY-MM-DDTHH:MM:SSZ or up to 3 fractional digits with Z).',
+          abort: true,
+        })
         .refine(
           (value) => parseUtcIsoMs(value) !== undefined,
           'modified_since must be a real calendar date and valid UTC time (e.g. 2026-12-25 or 2026-12-25T12:00:00Z).',

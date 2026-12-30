@@ -1879,6 +1879,34 @@ describe('orcidGetWorks', () => {
       });
     });
 
+    it.each(['2026-02-30', '2026-03-01T24:00:00Z'])(
+      'reports a single calendar error for %s',
+      async (modified_since) => {
+        const input = { orcid_id: ID, modified_since };
+        const parsed = orcidGetWorks.input.safeParse(input);
+        expect(parsed.error?.issues).toMatchObject([{ path: ['modified_since'], code: 'custom' }]);
+        const result = await runToolContract(orcidGetWorks, input);
+        expect(textOf(result)).toContain('real calendar date');
+        expect(textOf(result)).not.toContain('must be a UTC date');
+        expect(mockGetWorks).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['not-a-date', '2026-03-01T00:00:00+02:00'])(
+      'reports a single format error for %s',
+      async (modified_since) => {
+        const input = { orcid_id: ID, modified_since };
+        const parsed = orcidGetWorks.input.safeParse(input);
+        expect(parsed.error?.issues).toMatchObject([
+          { path: ['modified_since'], code: 'invalid_format' },
+        ]);
+        const result = await runToolContract(orcidGetWorks, input);
+        expect(textOf(result)).toContain('must be a UTC date');
+        expect(textOf(result)).not.toContain('real calendar date');
+        expect(mockGetWorks).not.toHaveBeenCalled();
+      },
+    );
+
     it.each([
       '2026-02-30',
       '2025-02-29',
