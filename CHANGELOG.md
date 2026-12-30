@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.4.10](changelog/0.4.x/0.4.10.md) — 2026-12-29
+
+The resolver finds more authors by surname and credit name. Affiliations now page by default, and peer review summaries count matches across the full selection.
+
 ## [0.4.9](changelog/0.4.x/0.4.9.md) — 2026-12-29
 
 Fixes titled, colliding, and run-together bylines and PMID/DOI matching; adds affiliation_status, peer-review ISSN filtering, profile external-ID sources, works modified_since and typeCounts, the orcid alias, and Bun 1.5.0.

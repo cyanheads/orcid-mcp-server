@@ -1,6 +1,6 @@
 # orcid-mcp-server - Directory Structure
 
-Generated on: 2026-12-29 14:11:06
+Generated on: 2026-12-30 03:31:05
 
 ```text
 orcid-mcp-server/
@@ -203,6 +203,7 @@ orcid-mcp-server/
 │   │   │   ├── deprecated-id.json
 │   │   │   └── research-resource-detail.json
 │   │   ├── activity-contracts.int.test.ts
+│   │   ├── affiliations.int.test.ts
 │   │   ├── deactivation-placeholder.int.test.ts
 │   │   ├── deprecated-id.int.test.ts
 │   │   ├── doi-escapes.int.test.ts
