@@ -1,6 +1,6 @@
 /**
  * @fileoverview Search the ORCID registry using structured field parameters or
- * raw Solr syntax. Returns ORCID iDs with inline name and institution data.
+ * raw Solr syntax. Returns ORCID iDs, names, public emails and institutions.
  * @module mcp-server/tools/definitions/search-researchers.tool
  */
 
@@ -99,6 +99,12 @@ const SearchResultSchema = z
     otherNames: z
       .array(z.string().describe('Alternative name.'))
       .describe('Other names listed on the ORCID record.'),
+    emails: z
+      .array(z.string().describe('Public email address.'))
+      .optional()
+      .describe(
+        'Public addresses in the ORCID search index. Omitted when none are shown. Use orcid_get_profile for verification flags.',
+      ),
     institutionNames: z
       .array(z.string().describe('Institution name.'))
       .describe('Affiliated institution names returned inline with each search result.'),
@@ -143,7 +149,13 @@ function renderResult(r: SearchResult): string {
   if (r.otherNames.length) {
     lines.push(`**Other Names:** ${r.otherNames.map(singleLine).join(', ')}`);
   }
-  if (r.institutionNames.length) {
+  if (r.emails) lines.push(`**Emails:** ${r.emails.map(singleLine).join('; ')}`);
+  // The CSV and expanded searches are separate reads and can disagree for a given row.
+  const split =
+    r.currentInstitutionNames && r.pastInstitutionNames
+      ? new Set([...r.currentInstitutionNames, ...r.pastInstitutionNames])
+      : undefined;
+  if (r.institutionNames.some((name) => !split?.has(name))) {
     lines.push(`**Institutions:** ${r.institutionNames.map(singleLine).join('; ')}`);
   }
   if (r.currentInstitutionNames !== undefined) {
@@ -389,7 +401,7 @@ function widestQuery(
 export const orcidSearchResearchers = tool('orcid_search_researchers', {
   title: 'Search ORCID Researchers',
   description:
-    'Search the ORCID registry using structured field parameters or raw Solr syntax. Provide at least one non-blank search field; all provided structured params are ANDed together. The `query` field adds raw Solr syntax, ANDed with the structured params as one group. Returns ORCID iDs with inline name and institution data, including separate current and past institution names on non-empty pages — no follow-up profile fetches needed for basic disambiguation. For ranked disambiguation of an ambiguous author name, use orcid_resolve_researcher instead. Continue a page from nextStart; anonymous ORCID Public API deployments cap paging at offset 10,000 (partition with profile-submission-date ranges or configure client credentials to page past it).',
+    'Search the ORCID registry using structured field parameters or raw Solr syntax. Provide at least one non-blank search field; all provided structured params are ANDed together. The `query` field adds raw Solr syntax, ANDed with the structured params as one group. Returns ORCID iDs with names, public email addresses when available and institution data, including separate current and past institution names on non-empty pages — no follow-up profile fetches needed for basic disambiguation. For ranked disambiguation of an ambiguous author name, use orcid_resolve_researcher instead. Continue a page from nextStart; anonymous ORCID Public API deployments cap paging at offset 10,000 (partition with profile-submission-date ranges or configure client credentials to page past it).',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z
@@ -578,7 +590,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
   output: z.object({
     results: z
       .array(SearchResultSchema)
-      .describe('Matching researchers with inline name and institution data.'),
+      .describe('Matching researchers with names, public emails and institutions.'),
     rows: z
       .number()
       .describe(
@@ -733,6 +745,7 @@ export const orcidSearchResearchers = tool('orcid_search_researchers', {
         ...(r.familyNames && { familyNames: r.familyNames }),
         ...(r.creditName && { creditName: r.creditName }),
         otherNames: r.otherNames,
+        ...(r.emails.length > 0 && { emails: r.emails }),
         institutionNames: r.institutionNames,
         ...(split !== undefined && {
           currentInstitutionNames: split.currentInstitutionNames,

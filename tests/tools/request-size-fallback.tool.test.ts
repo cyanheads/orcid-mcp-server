@@ -142,7 +142,9 @@ describe('the three forms a query is sent in, by length (#130)', () => {
     async (_name, endpoint, affiliationField, searchFor) => {
       expandedSearch.mockResolvedValue({
         numFound: 1,
-        results: [{ orcidId: '0000-0001-9161-999X', otherNames: [], institutionNames: [] }],
+        results: [
+          { orcidId: '0000-0001-9161-999X', otherNames: [], emails: [], institutionNames: [] },
+        ],
       });
       const seen: string[] = [];
       for (let words = 1; words < 1_700; words += 13) {
@@ -228,7 +230,9 @@ describe('resolver request-size fallback', () => {
     // Non-accentable name + numeric affiliation leaves the PMID as the sole narrowed clause.
     expandedSearch.mockResolvedValueOnce({
       numFound: 1,
-      results: [{ orcidId: '0000-0001-9161-999X', otherNames: [], institutionNames: [] }],
+      results: [
+        { orcidId: '0000-0001-9161-999X', otherNames: [], emails: [], institutionNames: [] },
+      ],
     });
     const solo = await runToolContract(orcidResolveResearcher, {
       name: '山中 伸弥',

@@ -3,7 +3,7 @@
  * reviewer roles, review types, put-codes, group identifiers (ISSN and non-ISSN),
  * review external identifiers, and convening organizations — or one selected deposit
  * with optional evaluated-subject metadata for open reviews. ORCID returns the whole
- * summary list in one response, so an optional `issns` filter runs locally before
+ * summary list in one response, so ISSN and completion-year filters and counts run before
  * `offset`/`limit` pagination. A review with a journal ISSN is headed by it, since
  * the convening organization is often the service that imported the review.
  * @module mcp-server/tools/definitions/get-peer-reviews.tool
@@ -94,37 +94,8 @@ function renderReview(
   return `${lines.join('\n')}\n`;
 }
 
-/** The page header `format()` renders. */
-function renderHeader(result: {
-  orcidId: string;
-  orcidUri: string;
-  view: 'summary' | 'detail';
-  reviewCount: number;
-  totalCount: number;
-  matchedCount: number;
-  offset: number;
-  nextOffset?: number | undefined;
-  truncated: boolean;
-}): string[] {
-  return [
-    `## Peer Reviews for ORCID ${result.orcidId}`,
-    `**URI:** ${result.orcidUri}`,
-    `**View:** ${result.view}`,
-    `**Total Reviews:** ${result.totalCount}`,
-    `**Matched Reviews:** ${result.matchedCount}`,
-    `**Returned:** ${result.reviewCount} (offset ${result.offset})`,
-    `**Truncated:** ${result.truncated ? 'Yes' : 'No'}`,
-    ...(result.nextOffset !== undefined ? [`**Next Offset:** ${result.nextOffset}`] : []),
-  ];
-}
-
-export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
-  title: 'Get ORCID Researcher Peer Reviews',
-  description:
-    'Fetch peer review activity for an ORCID researcher, or supply a summary putCode as put_code to fetch one deposited review with evaluated subject details (subjectName, subjectType, subjectContainerName, subjectExternalId, subjectUrl for open reviews; omitted on blind reviews). Set issns to list only reviews whose journal groupIssn matches one of the supplied ISSNs (including print and electronic ISSNs in one call); the filter runs over the whole record before paging, so matchedCount counts every match and totalCount every review on the record, while non-ISSN groups drop out. Summary returns reviewer role (reviewer, editor, chair, etc.), review type, completion dates, put-codes, group identifiers (groupId for ISSN and non-ISSN groups such as orcid-generated:*, fundref:*, publons:*; groupIssn for ISSN groups), review external identifiers, and the convening organization as ORCID records it — often the service that imported the review (e.g. Publons, Clarivate). ORCID returns no journal name; groupIssn is the key to the journal, and a review that has one is headed by it. Reviews come from the researcher or from member organizations that import them; sources names who added each, and coverage varies by researcher.',
-  annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
-
-  input: z.object({
+const PeerReviewInputSchema = z
+  .object({
     orcid_id: orcidIdSchema,
     put_code: z
       .number()
@@ -154,13 +125,33 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
       .describe(
         'Keep only reviews whose journal groupIssn matches one of these ISSNs (at most 100 entries, before deduplication), before offset and limit apply. Accepts 1476-4687, 14764687, or issn:1476-4687 (case-insensitive prefix and X/x check digit) with ISO 3297 check-digit validation; pass both print and electronic ISSNs to cover a journal in one call. Duplicates differing by prefix, hyphenation, padding, or case deduplicate in first-occurrence order. Non-ISSN groups (orcid-generated, fundref, publons, ringgold) carry no groupIssn and drop out when issns is non-empty. An empty list applies no filter. Ignored when put_code is set.',
       ),
+    year_from: z
+      .number()
+      .int()
+      .optional()
+      .describe(
+        'Earliest completion year, inclusive. Either bound excludes and counts reviews without a completion year after ISSN filtering. Ignored with put_code.',
+      ),
+    year_to: z
+      .number()
+      .int()
+      .optional()
+      .describe(
+        'Latest completion year, inclusive. Must be at least year_from. Ignored with put_code.',
+      ),
+    include_group_counts: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Include counts and latest years for every matching group before paging. Ignored with put_code.',
+      ),
     offset: z
       .number()
       .int()
       .min(0)
       .default(0)
       .describe(
-        'Zero-based offset into the matching reviews; continue with nextOffset using the same issns. Ignored when put_code is set.',
+        'Zero-based offset into the matching reviews. Continue with nextOffset using the same filters. Ignored when put_code is set.',
       ),
     limit: z
       .number()
@@ -171,7 +162,135 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
       .describe(
         'Reviews per page. Default 25; a larger value returns at most 1,000 and says so. Ignored when put_code is set.',
       ),
-  }),
+  })
+  .refine(
+    ({ year_from, year_to }) =>
+      year_from === undefined || year_to === undefined || year_from <= year_to,
+    {
+      path: ['year_from'],
+      message: 'year_from must not be after year_to.',
+    },
+  );
+
+const GroupCountSchema = z
+  .object({
+    groupId: z.string().optional().describe('Raw ORCID group ID. Absent for unidentified reviews.'),
+    groupIssn: z.string().optional().describe('Journal ISSN for an ISSN group.'),
+    count: z.number().describe('Matching reviews in this group.'),
+    latestYear: z
+      .number()
+      .optional()
+      .describe('Newest matching completion year, omitted if none is known.'),
+  })
+  .describe('One review group or the unidentified bucket.');
+
+/** Count every match while retaining only the requested page in ORCID order. */
+function summarizeReviews(
+  reviews: PeerReview[],
+  input: z.infer<typeof PeerReviewInputSchema>,
+  limit: number,
+) {
+  const issnSet = input.issns?.length ? new Set(input.issns.map(normalizeBareIssn)) : undefined;
+  const years = new Map<number | undefined, number>();
+  const groups = new Map<string | undefined, z.infer<typeof GroupCountSchema>>();
+  const peerReviews: PeerReview[] = [];
+  let matchedCount = 0;
+  let undated = 0;
+  let issnMatches = 0;
+  for (const review of reviews) {
+    const { groupId, groupIssn, completionDate } = review;
+    if (issnSet && (!groupIssn || !issnSet.has(groupIssn.toUpperCase()))) continue;
+    issnMatches++;
+    const digits = completionDate?.match(/^\d{4}/)?.[0];
+    const year = digits === undefined ? undefined : Number(digits);
+    if (year === undefined) {
+      if (input.year_from !== undefined || input.year_to !== undefined) {
+        undated++;
+        continue;
+      }
+    } else if (
+      (input.year_from !== undefined && year < input.year_from) ||
+      (input.year_to !== undefined && year > input.year_to)
+    )
+      continue;
+
+    if (matchedCount >= input.offset && peerReviews.length < limit) peerReviews.push(review);
+    matchedCount++;
+    years.set(year, (years.get(year) ?? 0) + 1);
+    let group = groups.get(groupId);
+    if (!group) {
+      group = {
+        count: 0,
+        ...(groupId !== undefined && { groupId }),
+        ...(groupIssn !== undefined && { groupIssn }),
+      };
+      groups.set(groupId, group);
+    }
+    group.count++;
+    if (year !== undefined && (group.latestYear === undefined || year > group.latestYear))
+      group.latestYear = year;
+  }
+  const yearCounts = Array.from(years, ([year, count]) => ({
+    ...(year !== undefined && { year }),
+    count,
+  })).sort((a, b) => (b.year ?? -1) - (a.year ?? -1));
+  const groupCounts = input.include_group_counts
+    ? [...groups.values()].sort((a, b) => {
+        if (a.groupId === b.groupId) return 0;
+        if (a.groupId === undefined) return 1;
+        if (b.groupId === undefined) return -1;
+        return b.count - a.count || (a.groupId < b.groupId ? -1 : 1);
+      })
+    : undefined;
+  const groupCount = groups.size - Number(groups.has(undefined));
+  return {
+    peerReviews,
+    matchedCount,
+    yearCounts,
+    groupCount,
+    groupCounts,
+    issnSet,
+    issnMatches,
+    undated,
+  };
+}
+
+/** The page header `format()` renders, including totals on empty or exhausted pages. */
+function renderHeader(result: z.infer<typeof orcidGetPeerReviews.output>): string[] {
+  const lines = [
+    `## Peer Reviews for ORCID ${result.orcidId}`,
+    `**URI:** ${result.orcidUri}`,
+    `**View:** ${result.view}`,
+    `**Total Reviews:** ${result.totalCount}`,
+    `**Matched Reviews:** ${result.matchedCount}`,
+    `**Returned:** ${result.reviewCount} (offset ${result.offset})`,
+    `**Truncated:** ${result.truncated ? 'Yes' : 'No'}`,
+    ...(result.nextOffset !== undefined ? [`**Next Offset:** ${result.nextOffset}`] : []),
+  ];
+  if (result.yearCounts) {
+    const years = result.yearCounts.map(({ year, count }) => `${year ?? '(undated)'} ${count}`);
+    lines.push(`**By Year:** ${years.join(', ') || '(none)'}`);
+  }
+  if (result.groupCount !== undefined) lines.push(`**Known Groups:** ${result.groupCount}`);
+  if (result.groupCounts) {
+    const groups = result.groupCounts.map(({ groupId, groupIssn, count, latestYear }) => {
+      const id = groupId === undefined ? '(unidentified)' : singleLine(groupId);
+      const issn = groupIssn === undefined ? '' : ` (ISSN ${singleLine(groupIssn)})`;
+      const latest = latestYear === undefined ? '' : `, latest ${latestYear}`;
+      return `${id}${issn} ${count}${latest}`;
+    });
+    lines.push(`**By Group:** ${groups.join('; ') || '(none)'}`);
+  }
+  return lines;
+}
+
+export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
+  title: 'Get ORCID Researcher Peer Reviews',
+  description:
+    'Fetch peer review activity for an ORCID researcher. Narrow summaries by journal issns (pass print and electronic ISSNs together) and inclusive completion year_from/year_to. Before paging, matchedCount, yearCounts and groupCount summarize matches across the full record. Set include_group_counts for counts and latest years by group, including non-ISSN groups such as fundref:* and orcid-generated:*. A group is not necessarily a journal. Summary rows include reviewer role, review type, completion date, putCode, groupId, groupIssn, external identifiers, sources and convening organization (often the importer, such as Publons). Use groupIssn to identify journals. Supply a summary putCode as put_code for one deposited review with evaluated subject details (subjectName, subjectType, subjectContainerName, subjectExternalId and subjectUrl for open reviews, omitted on blind reviews). Coverage varies by researcher.',
+  annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
+
+  input: PeerReviewInputSchema,
 
   inputAliases: {
     orcid: 'orcid_id',
@@ -187,13 +306,36 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
     reviewCount: z.number().describe('Total number of peer review records returned.'),
     totalCount: z
       .number()
-      .describe(
-        'Total peer reviews on the record before issns, offset, and limit (1 in detail view).',
-      ),
+      .describe('Total peer reviews on the record before filtering and paging (1 in detail view).'),
     matchedCount: z
       .number()
       .describe(
-        'Peer reviews matching issns before offset and limit; equals totalCount when no filter is set (1 in detail view).',
+        'Peer reviews matching the ISSN and year filters before paging, equal to totalCount unfiltered (1 in detail view).',
+      ),
+    yearCounts: z
+      .array(
+        z
+          .object({
+            year: z.number().optional().describe('Completion year, absent for undated reviews.'),
+            count: z.number().describe('Number of matching reviews in this bucket.'),
+          })
+          .describe('One completion year or the undated bucket.'),
+      )
+      .optional()
+      .describe(
+        'Matching reviews by year before paging, newest first and undated last. Summary only.',
+      ),
+    groupCount: z
+      .number()
+      .optional()
+      .describe(
+        'Distinct known group IDs across all matches. Print and electronic ISSNs count separately. Summary only.',
+      ),
+    groupCounts: z
+      .array(GroupCountSchema)
+      .optional()
+      .describe(
+        'All matching groups by descending count then ascending ID, unidentified last. Only in summary view with include_group_counts.',
       ),
     offset: z
       .number()
@@ -204,7 +346,7 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
       .number()
       .optional()
       .describe(
-        'First omitted matching review offset; pass with the same issns to continue paging. Absent on final, empty, past-end, or detail responses.',
+        'First omitted matching review offset. Pass with the same filters to continue paging. Absent on final, empty, past-end, or detail responses.',
       ),
     truncated: z
       .boolean()
@@ -314,7 +456,7 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
       .string()
       .optional()
       .describe(
-        'Deprecated-iD disclosure naming the primary iD, requested/effective limit disclosure, no-match ISSN filter guidance, past-end guidance, or empty-history guidance.',
+        'Deprecated-iD disclosure naming the primary iD, requested/effective limit disclosure, missing-year exclusions, no-match, past-end or empty-history guidance.',
       ),
   },
 
@@ -402,27 +544,41 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
     const orcidUri = `https://orcid.org/${bareId}`;
     const totalCount = reviews.length;
     const limit = Math.min(input.limit, MAX_LIMIT);
-    const issnSet = input.issns?.length ? new Set(input.issns.map(normalizeBareIssn)) : undefined;
-    // Filter the whole record before slicing so offset, nextOffset, and truncated follow matchedCount.
-    const matched = issnSet
-      ? reviews.filter((r) => r.groupIssn !== undefined && issnSet.has(r.groupIssn.toUpperCase()))
-      : reviews;
-    const matchedCount = matched.length;
-    const peerReviews = matched.slice(input.offset, input.offset + limit);
+    const {
+      peerReviews,
+      matchedCount,
+      yearCounts,
+      groupCount,
+      groupCounts,
+      issnSet,
+      issnMatches,
+      undated,
+    } = summarizeReviews(reviews, input, limit);
     const endOffset = input.offset + peerReviews.length;
     const truncated = endOffset < matchedCount;
 
-    // One notice per call, in a fixed order: deprecation, clamp, then empty history, no match,
-    // or past-end.
+    const filters = [
+      issnSet && `issns: ${[...issnSet].join(', ')}`,
+      input.year_from !== undefined && `year_from: ${input.year_from}`,
+      input.year_to !== undefined && `year_to: ${input.year_to}`,
+    ]
+      .filter(Boolean)
+      .join('; ');
     const notice = joinNotices(
       deprecatedIdNotice(requestedId, bareId),
       clampNotice('limit', input.limit, limit, 'reviews'),
+      undated > 0 &&
+        (undated === 1
+          ? '1 review without a completion year was left out by the year filter.'
+          : `${undated} reviews without a completion year were left out by the year filter.`),
       totalCount === 0
         ? 'No peer review records found. Reviews reach ORCID from the researcher or from member organizations that import them, so coverage varies; absence does not mean no review activity.'
-        : issnSet && matchedCount === 0
+        : issnSet && issnMatches === 0
           ? `No peer review on this record matches ${issnSet.size === 1 ? 'ISSN' : 'ISSNs'} ${[...issnSet].join(', ')} (totalCount ${totalCount}). Non-ISSN groups (orcid-generated, fundref, publons, ringgold) carry no groupIssn; omit issns to page through every review.`
-          : input.offset >= matchedCount &&
-            `Offset ${input.offset} exceeds matchedCount (${matchedCount}). Reduce offset to page through the reviews.`,
+          : matchedCount === 0
+            ? `No peer reviews match the filters (${filters}) (totalCount ${totalCount}). Drop or widen a filter.`
+            : input.offset >= matchedCount &&
+              `Offset ${input.offset} exceeds matchedCount (${matchedCount}). Reduce offset to page through the reviews.`,
     );
 
     ctx.log.info('orcid_get_peer_reviews completed', {
@@ -443,6 +599,9 @@ export const orcidGetPeerReviews = tool('orcid_get_peer_reviews', {
       reviewCount: peerReviews.length,
       totalCount,
       matchedCount,
+      yearCounts,
+      groupCount,
+      ...(groupCounts && { groupCounts }),
       offset: input.offset,
       ...(truncated && { nextOffset: endOffset }),
       truncated,

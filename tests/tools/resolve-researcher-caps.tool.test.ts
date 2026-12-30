@@ -146,6 +146,7 @@ describe('resolver candidate bounds', () => {
 
   it.each([undefined, 1, 5, 20])('preserves request size %s and effective totals', async (rows) => {
     expandedSearch.mockResolvedValueOnce({ numFound: 37, results: [candidate] });
+    expandedSearch.mockResolvedValueOnce({ numFound: 0, results: [] });
     const result = await runToolContract(orcidResolveResearcher, { name: 'Jennifer Doudna', rows });
     expect(result.isError).not.toBe(true);
     const request = expandedSearch.mock.calls[0]![0];

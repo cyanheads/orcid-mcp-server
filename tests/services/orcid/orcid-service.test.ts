@@ -16,6 +16,7 @@ import {
   createMockContext,
   getEnrichment,
   type MockContextLogger,
+  runToolContract,
 } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getServerConfig } from '@/config/server-config.js';
@@ -1142,6 +1143,58 @@ describe('OrcidService — one deadline across the retry ladder, and transport f
       expect(err.data?.reason).toBe('retry_deadline_exceeded');
       expect(fetchMock).toHaveBeenCalledTimes(5);
     });
+
+    it.each([
+      ['G. Gray', 0],
+      ['Gray GA', 0],
+      ['G. A. Gray', 20_000],
+    ] as const)(
+      'reserves time for the unscoped byline when the credit lookup stalls for %s',
+      async (name, initialDelayMs) => {
+        initOrcidService(appConfig, storage);
+        vi.useFakeTimers();
+        const stalled: AbortSignal[] = [];
+        let delayMs: number = initialDelayMs;
+        vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+          const q = new URL(url instanceof Request ? url.url : url).searchParams.get('q')!;
+          const signal = init!.signal!;
+          if (q.includes('-family-name:')) {
+            stalled.push(signal);
+            return new Promise<Response>((_, reject) => rejectOnAbort(signal, reject));
+          }
+          // An immediate promise could beat even an expired deadline on the next timer tick.
+          await new Promise<void>((resolve, reject) => {
+            const timer = setTimeout(resolve, delayMs);
+            rejectOnAbort(signal, (reason) => {
+              clearTimeout(timer);
+              reject(reason);
+            });
+          });
+          delayMs = 100;
+          if (q.includes('affiliation-org-name:') || !q.includes('given-names:G*')) {
+            return new Response(NO_MATCHES);
+          }
+          return Response.json({
+            'num-found': 1,
+            'expanded-result': [
+              { 'orcid-id': ORCID_ID, 'given-names': 'Gina', 'family-names': 'Gray' },
+            ],
+          });
+        });
+        const call = runToolContract(orcidResolveResearcher, { name, affiliation: 'Dallas' });
+        await vi.advanceTimersByTimeAsync(26_000);
+        const result = await call;
+        expect(stalled).toHaveLength(1);
+        expect(stalled[0]?.aborted).toBe(true);
+        expect(result.structuredContent).toMatchObject({
+          candidates: [{ orcidId: ORCID_ID, nameMatchType: 'partial' }],
+          notice: expect.stringContaining('credit name search'),
+        });
+        const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+        expect(text).toContain(ORCID_ID);
+        expect(text).toContain('Results may be incomplete');
+      },
+    );
 
     it('runs every orcid_resolve_researcher stage when ORCID answers within the budget', async () => {
       initOrcidService(appConfig, storage);

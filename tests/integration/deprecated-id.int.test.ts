@@ -2,7 +2,7 @@
  * @fileoverview A deprecated (merged) ORCID iD resolves to its primary record on every record
  * tool and resource. Runs the real handlers and service against a faked upstream built from
  * captured ORCID responses: sections that redirect answer with a followed `Response`
- * (`redirected: true`, `url` on the primary iD), and the three endpoints that never redirect
+ * (`redirected: true`, `url` on the primary iD), and three nonredirecting endpoints
  * answer as ORCID does for a deprecated iD — bulk works with an invalid-put-code error per code,
  * research resources with an empty group, and allocation detail with 404. Per-tool cases prove
  * the wiring (reported iD, the notice, the re-fetch paths); the resolution rules themselves are
@@ -157,6 +157,7 @@ beforeAll(() => {
       match: `${BASE}/${DEPRECATED}/employments`,
       respond: () => redirected(captured.activities.employments, 'employments'),
     },
+    // Simulate consistent redirects here. affiliations.int.test.ts covers ORCID's mixed responses.
     ...(
       [
         'educations',

@@ -269,7 +269,8 @@ function scanLeadingTitles(
       break;
     }
     if (part.charAt(next) === '(') {
-      if (!hasSeparator) {
+      // PD depends on the following doctorate even when whitespace separates them.
+      if (!hasSeparator || title === 'PD') {
         const group = scanParenTitleGroup(part, next, true);
         if (!group) break;
         const joined = start > 0 && part.charAt(start - 1) === '.';
@@ -532,10 +533,13 @@ export function formatSpacedInitials(word: string): string | undefined {
  * (`"Doudna JA"`, `"Doudna, JA"`, `"JA Doudna"`) identically.
  *
  * @param reading - The {@link readName} output for the caller's input.
+ * @param words - Reuse the resolver's searchable words when it has already split the name.
  * @returns The derived reading with spaced leading initials, or `undefined` when ineligible.
  */
-export function splitRunTogetherInitials(reading: NameReading): NameReading | undefined {
-  const words = searchableNameWords(reading.name);
+export function splitRunTogetherInitials(
+  reading: NameReading,
+  words: readonly string[] = searchableNameWords(reading.name),
+): (NameReading & { literal: string; initials: string }) | undefined {
   const first = words[0];
   const last = words.at(-1);
   if (words.length < 2 || first === undefined || last === undefined) return;
@@ -568,6 +572,8 @@ export function splitRunTogetherInitials(reading: NameReading): NameReading | un
     typed,
     phrases: [typed],
     name: splitName,
+    literal: candidate,
+    initials,
     suffixes: reading.suffixes,
     titles: reading.titles,
     exact,
@@ -676,25 +682,36 @@ function titlesTogether(titles: readonly string[], at: number): string[] {
 }
 
 /**
- * Each affix of `typed` once, by its {@link affixKey}, with every spelling of it: as typed, then
- * the others of its set but those searched only as typed ({@link TYPED_ONLY}), then the ones it was
- * given, each that ORCID indexes differently.
+ * Expand each affix once, preserving the first spelling for each ORCID index term.
+ * Repeated titles can have different neighbors, so collect their joined forms at every
+ * position but only normalize each distinct spelling once per group.
  */
-function spellingGroups(typed: readonly (readonly [string, ...string[]])[]): string[][] {
-  const groups = new Map<string, Map<string, string>>();
-  for (const [affix, ...given] of typed) {
+function spellingGroups(typed: readonly string[], kind: 'title' | 'suffix'): string[][] {
+  const groups = new Map<string, Set<string>>();
+  for (const [at, affix] of typed.entries()) {
     const key = affixKey(affix);
-    const group = groups.get(key) ?? new Map<string, string>();
-    groups.set(key, group);
-    const others = (SPELLING_SETS.get(foldAffix(affix)) ?? []).filter(
-      (spelling) => !TYPED_ONLY.has(indexedAs(spelling)),
-    );
-    for (const spelling of [affix, ...others, ...given]) {
-      const indexed = indexedAs(spelling);
-      if (!group.has(indexed)) group.set(indexed, spelling);
+    let group = groups.get(key);
+    if (!group) {
+      group = new Set([affix]);
+      groups.set(key, group);
+      for (const spelling of SPELLING_SETS.get(key) ?? []) {
+        if (!TYPED_ONLY.has(indexedAs(spelling))) group.add(spelling);
+      }
+    } else {
+      group.add(affix);
+    }
+    if (kind === 'title') {
+      for (const joined of titlesTogether(typed, at)) group.add(joined);
     }
   }
-  return [...groups.values()].map((group) => [...group.values()]);
+  return Array.from(groups.values(), (spellings) => {
+    const terms = new Map<string, string>();
+    for (const spelling of spellings) {
+      const indexed = indexedAs(spelling);
+      if (!terms.has(indexed)) terms.set(indexed, spelling);
+    }
+    return [...terms.values()];
+  });
 }
 
 /**
@@ -707,8 +724,8 @@ export function affixSpellings({ suffixes, titles }: NameReading): {
   titles: string[][];
 } {
   return {
-    suffixes: spellingGroups(suffixes.map((suffix) => [suffix])),
-    titles: spellingGroups(titles.map((title, at) => [title, ...titlesTogether(titles, at)])),
+    suffixes: spellingGroups(suffixes, 'suffix'),
+    titles: spellingGroups(titles, 'title'),
   };
 }
 

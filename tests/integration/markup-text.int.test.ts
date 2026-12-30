@@ -459,7 +459,8 @@ describe('character references in organization, institution, and biography text 
     expect(row?.institutionNames).toEqual([UNAM_TEXT]);
     expect(row?.currentInstitutionNames).toEqual([]);
     expect(row?.pastInstitutionNames).toEqual([UNAM_TEXT]);
-    expect(textOf(result)).toContain(`**Institutions:** ${UNAM_TEXT}`);
+    expect(textOf(result)).not.toContain('**Institutions:**');
+    expect(textOf(result)).toContain('**Current Institutions:** none');
     expect(textOf(result)).toContain(`**Past Institutions:** ${UNAM_TEXT}`);
     expect(textOf(result)).not.toMatch(REFERENCE);
   });

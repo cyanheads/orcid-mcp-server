@@ -486,7 +486,10 @@ describe('security: injection attempts are forwarded as query strings, not execu
       ctx,
     );
     const colliding = mockExpandedSearch.mock.calls.map(([params]) => spelledOut(params.q));
-    expect(colliding.at(-1)).toBe('(family-name:"Smith\\"" AND given-names:S*)');
+    expect(colliding.slice(-2)).toEqual([
+      '(family-name:"Smith\\"" AND given-names:S*)',
+      '(credit-name:"Smith\\"" -family-name:"Smith\\"")',
+    ]);
   });
 
   it('get_peer_reviews: issns rejects Solr, HTML, Markdown, check-digit, and oversized injections before I/O (#159)', async () => {
@@ -650,6 +653,10 @@ describe('security: no secrets or env values appear in tool output or error mess
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       affiliationCount: 1,
+      totalCount: 1,
+      typeCounts: [{ type: 'employment', count: 1 }],
+      offset: 0,
+      truncated: false,
       affiliations: [
         {
           type: 'employment',
@@ -692,6 +699,9 @@ describe('security: no secrets or env values appear in tool output or error mess
       reviewCount: 0,
       totalCount: 0,
       matchedCount: 0,
+      yearCounts: [],
+      groupCount: 0,
+      groupCounts: [],
       offset: 0,
       truncated: false,
       peerReviews: [],
@@ -1338,7 +1348,7 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     expect(verbatimCount(result.structuredContent)).toBe(16);
   });
 
-  /** One expanded-search record with every name field and institution forged. */
+  /** One expanded-search record with every name, address and institution forged. */
   const forgedSearch = () =>
     normalizeExpandedSearch({
       'expanded-result': [
@@ -1348,7 +1358,7 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
           'family-names': forged('Carberry'),
           'credit-name': forged('J. S. Carberry'),
           'other-name': [forged('Josiah Stinkney Carberry')],
-          email: [],
+          email: [forged('Josiah+lab@example.org')],
           'institution-name': [forged('Brown University')],
         },
       ],
@@ -1372,25 +1382,27 @@ describe('security: third-party text cannot forge structure in content[] (#63)',
     const result = await runToolContract(orcidSearchResearchers, { family_name: 'Carberry' });
     const text = textOf(result);
 
-    // credit name twice (heading and its own line), given, family, other name, institution,
-    // current institution, past institution
+    // Credit name twice, given and family names, other name, email and the two split lists.
     expectContained(text, { inline: 8, quoted: 0 });
     expect(text).toContain('### J. S. Carberry ## Forged\n');
+    expect(text).toContain('**Emails:** Josiah+lab@example.org ## Forged\n');
+    expect(text).not.toContain('**Institutions:**');
     expect(text).toContain('**Current Institutions:** Brown University ## Forged\n');
     expect(text).toContain('**Past Institutions:** Yale University ## Forged\n');
-    expect(verbatimCount(result.structuredContent)).toBe(7);
+    expect(verbatimCount(result.structuredContent)).toBe(8);
   });
 
   it('orcid_resolve_researcher flattens the heading, names, other names, and institutions', async () => {
-    mockExpandedSearch.mockResolvedValueOnce(forgedSearch());
+    mockExpandedSearch.mockResolvedValue(forgedSearch());
 
     const result = await runToolContract(orcidResolveResearcher, { name: 'Josiah Carberry' });
     const text = textOf(result);
 
-    // credit name twice (heading and its own line), given, family, other name, institution
-    expectContained(text, { inline: 6, quoted: 0 });
+    // Credit name twice, given and family names, other name, email and combined institutions.
+    expectContained(text, { inline: 7, quoted: 0 });
     expect(text).toContain('### 1. J. S. Carberry ## Forged\n');
     expect(text).toContain('**Other Names:** Josiah Stinkney Carberry ## Forged\n');
-    expect(verbatimCount(result.structuredContent)).toBe(5);
+    expect(text).toContain('**Emails:** Josiah+lab@example.org ## Forged\n');
+    expect(verbatimCount(result.structuredContent)).toBe(6);
   });
 });

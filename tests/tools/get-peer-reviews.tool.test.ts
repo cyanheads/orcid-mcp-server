@@ -54,6 +54,9 @@ const sampleReviews = [
   },
 ];
 
+const textOf = (result: { content: { type: string; text?: string }[] }) =>
+  result.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n');
+
 describe('orcidGetPeerReviews', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -313,8 +316,6 @@ describe('orcidGetPeerReviews', () => {
   });
 
   describe('page size and past-end paging (#79, #81)', () => {
-    const textOf = (result: { content: { type: string; text?: string }[] }) =>
-      result.content.map((block) => block.text ?? '').join('');
     /** `n` reviews, each named by its index so order and identity are checkable. */
     const reviews = (n: number, pad = 0) =>
       Array.from({ length: n }, (_, i) => ({
@@ -511,8 +512,6 @@ describe('orcidGetPeerReviews', () => {
 
   describe('put_code detail view and 404 disambiguation (#98)', () => {
     const ID = '0000-0001-5577-1222';
-    const textOf = (result: { content: { type: string; text?: string }[] }) =>
-      result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
 
     it('rejects non-positive, non-integer, and unsafe put_code values before I/O', () => {
       for (const bad of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
@@ -629,6 +628,9 @@ describe('orcidGetPeerReviews', () => {
         orcid_id: ID,
         put_code: 28868358,
         issns: ['1476-4687'],
+        year_from: 2023,
+        year_to: 2024,
+        include_group_counts: true,
         limit: 5000,
         offset: 100,
       });
@@ -648,6 +650,10 @@ describe('orcidGetPeerReviews', () => {
       const text = textOf(result);
       expect(text).toContain('**Total Reviews:** 1\n**Matched Reviews:** 1\n');
       expect(text).toContain('### Journal ISSN 0169-409X\n');
+      for (const field of ['yearCounts', 'groupCount', 'groupCounts']) {
+        expect(result.structuredContent).not.toHaveProperty(field);
+      }
+      expect(text).not.toMatch(/By Year|Known Groups|By Group/);
       expect(text).toContain('**Group ID:** issn:0169-409X\n');
       expect(text).not.toContain('**Subject');
       expect(text).not.toContain('effective cap');
@@ -777,10 +783,137 @@ describe('orcidGetPeerReviews', () => {
     });
   });
 
+  describe('completion years and review groups (#174)', () => {
+    const orcid_id = '0000-0003-3556-7616';
+    const sparse = { externalIds: [], sources: [] };
+    const nature = { ...sparse, groupId: 'issn:1476-4687', groupIssn: '1476-4687' };
+    const history = [
+      { ...nature, completionDate: '2023-11' },
+      { ...nature, completionDate: '2025' },
+      { ...nature, completionDate: '2024-02-01' },
+      nature,
+      { ...sparse, groupId: 'ringgold:213058', completionDate: '2020' },
+      { ...sparse, groupId: 'fundref:x' },
+      sparse,
+      { ...sparse, completionDate: 'unknown' },
+    ];
+
+    it('counts known groups and all years even when group details are omitted', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce(history);
+      const result = await runToolContract(orcidGetPeerReviews, { orcid_id, limit: 1 });
+      expect(result.structuredContent).toMatchObject({
+        reviewCount: 1,
+        matchedCount: 8,
+        groupCount: 3,
+        yearCounts: [
+          { year: 2025, count: 1 },
+          { year: 2024, count: 1 },
+          { year: 2023, count: 1 },
+          { year: 2020, count: 1 },
+          { count: 4 },
+        ],
+      });
+      expect(result.structuredContent).not.toHaveProperty('groupCounts');
+      expect(textOf(result)).toContain('**By Year:** 2025 1, 2024 1, 2023 1, 2020 1, (undated) 4');
+      expect(textOf(result)).not.toContain('**By Group:**');
+    });
+
+    it('keeps undated groups and pools unidentified rows last on past-end pages', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce(history);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id,
+        offset: 8,
+        include_group_counts: true,
+      });
+      expect(result.structuredContent).toMatchObject({
+        peerReviews: [],
+        groupCount: 3,
+        notice: expect.stringContaining('exceeds matchedCount (8)'),
+      });
+      expect(result.structuredContent).toHaveProperty('groupCounts', [
+        { groupId: 'issn:1476-4687', groupIssn: '1476-4687', count: 4, latestYear: 2025 },
+        { groupId: 'fundref:x', count: 1 },
+        { groupId: 'ringgold:213058', count: 1, latestYear: 2020 },
+        { count: 2 },
+      ]);
+      expect(textOf(result)).toContain('**Known Groups:** 3');
+      expect(textOf(result)).toContain(
+        '**By Group:** issn:1476-4687 (ISSN 1476-4687) 4, latest 2025; fundref:x 1; ringgold:213058 1, latest 2020; (unidentified) 2',
+      );
+    });
+
+    it('counts only otherwise matching undated reviews, preserving the clamp notice', async () => {
+      mockGetPeerReviews.mockResolvedValueOnce(history);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id,
+        issns: ['14764687'],
+        year_from: 2023,
+        year_to: 2024,
+        include_group_counts: true,
+        limit: 1001,
+      });
+      expect(result.structuredContent).toMatchObject({
+        totalCount: 8,
+        matchedCount: 2,
+        groupCount: 1,
+        peerReviews: [{ completionDate: '2023-11' }, { completionDate: '2024-02-01' }],
+        groupCounts: [{ groupId: 'issn:1476-4687', count: 2, latestYear: 2024 }],
+        yearCounts: [
+          { year: 2024, count: 1 },
+          { year: 2023, count: 1 },
+        ],
+        notice: expect.stringContaining(
+          'effective cap 1000 reviews. 1 review without a completion year',
+        ),
+      });
+      expect(textOf(result)).toContain('1 review without a completion year');
+    });
+
+    it.each([
+      [history, { year_to: 2019 }, '4 reviews without a completion year'],
+      [history, { year_from: 2026, issns: ['1476-4687'] }, 'year_from: 2026'],
+      [[], { year_to: 2019 }, 'No peer review records found'],
+    ])('distinguishes empty and filtered histories %#', async (data, filters, reason) => {
+      mockGetPeerReviews.mockResolvedValueOnce(data);
+      const result = await runToolContract(orcidGetPeerReviews, {
+        orcid_id,
+        ...filters,
+        include_group_counts: true,
+      });
+      expect(result.structuredContent).toMatchObject({
+        matchedCount: 0,
+        groupCount: 0,
+        groupCounts: [],
+        yearCounts: [],
+        truncated: false,
+        notice: expect.stringContaining(reason),
+      });
+      expect(textOf(result)).toContain(reason);
+      expect(textOf(result)).toContain('**By Group:** (none)');
+      expect(textOf(result)).not.toContain('exceeds matchedCount');
+    });
+
+    it.each([{ year_from: 2024.1 }, { year_to: 2025.5 }, { year_from: 2026, year_to: 2025 }])(
+      'rejects %j before fetching summaries or detail',
+      async (bounds) => {
+        for (const selection of [{}, { put_code: 1 }]) {
+          const result = await runToolContract(orcidGetPeerReviews, {
+            orcid_id,
+            ...selection,
+            ...bounds,
+          });
+          expect(result.structuredContent).toMatchObject({
+            error: { code: JsonRpcErrorCode.InvalidParams },
+          });
+        }
+        expect(mockGetPeerReviews).not.toHaveBeenCalled();
+        expect(mockGetPeerReviewDetail).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   describe('issns filter (#159)', () => {
     const ID = '0000-0003-3556-7616';
-    const textOf = (result: { content: { type: string; text?: string }[] }) =>
-      result.content.map((b) => (b.type === 'text' ? b.text : '')).join('');
     const makeReview = (putCode: number, groupId?: string, orgName = 'Publisher') => ({
       putCode,
       reviewerRole: 'reviewer',

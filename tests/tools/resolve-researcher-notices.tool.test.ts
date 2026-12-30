@@ -105,6 +105,8 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
     serve({
       '(given-and-family-names:"Wei Wang"^4 OR (credit-name:"Wei Wang" -given-and-family-names:"Wei Wang")) AND affiliation-org-name:"Tsinghua University"':
         records(18, 'Wei', 'Wang'),
+      '(given-and-family-names:"Wei Wang"~2^4 OR (credit-name:"Wei Wang"~2 -given-and-family-names:"Wei Wang"~2)) AND affiliation-org-name:"Tsinghua University"':
+        [],
     });
 
     const { structured, text } = await resolve({
@@ -218,7 +220,7 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
       40,
     ],
   ])('leaves fullQuery out when %s', async (_, name, query, matches) => {
-    serve({ [query]: records(matches, 'A', 'B') });
+    serve({ [query]: records(matches, 'A', 'B'), ...(query === PHRASE && { [RELAXED]: [] }) });
 
     const { structured, text } = await resolve({ name });
 
@@ -230,7 +232,7 @@ describe('orcidResolveResearcher — ranking notice (#85)', () => {
   });
 
   it('adds nothing when totalFound equals the candidates returned', async () => {
-    serve({ [PHRASE]: records(3, 'Jennifer', 'Doudna') });
+    serve({ [PHRASE]: records(3, 'Jennifer', 'Doudna'), [RELAXED]: [] });
 
     const { structured, text } = await resolve({ name: 'Jennifer Doudna' });
 
@@ -546,7 +548,13 @@ describe('orcidResolveResearcher — anchor-only notice (#85)', () => {
   });
 
   it.each([
-    ['the primary', { [`${PHRASE} AND ${DOI_CLAUSE}`]: records(1, 'Jennifer', 'Doudna') }],
+    [
+      'the primary',
+      {
+        [`${PHRASE} AND ${DOI_CLAUSE}`]: records(1, 'Jennifer', 'Doudna'),
+        [`${RELAXED} AND ${DOI_CLAUSE}`]: [],
+      },
+    ],
     [
       'the relaxed',
       {
@@ -844,7 +852,7 @@ describe('orcidResolveResearcher — dual-anchor split-initials fallback (#155)'
     ]);
     expect(structured.queryUsed).toBe(`${DOUDNA_SPLIT} AND ${DOI_CLAUSE}`);
     expect(structured.notice).toBe(
-      'No record matched "Doudna JA" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the DOI anchor.',
+      'The search read "JA" as initials (J. A.). No record matched "Doudna JA" with both DOI 10.1088/1361-648x/aab193 and PMID 22745249; these candidates matched the name with the DOI anchor.',
     );
     expect(text.split('\n').filter((line) => line.startsWith('> '))).toEqual([
       `> ${structured.notice}`,
@@ -876,7 +884,7 @@ describe('orcidResolveResearcher — dual-anchor split-initials fallback (#155)'
       anchorType: 'pmid',
     });
     expect(structured.notice).toBe(
-      'Requested rows 25; using the maximum of 20 candidates per search stage. No record matched "Doudna JA" with both DOI 10.0000/wrong and PMID 22745249; these candidates matched the name with the PMID anchor. The ranking covers 20 of 40 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
+      'Requested rows 25; using the maximum of 20 candidates per search stage. The search read "JA" as initials (J. A.). No record matched "Doudna JA" with both DOI 10.0000/wrong and PMID 22745249; these candidates matched the name with the PMID anchor. The ranking covers 20 of 40 matching records. To list the records not ranked here, call orcid_search_researchers with query set to fullQuery and start: 20; it returns them in ORCID\'s relevance order, without match signals.',
     );
     expect(text).toContain(`\n> ${structured.notice}`);
   });

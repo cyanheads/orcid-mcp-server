@@ -51,6 +51,8 @@ toolContractSuite(orcidSearchResearchers, {
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
         expect(structured.results[0]).toMatchObject({
           orcidId: RESEARCHER_ID,
+          emails: ['JD+lab@example.org', 'j.doudna@example.edu'],
+          institutionNames: ['University of California, Berkeley'],
           currentInstitutionNames: ['University of California, Berkeley'],
           pastInstitutionNames: ['Harvard Medical School'],
         });
@@ -59,6 +61,11 @@ toolContractSuite(orcidSearchResearchers, {
           currentInstitutionNames: [],
           pastInstitutionNames: ['Broad Institute'],
         });
+        expect(structured.results[1]).not.toHaveProperty('emails');
+        expect(text.match(/^\*\*Emails:\*\* .+$/gm)).toEqual([
+          '**Emails:** JD+lab@example.org; j.doudna@example.edu',
+        ]);
+        expect(text).not.toContain('**Institutions:**');
         expect(text).toContain(
           '**Current Institutions:** University of California, Berkeley\n**Past Institutions:** Harvard Medical School',
         );
@@ -138,10 +145,16 @@ toolContractSuite(orcidResolveResearcher, {
           nameMatchType: 'exact',
           institutionOverlap: true,
           otherNames: ['J. A. Doudna'],
+          emails: ['JD+lab@example.org', 'j.doudna@example.edu'],
         });
         expect(structured.candidates[1]).toMatchObject({ otherNames: [] });
+        expect(structured.candidates[1]).not.toHaveProperty('emails');
         expect(structured.primaryTotalFound).toBe(2);
         const text = result.content.map((b) => (b.type === 'text' ? b.text : '')).join('\n');
+        expect(text).toContain('**Institutions:** University of California, Berkeley');
+        expect(text.match(/^\*\*Emails:\*\* .+$/gm)).toEqual([
+          '**Emails:** JD+lab@example.org; j.doudna@example.edu',
+        ]);
         expect(text).toContain(
           '**Credit Name:** Jennifer A. Doudna\n**Other Names:** J. A. Doudna\n',
         );

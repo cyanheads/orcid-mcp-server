@@ -938,6 +938,24 @@ toolContractSuite(orcidGetPeerReviews, {
 });
 
 describe('orcid_get_peer_reviews multi-group paging characterization (#159)', () => {
+  it('preserves year-only and full dates across review groups before paging', async () => {
+    const result = await runToolContract(orcidGetPeerReviews, {
+      orcid_id: MIXED_PEER_REVIEWS_ID,
+      issns: [],
+      offset: 2,
+      limit: 2,
+    });
+    expect(result.structuredContent).toMatchObject({
+      totalCount: 5,
+      matchedCount: 5,
+      nextOffset: 4,
+      peerReviews: [
+        { groupId: 'fundref:10.13039/100010269', completionDate: '2026' },
+        { groupId: 'orcid-generated:F1000Prime-Recommendations', completionDate: '2017-11-03' },
+      ],
+    });
+  });
+
   it('pages unfiltered ISSN and non-ISSN groups in upstream order across offset/limit slices', async () => {
     const before = http.calls.length;
     const first = await runToolContract(orcidGetPeerReviews, {
@@ -1014,6 +1032,40 @@ describe('orcid_get_peer_reviews multi-group paging characterization (#159)', ()
       error: { code: JsonRpcErrorCode.InvalidParams },
     });
     expect(http.calls.slice(before)).toHaveLength(0);
+  });
+
+  it('aggregates nested groups before paging combined year and ISSN matches (#174)', async () => {
+    const before = http.calls.length;
+    const args = {
+      orcid_id: MIXED_PEER_REVIEWS_ID,
+      year_from: 2026,
+      year_to: 2026,
+      issns: ['2214-109x', '14764687'],
+      include_group_counts: true,
+      limit: 1,
+    };
+    for (const [offset, putCode] of [29540662, 28562529].entries()) {
+      const page = await runToolContract(orcidGetPeerReviews, { ...args, offset });
+      expect(page.structuredContent).toMatchObject({
+        totalCount: 5,
+        matchedCount: 2,
+        reviewCount: 1,
+        groupCount: 2,
+        truncated: offset === 0,
+        peerReviews: [{ putCode }],
+        yearCounts: [{ year: 2026, count: 2 }],
+        groupCounts: [
+          { groupId: 'issn:1476-4687', groupIssn: '1476-4687', count: 1, latestYear: 2026 },
+          { groupId: 'issn:2214-109X', groupIssn: '2214-109X', count: 1, latestYear: 2026 },
+        ],
+      });
+      if (offset === 0) expect(page.structuredContent).toHaveProperty('nextOffset', 1);
+      else expect(page.structuredContent).not.toHaveProperty('nextOffset');
+      expect(page.content).toMatchObject([
+        { text: expect.stringContaining('**By Year:** 2026 2') },
+      ]);
+    }
+    expect(http.calls.slice(before)).toHaveLength(2);
   });
 });
 

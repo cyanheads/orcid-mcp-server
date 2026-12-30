@@ -95,6 +95,37 @@ describe('orcidGetAffiliations sources', () => {
 });
 
 describe('orcidGetAffiliations', () => {
+  it('defaults to a page of 25 and counts every selected type in canonical order', async () => {
+    mockGetAffiliations.mockResolvedValueOnce([
+      ...Array.from({ length: 25 }, () => sampleAffiliations[0]),
+      { type: 'services', role: 'Editor', sources: [], externalIds: [] },
+    ]);
+    const result = await runToolContract(orcidGetAffiliations, {
+      orcid_id: '0000-0002-1825-0097',
+      types: ['services', 'all'],
+    });
+    expect(result.structuredContent).toMatchObject({
+      affiliationCount: 25,
+      totalCount: 26,
+      offset: 0,
+      nextOffset: 25,
+      truncated: true,
+      typeCounts: [
+        { type: 'employment', count: 25 },
+        { type: 'education', count: 0 },
+        { type: 'invited-positions', count: 0 },
+        { type: 'distinctions', count: 0 },
+        { type: 'memberships', count: 0 },
+        { type: 'qualifications', count: 0 },
+        { type: 'services', count: 1 },
+      ],
+    });
+    const text = result.content.map((block) => (block.type === 'text' ? block.text : '')).join('');
+    expect(text).toContain('**Total Affiliations:** 26');
+    expect(text).toContain('**Truncated:** Yes');
+    expect(text).toContain('**Next Offset:** 25');
+    expect(text).not.toContain('Role: Editor');
+  });
   it('retains all in a unique first-occurrence echo and empty-result notice on both surfaces', async () => {
     mockGetAffiliations.mockResolvedValueOnce([]);
     const result = await runToolContract(orcidGetAffiliations, {
@@ -300,6 +331,13 @@ describe('orcidGetAffiliations', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       affiliationCount: 2,
+      totalCount: 2,
+      typeCounts: [
+        { type: 'employment', count: 1 },
+        { type: 'education', count: 1 },
+      ],
+      offset: 0,
+      truncated: false,
       affiliations: sampleAffiliations,
       requestedTypes: ['employment', 'education'],
     });
@@ -324,6 +362,10 @@ describe('orcidGetAffiliations', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       affiliationCount: 1,
+      totalCount: 1,
+      typeCounts: [{ type: 'qualifications', count: 1 }],
+      offset: 0,
+      truncated: false,
       affiliations: [
         {
           type: 'qualifications',
@@ -356,6 +398,10 @@ describe('orcidGetAffiliations', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       affiliationCount: types.length,
+      totalCount: types.length,
+      typeCounts: types.map((type) => ({ type, count: 1 })),
+      offset: 0,
+      truncated: false,
       affiliations: types.map((type, i) => ({
         type,
         organization: { name: `Org ${i}` },
@@ -437,6 +483,10 @@ describe('orcidGetAffiliations', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       affiliationCount: 1,
+      totalCount: 1,
+      typeCounts: [{ type: 'education', count: 1 }],
+      offset: 0,
+      truncated: false,
       affiliations: [
         {
           type: 'education',
@@ -492,6 +542,10 @@ describe('orcidGetAffiliations', () => {
       orcidId: '0000-0002-1825-0097',
       orcidUri: 'https://orcid.org/0000-0002-1825-0097',
       affiliationCount: 0,
+      totalCount: 0,
+      typeCounts: [{ type: 'employment', count: 0 }],
+      offset: 0,
+      truncated: false,
       affiliations: [],
       requestedTypes: ['employment'],
     });

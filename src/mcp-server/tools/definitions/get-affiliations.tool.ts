@@ -6,21 +6,26 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { deprecatedIdNotice } from '@/mcp-server/tools/deprecated-id-notice.js';
+import {
+  checkMerge,
+  deprecatedIdNotice,
+  mergeCheckFailedNotice,
+} from '@/mcp-server/tools/deprecated-id-notice.js';
 import { formatExternalIds } from '@/mcp-server/tools/external-ids.js';
 import { formatDateRange } from '@/mcp-server/tools/format-date-range.js';
-import { joinNotices } from '@/mcp-server/tools/notices.js';
+import { clampNotice, joinNotices } from '@/mcp-server/tools/notices.js';
 import { SourceSchema, sourcesText } from '@/mcp-server/tools/record-sources.js';
 import { singleLine } from '@/mcp-server/tools/third-party-text.js';
+import { checksRecord, resolveAffiliationTypes } from '@/services/orcid/normalizers.js';
 import { orcidIdSchema } from '@/services/orcid/orcid-id.js';
 import {
   getOrcidService,
+  incompatibleResponse,
   normalizeOrcidId,
-  type RecordResult,
 } from '@/services/orcid/orcid-service.js';
-import type { Affiliation } from '@/services/orcid/types.js';
 import { WITHHELD_RECORD_ERRORS } from '@/services/orcid/withheld-record.js';
 
+const MAX_LIMIT = 1000;
 const AFFILIATION_TYPES = [
   'employment',
   'education',
@@ -47,7 +52,7 @@ const ExternalIdSchema = z
 export const orcidGetAffiliations = tool('orcid_get_affiliations', {
   title: 'Get ORCID Researcher Affiliations',
   description:
-    'Fetch affiliation records for an ORCID researcher. The `types` parameter controls which affiliation sections to return: employment, education, invited-positions, distinctions, memberships, qualifications, services, or all. Default is employment and education. Returns organization names, addresses (including region), disambiguated organization identifiers (ROR/GRID/Ringgold), departments, roles, date ranges, when each entry last changed on ORCID (lastModifiedDate), deposited external identifiers (such as journal ISSNs on editorial service entries), and sources. An entry with no end date is open as deposited, which does not establish a current post; lastModifiedDate shows how long it has gone unchanged. Affiliations come from the researcher or from member organizations such as a university research information system; sources names who added each, and selfAsserted tells the two apart. Absence does not mean no affiliation.',
+    'Fetch affiliations for an ORCID researcher. Select employment and education (default), invited-positions, distinctions, memberships, qualifications, services, or all with types. Returns the first 25 entries by default. Pass nextOffset as offset with the same types to continue, or raise limit. totalCount and typeCounts cover all selected sections before paging. Entries include organization names, addresses (including region), ROR/GRID/Ringgold identifiers, departments, roles, dates, deposited external identifiers (such as journal ISSNs on editorial service entries), and sources. A missing end date does not establish a current post. lastModifiedDate shows when the entry last changed. Each source identifies who added the entry, and selfAsserted distinguishes the researcher from a member organization such as a university. Absence does not mean no affiliation.',
   annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
 
   input: z.object({
@@ -67,6 +72,23 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
       .describe(
         'Which affiliation types to return. Defaults to employment and education. Use ["all"] to get every section.',
       ),
+    offset: z
+      .number()
+      .int()
+      .min(0)
+      .default(0)
+      .describe(
+        'Zero-based first entry across the selected sections (default 0). Continue with nextOffset.',
+      ),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(10000)
+      .default(25)
+      .describe(
+        'Entries per page (default 25). Values above 1,000 return at most 1,000 with a notice.',
+      ),
   }),
 
   inputAliases: {
@@ -76,7 +98,23 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
   output: z.object({
     orcidId: z.string().describe('Normalized ORCID iD (bare format).'),
     orcidUri: z.string().describe('Full ORCID URI.'),
-    affiliationCount: z.number().describe('Total number of affiliation records returned.'),
+    affiliationCount: z.number().describe('Number of affiliation entries on this page.'),
+    totalCount: z.number().describe('Entries in all selected sections before paging.'),
+    typeCounts: z
+      .array(
+        z
+          .object({
+            type: z.string().describe('Selected affiliation section.'),
+            count: z.number().describe('Entries in this section before paging, including zero.'),
+          })
+          .describe('One selected section and its full entry count.'),
+      )
+      .describe(
+        'Counts in section order, expanding all to seven sections. Counts sum to totalCount.',
+      ),
+    offset: z.number().describe('Zero-based offset into the selected entries.'),
+    nextOffset: z.number().optional().describe('Offset of the next page, omitted at the end.'),
+    truncated: z.boolean().describe('True when more entries follow this page.'),
     affiliations: z
       .array(
         z
@@ -140,7 +178,7 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
           })
           .describe('Affiliation record.'),
       )
-      .describe('Affiliation records for the requested types.'),
+      .describe('Affiliation entries on this page in section and upstream summary order.'),
     requestedTypes: z
       .array(z.string().describe('Affiliation type.'))
       .describe(
@@ -148,14 +186,12 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
       ),
   }),
 
-  // Agent-facing context: empty-result notice surfaces in structuredContent and content[]
-  // without occupying the domain return.
   enrichment: {
     notice: z
       .string()
       .optional()
       .describe(
-        'Note when no affiliations were found — they may be private, or neither the researcher nor a member organization added any — or when a deprecated iD was served from its primary iD.',
+        'Guidance for empty selections, offsets past the last entry, reduced limits, merged iDs or an inconclusive merge check.',
       ),
   },
 
@@ -173,31 +209,61 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
   async handler(input, ctx) {
     const service = getOrcidService();
     const requestedTypes = [...new Set(input.types)];
+    const sections = resolveAffiliationTypes(requestedTypes);
     ctx.log.info('orcid_get_affiliations', { orcidId: input.orcid_id, types: input.types });
 
-    let record: RecordResult<Affiliation[]>;
-    try {
-      record = await service.getAffiliations(input.orcid_id, requestedTypes, ctx);
-    } catch (err) {
-      if (err instanceof McpError && err.code === JsonRpcErrorCode.NotFound) {
-        throw ctx.fail(
-          'profile_not_found',
-          `ORCID iD ${normalizeOrcidId(input.orcid_id)} not found`,
-        );
+    const requestedId = normalizeOrcidId(input.orcid_id);
+    const profileNotFound = () =>
+      ctx.fail('profile_not_found', `ORCID iD ${requestedId} not found`);
+    const fetchSections = async (id: string) => {
+      try {
+        return await service.getAffiliations(id, requestedTypes, ctx);
+      } catch (err) {
+        if (err instanceof McpError && err.code === JsonRpcErrorCode.NotFound)
+          throw profileNotFound();
+        throw err;
       }
-      throw err;
+    };
+    let record = await fetchSections(requestedId);
+    let mergeUnchecked = false;
+    if (
+      record.data.length === 0 &&
+      record.orcidId === requestedId &&
+      !sections.some(checksRecord)
+    ) {
+      const check = await checkMerge(service, requestedId, ctx);
+      if (check.status === 'not_found') throw profileNotFound();
+      mergeUnchecked = check.status === 'failed';
+      if (check.status === 'answered' && check.orcidId !== requestedId) {
+        record = await fetchSections(check.orcidId);
+        if (record.orcidId !== check.orcidId) throw incompatibleResponse();
+      }
     }
-    const { orcidId: bareId, data: affiliations } = record;
+    const { orcidId: bareId, data: entries } = record;
+    const totalCount = entries.length;
+    const counts = new Map<string, number>();
+    for (const { type } of entries) counts.set(type, (counts.get(type) ?? 0) + 1);
+    const typeCounts = sections.map((type) => ({ type, count: counts.get(type) ?? 0 }));
+    const limit = Math.min(input.limit, MAX_LIMIT);
+    const affiliations = entries.slice(input.offset, input.offset + limit);
+    const endOffset = input.offset + affiliations.length;
+    const truncated = endOffset < totalCount;
 
     ctx.log.info('orcid_get_affiliations completed', {
       orcidId: bareId,
+      totalCount,
+      offset: input.offset,
       affiliationCount: affiliations.length,
     });
 
     const notice = joinNotices(
-      deprecatedIdNotice(normalizeOrcidId(input.orcid_id), bareId),
-      affiliations.length === 0 &&
-        `No affiliations found for the requested types (${requestedTypes.join(', ')}). They may be set to private, or neither the researcher nor a member organization added any; absence does not mean no affiliation.`,
+      mergeUnchecked && mergeCheckFailedNotice(requestedId, 'empty-summary'),
+      deprecatedIdNotice(requestedId, bareId),
+      clampNotice('limit', input.limit, limit, 'affiliations'),
+      totalCount === 0
+        ? `No affiliations found for the requested types (${requestedTypes.join(', ')}). They may be set to private, or neither the researcher nor a member organization added any; absence does not mean no affiliation.`
+        : input.offset >= totalCount &&
+            `Offset ${input.offset} is at or beyond totalCount (${totalCount}). Reduce offset to page through the selected affiliations.`,
     );
     if (notice) ctx.enrich.notice(notice);
 
@@ -205,6 +271,11 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
       orcidId: bareId,
       orcidUri: `https://orcid.org/${bareId}`,
       affiliationCount: affiliations.length,
+      totalCount,
+      typeCounts,
+      offset: input.offset,
+      ...(truncated && { nextOffset: endOffset }),
+      truncated,
       affiliations,
       requestedTypes,
     };
@@ -215,21 +286,16 @@ export const orcidGetAffiliations = tool('orcid_get_affiliations', {
       `## Affiliations for ORCID ${result.orcidId}`,
       `**URI:** ${result.orcidUri}`,
       `**Types Requested:** ${result.requestedTypes.join(', ')}`,
-      `**Total Affiliations:** ${result.affiliationCount}`,
+      `**Total Affiliations:** ${result.totalCount}`,
+      `**Returned:** ${result.affiliationCount} (offset ${result.offset})`,
+      `**Truncated:** ${result.truncated ? 'Yes' : 'No'}`,
     ];
+    if (result.nextOffset !== undefined) lines.push(`**Next Offset:** ${result.nextOffset}`);
+    lines.push(
+      `**By Type:** ${result.typeCounts.map(({ type, count }) => `${type} ${count}`).join(', ')}`,
+    );
 
-    if (result.affiliations.length === 0) {
-      return [{ type: 'text', text: lines.join('\n') }];
-    }
-
-    // Group by type for readability
-    const byType = new Map<string, typeof result.affiliations>();
-    for (const a of result.affiliations) {
-      const group = byType.get(a.type) ?? [];
-      group.push(a);
-      byType.set(a.type, group);
-    }
-
+    const byType = Map.groupBy(result.affiliations, (entry) => entry.type);
     for (const [type, affs] of byType) {
       lines.push('', `### ${type.charAt(0).toUpperCase() + type.slice(1).replace(/-/g, ' ')}`);
       for (const a of affs) {

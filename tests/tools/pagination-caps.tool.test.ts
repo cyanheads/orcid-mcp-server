@@ -5,6 +5,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { orcidGetAffiliations } from '@/mcp-server/tools/definitions/get-affiliations.tool.js';
 import { orcidGetFunding } from '@/mcp-server/tools/definitions/get-funding.tool.js';
 import { orcidGetPeerReviews } from '@/mcp-server/tools/definitions/get-peer-reviews.tool.js';
 import { orcidGetWorkDetail } from '@/mcp-server/tools/definitions/get-work-detail.tool.js';
@@ -13,6 +14,7 @@ import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-r
 import { orcidSearchResearchers } from '@/mcp-server/tools/definitions/search-researchers.tool.js';
 
 const api = vi.hoisted(() => ({
+  getAffiliations: vi.fn(),
   getFundings: vi.fn(),
   getPeerReviews: vi.fn(),
   getWorks: vi.fn(),
@@ -25,6 +27,7 @@ vi.mock('@/services/orcid/orcid-service.js', async () => {
   const normalizeOrcidId = (id: string) => id;
   return {
     getOrcidService: () => ({
+      getAffiliations: served(api.getAffiliations, normalizeOrcidId),
       expandedSearch: api.expandedSearch,
       csvSearch: api.csvSearch,
       getFundings: served(api.getFundings, normalizeOrcidId),
@@ -44,6 +47,39 @@ const work = (putCode: number) => ({ putCode, externalIds: [], contributors: [],
 
 describe('pagination caps', () => {
   beforeEach(() => vi.resetAllMocks());
+  it.each([1000, 1001, 10000])(
+    'caps affiliation limit %i at 1000 and discloses reductions',
+    async (limit) => {
+      api.getAffiliations.mockResolvedValue(
+        Array.from({ length: 1001 }, () => ({ type: 'employment', sources: [], externalIds: [] })),
+      );
+      const result = await runToolContract(orcidGetAffiliations, { orcid_id: ID, limit });
+      expect(result.structuredContent).toMatchObject({
+        affiliationCount: 1000,
+        totalCount: 1001,
+        nextOffset: 1000,
+        truncated: true,
+      });
+      expect(text(result)).toContain('**Next Offset:** 1000');
+      if (limit === 1000) {
+        expect(result.structuredContent).not.toHaveProperty('notice');
+      } else {
+        const notice = `Requested limit ${limit}; effective cap 1000 affiliations.`;
+        expect(result.structuredContent).toMatchObject({ notice });
+        expect(text(result)).toContain(notice);
+      }
+    },
+  );
+
+  it.each([-1, 1.5])('refuses affiliation offset %s before fetching', async (offset) => {
+    const result = await runToolContract(orcidGetAffiliations, { orcid_id: ID, offset });
+    expect(result.structuredContent).toMatchObject({
+      error: { data: { reason: 'invalid_arguments' } },
+    });
+    expect(text(result)).toContain('offset');
+    expect(api.getAffiliations).not.toHaveBeenCalled();
+  });
+
   it('characterizes upstream review order, ISSN headings, and provenance on both surfaces', async () => {
     const reviews = [2, 1].map((i) => ({
       groupIssn: `ISSN-${i}`,
@@ -249,6 +285,7 @@ describe('pagination caps', () => {
         [orcidGetPeerReviews, { orcid_id: ID, limit: size }],
         [orcidGetWorks, { orcid_id: ID, limit: size }],
         [orcidGetFunding, { orcid_id: ID, limit: size }],
+        [orcidGetAffiliations, { orcid_id: ID, limit: size }],
         [orcidSearchResearchers, { family_name: 'Smith', rows: size }],
       ] as const) {
         const result = await runToolContract(tool, input);
@@ -273,6 +310,7 @@ describe('pagination caps', () => {
     const results = Array.from({ length: 1000 }, (_, i) => ({
       orcidId: `${ID}-${i}`,
       otherNames: ['山'.repeat(200)],
+      emails: [],
       institutionNames: [],
     }));
     api.expandedSearch.mockResolvedValue({ numFound: 10001, results });

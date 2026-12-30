@@ -1235,6 +1235,29 @@ describe('orcidSearchResearchers — current/past institution enrichment (#95)',
     expect(text).toContain(
       '**Current Institutions:** Stanford University School of Medicine\n**Past Institutions:** none',
     );
+    expect(text).not.toContain('**Institutions:**');
+    expect(text).not.toContain('**Emails:**');
+    expect(structured.results[0]).not.toHaveProperty('emails');
+  });
+
+  it('keeps the whole combined list when even one exact name is missing from the split', async () => {
+    mockExpandedSearch.mockResolvedValueOnce({ numFound: 1, results: [ROW_PAST_ONLY] });
+    mockCsvSearch.mockResolvedValueOnce(
+      new Map([
+        [
+          ROW_PAST_ONLY.orcidId,
+          {
+            currentInstitutionNames: ['Stanford University'],
+            pastInstitutionNames: ['Stanford University', 'Colgate university'],
+          },
+        ],
+      ]),
+    );
+
+    const result = await runToolContract(orcidSearchResearchers, { family_name: 'Former' });
+    expect(contentText(result)).toContain(
+      '**Institutions:** Stanford University; Colgate University\n**Current Institutions:** Stanford University\n**Past Institutions:** Stanford University; Colgate university',
+    );
   });
 
   it('omits both fields (never []) and adds a notice for rows missing from the CSV map', async () => {
@@ -1276,6 +1299,7 @@ describe('orcidSearchResearchers — current/past institution enrichment (#95)',
     expect(structured.results[1]?.pastInstitutionNames).toEqual([]);
     expect(structured.notice).toContain('1 of 2 returned results; that row includes');
     expect(text).toContain('1 of 2 returned results; that row includes');
+    expect(text).toContain('**Institutions:** Stanford University; Colgate University');
   });
 
   it('uses plural phrasing when multiple rows are missing from the CSV map', async () => {
@@ -1342,6 +1366,7 @@ describe('orcidSearchResearchers — current/past institution enrichment (#95)',
         'Current and past institution breakdown could not be loaded',
       );
       expect(text).toContain('Current and past institution breakdown could not be loaded');
+      expect(text).toContain('**Institutions:** Stanford University School of Medicine');
       expect(text).not.toContain('**Current Institutions:**');
       expect(text).not.toContain('**Past Institutions:**');
     },
@@ -1365,6 +1390,7 @@ describe('orcidSearchResearchers — current/past institution enrichment (#95)',
 
     const text = (orcidSearchResearchers.format!(output)[0] as { text: string }).text;
     expect(text).not.toMatch(/^#+ (?:Forged|Also Forged)/m);
+    expect(text).toContain('**Institutions:** Org A ## Forged\n');
     expect(text).toContain('**Current Institutions:** Current Org ## Forged\n');
     expect(text).toContain('**Past Institutions:** Past Org ### Also Forged\n');
   });

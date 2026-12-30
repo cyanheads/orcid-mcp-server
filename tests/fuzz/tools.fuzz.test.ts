@@ -1601,6 +1601,7 @@ describe('peer-review filtering and paging', () => {
           const probe = await runToolContract(orcidGetPeerReviews, {
             orcid_id: PEER_REVIEW_ORCID,
             ...(rawIssns !== undefined && { issns: rawIssns }),
+            include_group_counts: true,
             limit,
             offset: probeOffset,
           });
@@ -1609,6 +1610,9 @@ describe('peer-review filtering and paging', () => {
             totalCount: number;
             matchedCount: number;
             reviewCount: number;
+            yearCounts: { count: number; year?: number }[];
+            groupCount: number;
+            groupCounts: { groupId: string; count: number }[];
             nextOffset?: number;
             truncated: boolean;
             peerReviews: { putCode: number }[];
@@ -1617,6 +1621,16 @@ describe('peer-review filtering and paging', () => {
           const expectedEnd = probeOffset + expectedSlice.length;
           expect(probePage.totalCount).toBe(allReviews.length);
           expect(probePage.matchedCount).toBe(expectedPutCodes.length);
+          // All generated reviews are undated and have an ID, even on an empty page.
+          expect(probePage.yearCounts).toEqual(
+            expectedPutCodes.length ? [{ count: expectedPutCodes.length }] : [],
+          );
+          expect(probePage.groupCounts.reduce((sum, group) => sum + group.count, 0)).toBe(
+            expectedPutCodes.length,
+          );
+          expect(new Set(probePage.groupCounts.map((group) => group.groupId)).size).toBe(
+            probePage.groupCount,
+          );
           expect(probePage.reviewCount).toBe(expectedSlice.length);
           expect(probePage.peerReviews.map((r) => r.putCode)).toEqual(expectedSlice);
           expect(probePage.truncated).toBe(expectedEnd < expectedPutCodes.length);

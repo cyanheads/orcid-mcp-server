@@ -458,6 +458,12 @@ describe('stripLeadingTitles — field-scoped leading title stripping (#153)', (
     ['Dr. med. S. K.', 'S. K.'],
     ['Dr. med. Dr. med. univ. Lotta', 'Lotta'],
     ['PD Dr. S. K.', 'S. K.'],
+    ['PD (Dr.) Iris', 'Iris'],
+    ['Dr. (Lee) Smith', '(Lee) Smith'],
+    ['PD(Dr. Evil) Smith', 'PD(Dr. Evil) Smith'],
+    ['PD (Dr. Evil) Smith', 'PD (Dr. Evil) Smith'],
+    ['Prof. PD (Dr. Evil) Smith', 'PD (Dr. Evil) Smith'],
+    ['PD (Dr. Smith', 'PD (Dr. Smith'],
     ['Priv.-Doz. Dr. S. K.', 'S. K.'],
     ['Dr.-Ing. S. K.', 'S. K.'],
     ['Dr A K Mishra', 'A K Mishra'],
@@ -631,6 +637,15 @@ describe('the spellings records hold a typed suffix, credential, or title in (#1
     ],
     // Each affix once, however often it is typed.
     ['Dr. Dr. Ana Ruiz', [], [['Dr', 'Dra', 'Dr.Dr']]],
+    [
+      'Dr. Prof. Dr. med. Ana Ruiz',
+      [],
+      [
+        ['Dr', 'Dra', 'Dr.Prof', 'Dr.Prof.Dr', 'Prof.Dr', 'Prof.Dr.med', 'Dr.med'],
+        ['Prof', 'Professor', 'Dr.Prof', 'Dr.Prof.Dr', 'Prof.Dr', 'Prof.Dr.med'],
+        ['med', 'Prof.Dr.med', 'Dr.med'],
+      ],
+    ],
     ['Ana Ruiz, PhD, Ph.D.', [['PhD', 'Ph.D.', 'Ph. D.']], []],
     ['Ana Ruiz', [], []],
     ['Ana Ruiz Junior', [], []],

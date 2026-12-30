@@ -29,6 +29,19 @@ function halves(query: string): { spelledOut: string; every?: string; weight?: s
 /** The spelled-out half: the value as typed, unaccented, and with either apostrophe. */
 export const spelledOut = (query: string): string => halves(query).spelledOut;
 
+/** Grading fixtures return no additional names for a two-word supplement. All other searches need a route. */
+export async function emptyTwoWordSupplement({ q }: { q: string }, _ctx: unknown, role?: string) {
+  const phrase = spelledOut(q);
+  if (
+    role === 'supplement' &&
+    phrase.startsWith('(given-and-family-names:') &&
+    phrase.includes('"~2')
+  ) {
+    return { numFound: 0, results: [] };
+  }
+  throw new Error(`unmocked query: ${q}`);
+}
+
 /** The half that matches every spelling, or `undefined` when the query has none. */
 export const everySpelling = (query: string): string | undefined => halves(query).every;
 

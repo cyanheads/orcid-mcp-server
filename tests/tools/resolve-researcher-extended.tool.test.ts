@@ -9,7 +9,7 @@ import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mc
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
 import type { ExpandedSearchResult } from '@/services/orcid/types.js';
-import { spelledOut } from '../helpers/search-query.js';
+import { emptyTwoWordSupplement, spelledOut } from '../helpers/search-query.js';
 
 const mockExpandedSearch = vi.fn();
 vi.mock('@/services/orcid/orcid-service.js', () => ({
@@ -17,10 +17,9 @@ vi.mock('@/services/orcid/orcid-service.js', () => ({
   normalizeOrcidId: (id: string) => id.replace(/^https?:\/\/orcid\.org\//, '').trim(),
 }));
 
-// An unrouted search fails loudly; each test layers the responses it expects.
 beforeEach(() => {
   mockExpandedSearch.mockReset();
-  mockExpandedSearch.mockRejectedValue(new Error('unmocked fetch'));
+  mockExpandedSearch.mockImplementation(emptyTwoWordSupplement);
 });
 
 /** The `doi-self` regex clause for 10.1126/science.1225829, in any letter case (#84, #157). */
@@ -1282,6 +1281,7 @@ describe('orcidResolveResearcher — published credit names (#103)', () => {
     const result = await runToolContract(orcidResolveResearcher, {
       name: 'Wei Zhang',
       affiliation: 'Xinjiang University',
+      rows: 2,
     });
 
     expect(result.structuredContent).toMatchObject({

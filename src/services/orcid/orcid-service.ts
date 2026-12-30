@@ -24,6 +24,7 @@ import { CsvSearchParseError, parseCsvSearch } from './csv-search.js';
 import type { NormalizedPerson, NormalizedRecord } from './normalizers.js';
 import {
   AFFILIATION_SECTION_PATHS,
+  checksRecord,
   normalizeAffiliationSection,
   normalizeBulkWorks,
   normalizeExpandedSearch,
@@ -96,8 +97,8 @@ const CONFLICT_BODY_WAIT_MS = 2_000;
  */
 const CALL_DEADLINE_MS = 25_000;
 
-/** Default per-request ceiling for the secondary `/csv-search/` enrichment call (#95). */
-const CSV_SEARCH_MAX_WAIT_MS = 10_000;
+/** Per-request ceiling for supplementary name searches and CSV enrichment. */
+const SECONDARY_SEARCH_MAX_WAIT_MS = 10_000;
 
 /** Re-exported affiliation type unions from `./types.js`. */
 export type { AffiliationSectionType, AffiliationType };
@@ -111,7 +112,7 @@ export { normalizeOrcidId };
 export type RecordResult<T> = { orcidId: string; data: T };
 
 /** Thrown when an ORCID response cannot be what the request asked for. */
-function incompatibleResponse(): McpError {
+export function incompatibleResponse(): McpError {
   return serviceUnavailable(
     'ORCID returned an incompatible response. Try again later; if this persists, report the failing tool and ORCID iD.',
     { reason: 'invalid_upstream_response', retryable: false },
@@ -501,10 +502,14 @@ export class OrcidService {
   }
 
   /**
-   * Search the ORCID expanded-search endpoint.
-   * Returns inline name and institution data in one call.
+   * Search the ORCID expanded-search endpoint. A supplementary lookup may precede the
+   * ordinary fallbacks, so reserve at least half the remaining call budget for them.
    */
-  async expandedSearch(params: SearchParams, ctx: Context): Promise<ExpandedSearchResponse> {
+  async expandedSearch(
+    params: SearchParams,
+    ctx: Context,
+    role: 'main' | 'supplement' = 'main',
+  ): Promise<ExpandedSearchResponse> {
     const url = this.searchRequestUrl('expanded-search', params, ctx);
     ctx.log.debug('ORCID expanded-search', { q: params.q, rows: params.rows, start: params.start });
     const { data: raw } = await this.fetchJson<RawExpandedSearchResponse>(
@@ -512,6 +517,14 @@ export class OrcidService {
       'expanded-search',
       ctx,
       upstreamSchemas.search,
+      role === 'supplement'
+        ? {
+            maxWaitMs: Math.min(
+              SECONDARY_SEARCH_MAX_WAIT_MS,
+              Math.floor(this.remainingBudgetMs(ctx) / 2),
+            ),
+          }
+        : undefined,
     );
     return normalizeExpandedSearch(raw);
   }
@@ -531,7 +544,7 @@ export class OrcidService {
     const text = await this.fetchWithRetry(url, 'csv-search', ctx, {
       accept: 'text/csv',
       expectedFormat: 'CSV',
-      maxWaitMs: options?.maxWaitMs ?? CSV_SEARCH_MAX_WAIT_MS,
+      maxWaitMs: options?.maxWaitMs ?? SECONDARY_SEARCH_MAX_WAIT_MS,
       operation: 'OrcidService.csvSearch',
       parseAttempt: (body) => body,
     });
@@ -614,20 +627,50 @@ export class OrcidService {
     const id = normalizeOrcidId(orcidId);
     const sections = resolveAffiliationTypes(types);
     ctx.log.debug('ORCID getAffiliations', { orcidId: id, types, sections });
+    const results = await this.fetchAffiliationSections(id, sections, ctx);
+
+    /**
+     * Employment and education check the record even when empty. The other endpoints
+     * can answer a deprecated iD with an empty list under that same iD. A real redirect
+     * always counts as identity evidence, regardless of which endpoint sent it.
+     */
+    const resolved = results.filter((result) => checksRecord(result.type) || result.orcidId !== id);
+    const primaryId = resolved[0]?.orcidId ?? id;
+    if (resolved.some((result) => result.orcidId !== primaryId)) throw incompatibleResponse();
+
+    if (primaryId !== id && resolved.length !== results.length) {
+      const pending = results.filter((result) => result.orcidId === id);
+      const replacements = await this.fetchAffiliationSections(
+        primaryId,
+        pending.map(({ type }) => type),
+        ctx,
+      );
+      for (const replacement of replacements) {
+        if (replacement.orcidId !== primaryId) throw incompatibleResponse();
+        results[sections.indexOf(replacement.type)] = replacement;
+      }
+    }
+    return { orcidId: primaryId, data: results.flatMap((result) => result.data) };
+  }
+
+  /** Each batch shares the caller's remaining deadline and cancels its own siblings on failure. */
+  private async fetchAffiliationSections(
+    id: string,
+    sections: AffiliationSectionType[],
+    ctx: Context,
+  ) {
     ctx.signal.throwIfAborted();
-    if (sections.length === 0) return { orcidId: id, data: [] };
 
     const batch = new AbortController();
     const signal = AbortSignal.any([ctx.signal, batch.signal]);
     let firstError: unknown;
     let hasError = false;
-    let results: RecordResult<Affiliation[]>[];
     try {
-      results = await Promise.all(
+      return await Promise.all(
         sections.map(async (type) => {
           const sectionPath = AFFILIATION_SECTION_PATHS[type];
           try {
-            return await this.fetchRecord(
+            const record = await this.fetchRecord(
               id,
               sectionPath,
               sectionPath,
@@ -636,6 +679,7 @@ export class OrcidService {
               (raw, primaryId) => normalizeAffiliationSection(raw, type, primaryId),
               { signal },
             );
+            return { type, ...record };
           } catch (error) {
             if (!hasError) {
               hasError = true;
@@ -650,15 +694,6 @@ export class OrcidService {
       if (ctx.signal.aborted) throw ctx.signal.reason;
       throw hasError ? firstError : error;
     }
-
-    const primaryId = results[0]?.orcidId ?? id;
-    if (results.some((result) => result.orcidId !== primaryId)) {
-      ctx.log.warning('ORCID affiliation sections resolved to different primary iDs.', {
-        endpoint: 'affiliations',
-      });
-      throw incompatibleResponse();
-    }
-    return { orcidId: primaryId, data: results.flatMap((result) => result.data) };
   }
 
   /**

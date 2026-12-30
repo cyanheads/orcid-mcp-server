@@ -16,7 +16,7 @@ import { initOrcidService } from '@/services/orcid/orcid-service.js';
 /** ORCID iD with a fully populated public record — every section route resolves. */
 export const RESEARCHER_ID = '0000-0002-1825-0097';
 
-/** ORCID iD that upstream does not know: every section 404s (research-resources 200s empty). */
+/** Unknown iD. Research resources and five affiliation sections return an empty success. */
 export const MISSING_ID = '0000-0001-2345-6789';
 
 /** ORCID iD whose bulk-works route fails with a non-404, non-transient upstream error. */
@@ -94,7 +94,7 @@ const EXPANDED_SEARCH = {
       'family-names': 'Doudna',
       'credit-name': 'Jennifer A. Doudna',
       'other-name': ['J. A. Doudna'],
-      email: [],
+      email: ['JD+lab@example.org', 'j.doudna@example.edu'],
       'institution-name': ['University of California, Berkeley'],
     },
     {
@@ -102,7 +102,6 @@ const EXPANDED_SEARCH = {
       'given-names': 'Jennifer',
       'family-names': 'Smith',
       'other-name': [],
-      email: [],
       'institution-name': ['Broad Institute'],
     },
   ],
@@ -706,7 +705,10 @@ function orcidApiRoutes(): FetchMockRoute[] {
     ...AFFILIATION_SECTION_ENDPOINTS.map((section) => ({
       method: 'GET' as const,
       match: `${BASE}/${MISSING_ID}/${section}`,
-      respond: notFound,
+      respond:
+        section === 'employments' || section === 'educations'
+          ? notFound
+          : () => Response.json({ 'affiliation-group': [] }),
     })),
     { method: 'GET', match: `${BASE}/${MISSING_ID}/fundings`, respond: notFound },
     { method: 'GET', match: `${BASE}/${MISSING_ID}/peer-reviews`, respond: notFound },

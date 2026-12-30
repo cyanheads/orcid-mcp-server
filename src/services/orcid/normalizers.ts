@@ -364,6 +364,11 @@ function workGroupExternalIds(
   return [...own, ...added];
 }
 
+/** Only these endpoints resolve merged, missing and withheld records even on an empty section. */
+export function checksRecord(type: AffiliationSectionType): boolean {
+  return type === 'employment' || type === 'education';
+}
+
 /** Canonical order of all seven ORCID affiliation sections. */
 const ALL_AFFILIATION_TYPES: readonly AffiliationSectionType[] = [
   'employment',

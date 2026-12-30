@@ -3,8 +3,8 @@
  * (9044) — fails every record tool and resource with a declared reason instead of a bare HTTP
  * 409 or an unconfirmed empty answer. Runs the real handlers and service against a faked
  * upstream answering as ORCID does for the locked record 0000-0003-0623-0061: 409 on every
- * endpoint that checks the record, while `/research-resources`, `/research-resource/{put-code}`,
- * and `/works/{put-codes}` answer empty, 404, and a per-code error, leaving the lock to the
+ * endpoint that checks the record, while `/services` and `/research-resources` answer empty,
+ * `/research-resource/{put-code}` answers 404 and `/works/{put-codes}` a per-code error, leaving the lock to the
  * `/person` probe those paths already send. The error-code → reason mapping itself is tabled in
  * `tests/services/orcid/orcid-service.test.ts`; these cases prove the wiring.
  * @module tests/integration/withheld-record.int.test
@@ -33,7 +33,7 @@ import { initOrcidServiceForTests } from './orcid-api-fixtures.js';
 
 /** A record ORCID has locked, as the live API answered on 2026-12-16. */
 const LOCKED = '0000-0003-0623-0061';
-/** Constructed, checksum-valid iDs whose every endpoint answers the named 409. */
+/** Constructed, checksum-valid iDs whose record checks answer the named 409. */
 const UNCLAIMED = '0000-0003-9036-0036';
 const DEACTIVATED = '0000-0003-9044-0044';
 /** Constructed, checksum-valid iD whose every endpoint answers a 409 no public read returns. */
@@ -92,7 +92,10 @@ let http: FetchMockHarness;
 
 beforeAll(() => {
   http = createFetchMock([
-    // The three endpoints that never check the record, answered as ORCID answers a locked one.
+    ...[LOCKED, UNCLAIMED, DEACTIVATED].map((id) => ({
+      match: `${BASE}/${id}/services`,
+      respond: () => Response.json({ 'affiliation-group': [] }),
+    })),
     {
       match: `${BASE}/${LOCKED}/research-resources`,
       respond: () => Response.json({ 'last-modified-date': null, group: [] }),
@@ -169,7 +172,13 @@ describe('a record ORCID has locked', () => {
       { put_code: 1 },
       ['/peer-review/1'],
     ],
-    // These three read the lock from the /person probe they already send on an empty answer.
+    // Nonredirecting sections read the lock from the /person probe after an empty answer.
+    [
+      'affiliation services',
+      orcidGetAffiliations,
+      { types: ['services'] },
+      ['/services', '/person'],
+    ],
     [
       'orcid_get_research_resources',
       orcidGetResearchResources,
@@ -258,6 +267,14 @@ describe('the other records ORCID withholds', () => {
       },
     });
     expect(JSON.stringify(result)).not.toContain('resend-claim');
+    const affiliations = await runToolContract(orcidGetAffiliations, {
+      orcid_id: id,
+      types: ['services'],
+    });
+    expect(affiliations.structuredContent).toMatchObject({
+      error: { code: JsonRpcErrorCode.Conflict, data: { reason, retryable: false } },
+    });
+    expect(text(affiliations)).toContain(message);
   });
 
   it('orcid_get_work_detail passes a withheld record on the bulk request itself through, not as fetch_failed', async () => {

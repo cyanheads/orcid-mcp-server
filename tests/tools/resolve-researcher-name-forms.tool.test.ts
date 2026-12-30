@@ -8,6 +8,7 @@
  * @module tests/tools/resolve-researcher-name-forms.tool.test
  */
 
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { createMockContext, getEnrichment, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { orcidResolveResearcher } from '@/mcp-server/tools/definitions/resolve-researcher.tool.js';
@@ -95,6 +96,293 @@ beforeEach(() => {
   mockExpandedSearch.mockRejectedValue(new Error('unmocked fetch'));
 });
 
+describe('orcidResolveResearcher — scoped name recovery', () => {
+  it.each([
+    ['K. Kim', 13],
+    ['De Vries DA', 18],
+  ] as const)('bounds every recovery scope for %s', async (name, count) => {
+    mockExpandedSearch.mockResolvedValue(NONE);
+    const result = await runToolContract(orcidResolveResearcher, {
+      name,
+      doi: '10.1/x',
+      pmid: '123',
+      affiliation: 'SNU',
+      rows: 10000,
+    });
+    expect(result.structuredContent).toMatchObject({
+      totalFound: 0,
+      candidates: [],
+      queryUsed: PMID_CLAUSE,
+    });
+    const sent = queriesSent();
+    expect(sent).toHaveLength(count);
+    expect(
+      sent.filter((q) => q.startsWith('(credit-name:')).map((q) => q.slice(q.indexOf(' AND '))),
+    ).toEqual([
+      ` AND ${DOI_CLAUSE} AND ${PMID_CLAUSE} AND affiliation-org-name:"SNU"`,
+      ` AND ${DOI_CLAUSE} AND ${PMID_CLAUSE}`,
+      ` AND ${DOI_CLAUSE}`,
+      ` AND ${PMID_CLAUSE}`,
+    ]);
+    expect(mockExpandedSearch.mock.calls.every(([request]) => request.rows === 20)).toBe(true);
+  });
+
+  it('keeps the PMID split reading when the DOI split matched only surname tokens', async () => {
+    const miss = researcher('wrong', 'Herbert', 'De Vries');
+    const hit = researcher('right', 'Jan', 'De Vries');
+    mockExpandedSearch.mockImplementation(async ({ q }) => {
+      const query = spelledOut(q);
+      if (
+        !query.startsWith('(given-and-family-names:("De Vries" AND J*)') ||
+        (query.includes(' AND pmid-self:') && query.includes('doi-self:'))
+      )
+        return NONE;
+      return query.endsWith(PMID_CLAUSE) ? found(hit) : found(miss);
+    });
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'De Vries JA',
+      doi: '10.1/x',
+      pmid: '123',
+    });
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ orcidId: 'right', nameMatchType: 'partial', anchorType: 'pmid' }],
+    });
+    expect(contentText(result)).toContain('J. A.');
+  });
+
+  it('discloses an incomplete credit page even when nothing else answers', async () => {
+    const wrong = researcher('wrong', 'Youngjoo', '', { creditName: 'Youngjoo Kim' });
+    mockExpandedSearch.mockImplementation(async ({ q }) =>
+      spelledOut(q).startsWith('(credit-name:') ? { numFound: 12, results: [wrong] } : NONE,
+    );
+    const result = await runToolContract(orcidResolveResearcher, { name: 'K. Kim', rows: 1 });
+    expect(result.structuredContent).toMatchObject({
+      totalFound: 0,
+      candidates: [],
+      notice: expect.stringContaining('first 1 of 12'),
+    });
+    expect(contentText(result)).toContain('Later records may match');
+    expect(contentText(result)).not.toContain('No ORCID records found');
+  });
+
+  it.each([
+    ['John Charles WONG', 'John Charles', 'West', 3, 0],
+    ['G. Gray', 'Alice Gina', 'Gray', 1, 1],
+  ] as const)(
+    'keeps the ungraded page for %s when a later lookup fails',
+    async (name, given, family, misses, creditChecks) => {
+      for (let i = 0; i < misses; i++) mockExpandedSearch.mockResolvedValueOnce(NONE);
+      mockExpandedSearch.mockResolvedValueOnce({
+        numFound: 4,
+        results: [researcher('held', given, family)],
+      });
+      if (creditChecks) mockExpandedSearch.mockResolvedValueOnce(NONE);
+      mockExpandedSearch.mockRejectedValueOnce(
+        new McpError(JsonRpcErrorCode.ServiceUnavailable, 'unavailable'),
+      );
+      const result = await runToolContract(orcidResolveResearcher, {
+        name,
+        ...(creditChecks && { affiliation: 'Dallas' }),
+      });
+      const queries = queriesSent();
+      expect(queries).toHaveLength(misses + creditChecks + 2);
+      expect(result.structuredContent).toMatchObject({
+        totalFound: 4,
+        queryUsed: queries[misses],
+        candidates: [{ orcidId: 'held', nameMatchType: 'none' }],
+        notice: expect.stringContaining('incomplete'),
+      });
+      expect(contentText(result)).toContain('incomplete');
+      expect(contentText(result)).toContain(given);
+    },
+  );
+
+  it('reports both a failed credit check and a failed fallback beside the saved page', async () => {
+    mockExpandedSearch
+      .mockResolvedValueOnce(NONE)
+      .mockResolvedValueOnce(found(researcher('held', 'Alice Gina', 'Gray')))
+      .mockRejectedValueOnce(new McpError(JsonRpcErrorCode.Timeout, 'timeout'))
+      .mockRejectedValueOnce(new McpError(JsonRpcErrorCode.ServiceUnavailable, 'unavailable'));
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'G. Gray',
+      affiliation: 'Dallas',
+    });
+    const disclosure = 'ORCID could not complete the credit name search and a later search.';
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ orcidId: 'held', nameMatchType: 'none' }],
+      notice: expect.stringContaining(disclosure),
+    });
+    expect(contentText(result)).toContain(disclosure);
+  });
+
+  it.each([
+    new DOMException('cancelled', 'AbortError'),
+    new McpError(JsonRpcErrorCode.ConfigurationError, 'credentials refused'),
+  ])('does not replace %s with a saved page', async (error) => {
+    mockExpandedSearch
+      .mockResolvedValueOnce(NONE)
+      .mockResolvedValueOnce(found(researcher('held', 'Alice Gina', 'Gray')))
+      .mockResolvedValueOnce(NONE)
+      .mockRejectedValueOnce(error);
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    const input = orcidResolveResearcher.input.parse({ name: 'G. Gray', affiliation: 'Dallas' });
+    await expect(orcidResolveResearcher.handler(input, ctx)).rejects.toBe(error);
+  });
+
+  it.each(['Kim Min-Jun', "O'Connor Michael", 'Jose\u0301 García', 'Wang Wei'])(
+    'retains the phrase for %j on a failed supplement',
+    async (name) => {
+      mockExpandedSearch
+        .mockResolvedValueOnce(found(researcher('held', 'Kim', 'Min-Jun')))
+        .mockRejectedValueOnce(new McpError(JsonRpcErrorCode.ServiceUnavailable, 'unavailable'));
+      const result = await runToolContract(orcidResolveResearcher, { name });
+      expect(queriesSent()).toHaveLength(2);
+      expect(result.structuredContent).toMatchObject({
+        totalFound: 1,
+        candidates: [{ orcidId: 'held' }],
+        notice: expect.stringContaining('incomplete'),
+      });
+      expect(contentText(result)).toContain('incomplete');
+    },
+  );
+
+  it('propagates cancellation while enriching a partial page', async () => {
+    const abort = new DOMException('cancelled', 'AbortError');
+    mockExpandedSearch.mockResolvedValueOnce(found(jenniferDoudna)).mockRejectedValueOnce(abort);
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    await expect(
+      orcidResolveResearcher.handler(
+        orcidResolveResearcher.input.parse({ name: 'Jennifer Doudna' }),
+        ctx,
+      ),
+    ).rejects.toBe(abort);
+  });
+
+  it('retains the exact answer when the optional relaxed query is too long', async () => {
+    const name = 'Jennifer Doudna';
+    const affiliation = 'a'.repeat(7360);
+    const scope = ` AND affiliation-org-name:"${affiliation}"`;
+    expect(searchFits('expanded-search', { q: phraseOf(name) + scope, rows: 5 })).toBe(true);
+    expect(searchFits('expanded-search', { q: relaxedOf(name) + scope, rows: 5 })).toBe(false);
+    mockExpandedSearch.mockResolvedValueOnce(found(jenniferDoudna));
+    const result = await runToolContract(orcidResolveResearcher, { name, affiliation });
+    expect(queriesSent()).toHaveLength(1);
+    expect(result.structuredContent).toMatchObject({
+      totalFound: 1,
+      notice: expect.stringContaining('skipped'),
+    });
+  });
+
+  it.each([
+    ['S. Suzuki', 'Ibaraki University', 'Suzuki', 'Satoko', 'Sakamaki', '0000-0002-3545-5705', 5],
+    ['K. Kim', 'National Police Hospital', 'Kim', 'Kahyun', '', '0000-0002-6041-602X', 20],
+    ['Kim KJ', 'National Police Hospital', 'Kim', 'Kahyun', '', '0000-0002-6041-602X', 20],
+  ] as const)(
+    'recovers a scoped credit name after %s has no family match',
+    async (name, affiliation, surname, given, family, id, rows) => {
+      const target = researcher(id, given, family, {
+        creditName: `${given} ${surname}`,
+        institutionNames: [affiliation],
+      });
+      const wrong = researcher('wrong', given, surname, { creditName: `Alice ${surname}` });
+      const query = `(credit-name:"${surname}" -family-name:"${surname}") AND affiliation-org-name:"${affiliation}"`;
+      mockExpandedSearch.mockImplementation(async ({ q }) =>
+        spelledOut(q) === query ? { numFound: 42, results: [wrong, target] } : NONE,
+      );
+      const result = await runToolContract(orcidResolveResearcher, { name, affiliation, rows });
+      expect(result.structuredContent).toMatchObject({
+        queryUsed: query,
+        relaxedQuery: query,
+        totalFound: 42,
+        primaryTotalFound: 0,
+        candidates: [{ orcidId: id, nameMatchType: 'partial', institutionOverlap: true }],
+        notice: expect.stringContaining('start: 2;'),
+      });
+      const text = contentText(result);
+      expect(text).toContain(id);
+      expect(text).toContain('credit name');
+      const checked = 'Checked 2 of 42 credit name results and ranked 1.';
+      expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(checked) });
+      expect(text).toContain(checked);
+      expect(text).toContain('Excluded 1 record without a matching initial and surname');
+      expect(text).not.toContain('The ranking covers 2');
+      if (rows < 20) expect(text).toContain('rows: 20 to check');
+      expect(text).not.toContain('wrong');
+    },
+  );
+
+  it.each([2, 9] as const)(
+    'screens the credit page before counting ranked records out of %i',
+    async (numFound) => {
+      const target = researcher('hit', 'Gina', '', { creditName: 'Gina Gray' });
+      const miss = researcher('miss', 'Bob', '', { creditName: 'Bob Gray' });
+      mockExpandedSearch.mockImplementation(async ({ q }) =>
+        spelledOut(q).startsWith('(credit-name:') ? { numFound, results: [miss, target] } : NONE,
+      );
+      const result = await runToolContract(orcidResolveResearcher, { name: 'G. Gray', rows: 2 });
+      const checked = `Checked 2 of ${numFound} credit name results and ranked 1.`;
+      expect(result.structuredContent).toMatchObject({ notice: expect.stringContaining(checked) });
+      const text = contentText(result);
+      expect(text).toContain(checked);
+      expect(text).not.toContain('rank all');
+      if (numFound === 2) expect(text).not.toContain('Call again');
+      else expect(text).toContain('rows: 9 to check');
+    },
+  );
+
+  it('rejects an entire credit page before falling through to unscoped family matches', async () => {
+    const other = researcher('other', 'Kyoung', 'Kim');
+    const wrong = researcher('wrong', 'Youngjoo', '', { creditName: 'Youngjoo Kim' });
+    mockExpandedSearch.mockImplementation(async ({ q }) => {
+      if (spelledOut(q).startsWith('(credit-name:')) return found(wrong);
+      if (spelledOut(q) === '(family-name:"Kim" AND given-names:K*)') return found(other);
+      return NONE;
+    });
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'K. Kim',
+      affiliation: 'Elsewhere',
+    });
+    expect(queriesSent()[2]).toBe(
+      '(credit-name:"Kim" -family-name:"Kim") AND affiliation-org-name:"Elsewhere"',
+    );
+    expect(result.structuredContent).toMatchObject({
+      totalFound: 1,
+      candidates: [{ orcidId: 'other', nameMatchType: 'partial' }],
+    });
+  });
+
+  it('fills remaining slots from the relaxed same-scope prefix after a Latin two-word phrase hit', async () => {
+    const a = researcher('a', 'Liu', 'Yang');
+    const b = researcher('b', 'Liu', 'Yang');
+    const c = researcher('c', 'Yang', 'Liu');
+    const d = researcher('d', 'Yang', 'Liu');
+    const scope = ' AND affiliation-org-name:"Tsinghua University"';
+    const primary = phraseOf('Liu Yang') + scope;
+    const relaxed = relaxedOf('Liu Yang') + scope;
+    route({ [primary]: found(a, b), [relaxed]: { numFound: 35, results: [a, c, d] } });
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Liu Yang',
+      affiliation: 'Tsinghua University',
+      rows: 3,
+    });
+    expect(result.structuredContent).toMatchObject({
+      candidates: [
+        { orcidId: 'a', nameMatchType: 'exact' },
+        { orcidId: 'b', nameMatchType: 'exact' },
+        { orcidId: 'c', nameMatchType: 'partial' },
+      ],
+      primaryQuery: primary,
+      primaryTotalFound: 2,
+      queryUsed: relaxed,
+      relaxedQuery: relaxed,
+      totalFound: 35,
+      notice: expect.stringContaining('start: 2;'),
+    });
+    expect(contentText(result)).toContain('**Name Match:** partial');
+    expect(contentText(result)).toContain('start: 2;');
+  });
+});
+
 describe('orcidResolveResearcher — names that resolve as a phrase are unchanged (#4, #53)', () => {
   it.each([
     ['Jennifer Doudna', [jenniferDoudna]],
@@ -112,28 +400,25 @@ describe('orcidResolveResearcher — names that resolve as a phrase are unchange
         researcher('0000-0003-0000-0002', 'Wei', 'Wang'),
       ],
     ],
-  ])(
-    '"%s" sends one query, the exact phrase, and returns its candidates',
-    async (name, records) => {
-      const phrase = phraseOf(name);
-      route({ [phrase]: found(...records) });
+  ])('"%s" keeps the exact page when the paired relaxed search is empty', async (name, records) => {
+    const phrase = phraseOf(name);
+    route({ [phrase]: found(...records), [relaxedOf(name)]: NONE });
 
-      const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
-      const result = await orcidResolveResearcher.handler(
-        orcidResolveResearcher.input.parse({ name, rows: 20 }),
-        ctx,
-      );
-      const enrichment = getEnrichment(ctx);
+    const ctx = createMockContext({ errors: orcidResolveResearcher.errors });
+    const result = await orcidResolveResearcher.handler(
+      orcidResolveResearcher.input.parse({ name, rows: 20 }),
+      ctx,
+    );
+    const enrichment = getEnrichment(ctx);
 
-      expect(queriesSent()).toEqual([phrase]);
-      expect(result.candidates.map((c) => [c.orcidId, c.nameMatchType])).toEqual(
-        records.map((r) => [r.orcidId, 'exact']),
-      );
-      expect(enrichment.queryUsed).toBe(phrase);
-      expect(enrichment.primaryQuery).toBe(phrase);
-      expect(enrichment.relaxedQuery).toBeUndefined();
-    },
-  );
+    expect(queriesSent()).toEqual([phrase, relaxedOf(name)]);
+    expect(result.candidates.map((c) => [c.orcidId, c.nameMatchType])).toEqual(
+      records.map((r) => [r.orcidId, 'exact']),
+    );
+    expect(enrichment.queryUsed).toBe(phrase);
+    expect(enrichment.primaryQuery).toBe(phrase);
+    expect(enrichment.relaxedQuery).toBeUndefined();
+  });
 });
 
 describe('orcidResolveResearcher — one-word names score both name fields (#109)', () => {
@@ -2015,13 +2300,15 @@ describe('orcidResolveResearcher — characterization of non-byline stop and non
     ['Jennifer A. Doudna', researcher('0000-0001-0000-0201', 'Alice A.', 'Doudna'), 'none'],
     ['David Relman', researcher('0000-0001-0000-0202', 'David A.', 'Relman'), 'partial'],
   ])(
-    'non-byline %j still stops on stage 1 in 1 call even when hits are %o (%s)',
+    'non-byline %j retains phrase hit %o (%s) when no relaxed match exists',
     async (name, record, expectedGrade) => {
-      route({ [phraseOf(name)]: found(record) });
+      route({ [phraseOf(name)]: found(record), [relaxedOf('David Relman')]: NONE });
 
       const result = await runToolContract(orcidResolveResearcher, { name });
 
-      expect(queriesSent()).toEqual([phraseOf(name)]);
+      expect(queriesSent()).toEqual(
+        name === 'David Relman' ? [phraseOf(name), relaxedOf(name)] : [phraseOf(name)],
+      );
       expect(result.structuredContent).toMatchObject({
         queryUsed: phraseOf(name),
         primaryQuery: phraseOf(name),
@@ -2064,6 +2351,7 @@ describe('orcidResolveResearcher — characterization of non-byline stop and non
     'keeps non-CJK and 1-char grading unchanged: %j against %o -> %s',
     async (name, candidate, expected) => {
       mockExpandedSearch.mockResolvedValueOnce(found(candidate));
+      if (name === 'John Smith') mockExpandedSearch.mockResolvedValueOnce(NONE);
 
       const result = await runToolContract(orcidResolveResearcher, { name });
 
@@ -2430,7 +2718,7 @@ describe('orcidResolveResearcher — titled byline grading, stage-1 retention, a
   ] as const)(
     'preserves negative-control and #131 grading for %j → %s',
     async (name, candidate, expected) => {
-      mockExpandedSearch.mockResolvedValueOnce(found(candidate)).mockResolvedValueOnce(NONE);
+      mockExpandedSearch.mockResolvedValueOnce(found(candidate)).mockResolvedValue(NONE);
 
       const result = await runToolContract(orcidResolveResearcher, { name });
 
@@ -2497,6 +2785,30 @@ describe('orcidResolveResearcher — titled byline grading, stage-1 retention, a
       expect(result.structuredContent).toMatchObject({
         candidates: [{ orcidId: candidate.orcidId, nameMatchType: expected }],
       });
+    },
+  );
+
+  it.each(['D', 'P'])(
+    'keeps PD before an invalid title group when grading %s. Smith',
+    async (letter) => {
+      const given = 'PD (Dr. Evil)';
+      const field = `${given} Smith`;
+      mockExpandedSearch
+        .mockResolvedValueOnce(
+          found(
+            researcher('a', given, 'Smith'),
+            researcher('b', 'Alice', 'Jones', { creditName: field }),
+            researcher('c', 'Alice', 'Jones', { otherNames: [field] }),
+          ),
+        )
+        .mockResolvedValueOnce(NONE);
+      const result = await runToolContract(orcidResolveResearcher, { name: `${letter}. Smith` });
+      const expected =
+        letter === 'P' ? ['partial', 'partial', 'other-name'] : ['none', 'none', 'none'];
+      expect(result.structuredContent).toMatchObject({
+        candidates: expected.map((nameMatchType) => ({ nameMatchType })),
+      });
+      expect(contentText(result)).toContain(`**Name Match:** ${expected[0]}`);
     },
   );
 
@@ -2935,6 +3247,7 @@ describe('orcidResolveResearcher — hyphenated personal names (#144) and apostr
     const result = await runToolContract(orcidResolveResearcher, {
       name: 'Xiao-Ming Wang',
       affiliation: 'Nankai University',
+      rows: 2,
     });
 
     expect(queriesSent()).toEqual([expected]);
@@ -3008,7 +3321,7 @@ describe('orcidResolveResearcher — hyphenated personal names (#144) and apostr
     const stages = queriesSent();
     // Stage 1 (exact with Dr.)
     expect(stages[0]).toContain(String.raw`"Dr. Jean\-Luc O\&apos;Neill"^16`);
-    expect(stages[0]).toContain(String.raw`"Dr. JeanLuc O'Neill"^4`);
+    expect(stages[0]).toContain(`"Dr. JeanLuc O'Neill"^4`);
     expect(stages[0]).toContain(String.raw`"Dr. JeanLuc O\&apos;Neill"^4`);
     // Stage 2 (relaxed with affix ranking)
     expect(stages[1]).toContain(String.raw`"JeanLuc O\&apos;Neill"~2^4`);
@@ -3443,7 +3756,7 @@ describe('orcidResolveResearcher — colliding one-surname bylines and single-to
   ] as const)(
     'never double-counts one candidate token as both initial and surname for %j against %o → %s',
     async (name, candidate, expected) => {
-      mockExpandedSearch.mockResolvedValueOnce(found(candidate)).mockResolvedValueOnce(NONE);
+      mockExpandedSearch.mockResolvedValueOnce(found(candidate)).mockResolvedValue(NONE);
 
       const result = await runToolContract(orcidResolveResearcher, { name });
 
@@ -3497,11 +3810,11 @@ describe('orcidResolveResearcher — run-together citation initials (#155)', () 
     ['Na LI', researcher('0000-0002-0000-1551', 'Na', 'Li'), 1400],
     ['SK Singh', researcher('0000-0003-1532-9960', 'SK', 'Singh'), 6],
   ])(
-    'keeps %j in stage 1 unchanged with 1 upstream request when exact matches exist',
+    'keeps %j in stage 1 unchanged with 1 upstream request when exact matches fill the page',
     async (name, hit, numFound) => {
       route({ [phraseOf(name)]: { numFound, results: [hit] } });
 
-      const result = await runToolContract(orcidResolveResearcher, { name });
+      const result = await runToolContract(orcidResolveResearcher, { name, rows: 1 });
 
       expect(queriesSent()).toEqual([phraseOf(name)]);
       expect(result.structuredContent).toMatchObject({
@@ -3597,7 +3910,7 @@ describe('orcidResolveResearcher — run-together citation initials (#155)', () 
         totalFound: 1,
         primaryTotalFound: 0,
       });
-      expect(result.structuredContent).not.toHaveProperty('notice');
+      expect(result.structuredContent).toHaveProperty('notice', expect.stringContaining('J. A.'));
       const text = contentText(result);
       expect(text).toContain('0000-0001-9161-999X');
       expect(text).toContain('**Name Match:** partial');
@@ -3744,6 +4057,59 @@ describe('orcidResolveResearcher — run-together citation initials (#155)', () 
       candidates: [{ orcidId: '0000-0003-4905-9999', nameMatchType: 'partial' }],
       queryUsed: bylineOf('Mulder', 'N'),
     });
+  });
+
+  it('continues past an all-none CECH split and preserves the firstLast query', async () => {
+    const carter = researcher('0009-0000-4309-1350', 'Thomas Robert', 'Carter');
+    const cech = researcher('0000-0001-7338-3389', 'Thomas', 'Cech', {
+      institutionNames: ['University of Colorado Boulder'],
+    });
+    mockExpandedSearch.mockImplementation(async ({ q }) => {
+      if (spelledOut(q) === bylineOf('Thomas Robert', 'C')) return found(carter);
+      if (spelledOut(q) === relaxedOf('Thomas CECH')) return found(cech);
+      return NONE;
+    });
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'Thomas Robert CECH',
+      affiliation: 'University of Colorado Boulder',
+    });
+    expect(result.structuredContent).toMatchObject({
+      queryUsed: relaxedOf('Thomas CECH'),
+      totalFound: 1,
+      candidates: [{ orcidId: cech.orcidId, nameMatchType: 'partial', institutionOverlap: true }],
+    });
+    expect(contentText(result)).toContain(cech.orcidId);
+    expect(contentText(result)).not.toContain('C. E. C. H.');
+  });
+
+  it('recognizes the literal KIM in a split result under a DOI', async () => {
+    mockExpandedSearch.mockImplementation(async ({ q }) =>
+      spelledOut(q).includes('("Min Soo" AND K*)')
+        ? found(researcher('0000-0001-6133-6243', 'Min-Soo', 'Kim'))
+        : NONE,
+    );
+    const result = await runToolContract(orcidResolveResearcher, {
+      name: 'KIM Min Soo',
+      doi: '10.5021/ad.21.016',
+    });
+    expect(result.structuredContent).toMatchObject({
+      candidates: [{ nameMatchType: 'partial', anchorType: 'doi' }],
+    });
+    expect(contentText(result)).toContain('**Name Match:** partial');
+  });
+
+  it('explains the HUND reading on both surfaces', async () => {
+    mockExpandedSearch.mockImplementation(async ({ q }) =>
+      spelledOut(q) === bylineOf('Friedrich', 'H')
+        ? found(researcher('0000-0002-5661-615X', 'Hannah', 'Friedrich'))
+        : NONE,
+    );
+    const result = await runToolContract(orcidResolveResearcher, { name: 'Friedrich HUND' });
+    expect(result.structuredContent).toMatchObject({
+      notice: expect.stringContaining('H. U. N. D.'),
+      candidates: [{ nameMatchType: 'partial' }],
+    });
+    expect(contentText(result).replaceAll('\\', '')).toContain('H. U. N. D.');
   });
 
   it('runs split-initials BEFORE firstLast for multi-word surnames and retains the split initial in both query and grading (De Vries JA, De Vries DA, van den Berg KL, de la Cruz MJ, van der Waals JD)', async () => {
@@ -3988,6 +4354,7 @@ describe('orcidResolveResearcher — run-together citation initials (#155)', () 
       [relaxedOf('Martin MJ')]: NONE,
       [otherOf('Martin MJ')]: NONE,
       [collidingMartin]: found(martinIn),
+      '(credit-name:"Martin" -family-name:"Martin")': found(martinIn),
     });
 
     const martinResult = await runToolContract(orcidResolveResearcher, { name: 'Martin MJ' });
