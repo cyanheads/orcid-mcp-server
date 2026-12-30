@@ -43,7 +43,7 @@ RUN bun run build
 #
 # Installs the production dependency tree for the target platform. Every step
 # here can run JavaScript — bunfig.toml's security scanner runs as a Bun
-# program, and so do the OTel script — so the stage runs on $BUILDPLATFORM and
+# program, and so does the OTel script — so the stage runs on $BUILDPLATFORM and
 # cross-installs with `--os`/`--cpu`/`--libc`, which pick each platform-specific
 # optional dependency (native bindings such as DuckDB's) for the target. Only
 # `node_modules` leaves this stage.
